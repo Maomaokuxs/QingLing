@@ -32,56 +32,30 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           const Divider(height: 1),
-          ValueListenableBuilder<List<String>>(
-            valueListenable: scanDirsNotifier,
-            builder: (context, dirs, _) => ListTile(
-              leading: const Icon(Icons.folder_open_rounded),
-              title: const Text('扫描目录'),
-              subtitle: Text(
-                dirs.isEmpty ? '全部目录' : dirs.join('\n'),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-              ),
-              trailing: TextButton(
-                onPressed: () => _showDirDialog(
-                  context,
-                  title: '选择扫描目录',
-                  notifier: scanDirsNotifier,
+          ValueListenableBuilder<bool>(
+            valueListenable: scanAllDirsNotifier,
+            builder: (context, all, _) =>
+                ValueListenableBuilder<List<String>>(
+              valueListenable: scanDirsNotifier,
+              builder: (context, dirs, _) => ListTile(
+                leading: const Icon(Icons.folder_open_rounded),
+                title: const Text('扫描范围'),
+                subtitle: Text(
+                  all
+                      ? '全部目录'
+                      : (dirs.isEmpty
+                          ? '未勾选任何目录'
+                          : '仅扫描：${dirs.join('、')}'),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style:
+                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                 ),
-                child: const Text('选择'),
-              ),
-              onTap: () => _showDirDialog(
-                context,
-                title: '选择扫描目录',
-                notifier: scanDirsNotifier,
-              ),
-            ),
-          ),
-          const Divider(height: 1),
-          ValueListenableBuilder<List<String>>(
-            valueListenable: excludedDirsNotifier,
-            builder: (context, dirs, _) => ListTile(
-              leading: const Icon(Icons.folder_off_rounded),
-              title: const Text('排除目录'),
-              subtitle: Text(
-                dirs.isEmpty ? '无' : dirs.join('\n'),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-              ),
-              trailing: TextButton(
-                onPressed: () => _showDirDialog(
-                  context,
-                  title: '选择排除目录',
-                  notifier: excludedDirsNotifier,
+                trailing: TextButton(
+                  onPressed: () => _showScanDirDialog(context),
+                  child: const Text('设置'),
                 ),
-                child: const Text('选择'),
-              ),
-              onTap: () => _showDirDialog(
-                context,
-                title: '选择排除目录',
-                notifier: excludedDirsNotifier,
+                onTap: () => _showScanDirDialog(context),
               ),
             ),
           ),
@@ -210,42 +184,34 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
   }
 }
 
-/// 通用的目录选择对话框：扫描目录 / 排除目录复用
-Future<void> _showDirDialog(
-  BuildContext context, {
-  required String title,
-  required ValueNotifier<List<String>> notifier,
-}) async {
+/// 扫描范围：顶部"全部目录"总开关 + 目录清单。
+/// 勾上就是扫，不勾就是不扫；可通过系统文件夹选择器添加预设之外的目录。
+Future<void> _showScanDirDialog(BuildContext context) async {
   final presets = [
     '/storage/emulated/0/Music',
     '/storage/emulated/0/Download',
     '/storage/emulated/0/Documents',
   ];
-  final current = List<String>.from(notifier.value);
-  final customCtrl = TextEditingController(
-    text: current.where((p) => !presets.contains(p)).join('; '),
-  );
-  bool isAll = current.isEmpty;
-  final selected = <String>{}..addAll(current);
+  var scanAll = scanAllDirsNotifier.value;
+  final selected = <String>{}..addAll(scanDirsNotifier.value);
 
   await showDialog(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx2, setState) => AlertDialog(
-        title: Text(title),
+        title: const Text('扫描范围'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               CheckboxListTile(
                 title: const Text('全部目录', style: TextStyle(fontSize: 13)),
-                value: isAll,
-                onChanged: (v) {
-                  setState(() {
-                    isAll = v ?? true;
-                    if (isAll) selected.clear();
-                  });
-                },
+                subtitle: const Text(
+                  '关闭后仅扫描下方勾选的目录',
+                  style: TextStyle(fontSize: 11),
+                ),
+                value: scanAll,
+                onChanged: (v) => setState(() => scanAll = v ?? true),
               ),
               const Divider(height: 8),
               for (final p in presets)
@@ -255,8 +221,8 @@ Future<void> _showDirDialog(
                     style: const TextStyle(fontSize: 13),
                   ),
                   subtitle: Text(p, style: const TextStyle(fontSize: 10)),
-                  value: !isAll && selected.contains(p),
-                  onChanged: isAll
+                  value: selected.contains(p),
+                  onChanged: scanAll
                       ? null
                       : (v) {
                           setState(() {
@@ -268,40 +234,33 @@ Future<void> _showDirDialog(
                           });
                         },
                 ),
-              const Divider(height: 12),
-              TextField(
-                controller: customCtrl,
-                enabled: !isAll,
-                decoration: const InputDecoration(
-                  labelText: '自定义路径（; 分隔）',
-                  hintText: '/storage/emulated/0/MyMusic',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+              for (final p in selected.where((e) => !presets.contains(e)).toList())
+                CheckboxListTile(
+                  title: Text(
+                    p.split('/').last.isEmpty ? p : p.split('/').last,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  subtitle: Text(p, style: const TextStyle(fontSize: 10)),
+                  value: true,
+                  onChanged: scanAll
+                      ? null
+                      : (_) => setState(() => selected.remove(p)),
                 ),
-                style: const TextStyle(fontSize: 12),
-                maxLines: 2,
-              ),
-              const SizedBox(height: 8),
-              FilledButton.tonalIcon(
-                onPressed: !isAll
-                    ? () async {
-                        final dir = await FilePicker.platform.getDirectoryPath(
-                          dialogTitle: title,
-                        );
-                        if (dir != null) {
-                          setState(() {
-                            selected.add(dir);
-                            final customs = selected
-                                .where((p) => !presets.contains(p))
-                                .toList();
-                            customCtrl.text = customs.join('; ');
-                          });
-                        }
-                      }
-                    : null,
-                icon: const Icon(Icons.folder_open_rounded, size: 16),
-                label:
-                    const Text('系统文件夹选择', style: TextStyle(fontSize: 12)),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: scanAll
+                      ? null
+                      : () async {
+                          final dir =
+                              await FilePicker.platform.getDirectoryPath();
+                          if (dir != null && dir.isNotEmpty) {
+                            setState(() => selected.add(dir));
+                          }
+                        },
+                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                  label: const Text('添加目录…', style: TextStyle(fontSize: 13)),
+                ),
               ),
             ],
           ),
@@ -313,16 +272,9 @@ Future<void> _showDirDialog(
           ),
           FilledButton(
             onPressed: () {
-              if (isAll) {
-                notifier.value = [];
-              } else {
-                final custom = customCtrl.text
-                    .split(';')
-                    .map((e) => e.trim())
-                    .where((e) => e.isNotEmpty)
-                    .toList();
-                notifier.value = {...selected, ...custom}.toList();
-              }
+              scanAllDirsNotifier.value = scanAll;
+              scanDirsNotifier.value =
+                  scanAll ? [] : selected.toList();
               Navigator.pop(ctx);
             },
             child: const Text('确定'),

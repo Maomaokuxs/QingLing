@@ -7,10 +7,10 @@ import 'services/ignore_service.dart';
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(ThemeMode.system);
 /// 声纹开关（设置页可自由开启）
 final ValueNotifier<bool> fingerprintEnabledNotifier = ValueNotifier(true);
-/// 扫描目录：空表示全部，否则仅包含前缀匹配的路径
+/// 扫描范围：true=扫描全部目录（默认）；false=仅扫描 scanDirs 中的目录（前缀匹配）。
+/// 清单语义：勾上就是扫，不勾就是不扫。
+final ValueNotifier<bool> scanAllDirsNotifier = ValueNotifier(true);
 final ValueNotifier<List<String>> scanDirsNotifier = ValueNotifier([]);
-/// 排除目录：路径前缀匹配，命中则不扫描
-final ValueNotifier<List<String>> excludedDirsNotifier = ValueNotifier([]);
 /// 每组保留的音质最佳版本数（1~3）
 final ValueNotifier<int> keepBestNotifier = ValueNotifier(1);
 
@@ -26,10 +26,30 @@ Future<void> _loadSettings() async {
       _ => ThemeMode.system,
     };
   }
-  final dirs = prefs.getStringList('scan_dirs');
-  if (dirs != null) scanDirsNotifier.value = dirs;
-  final exDirs = prefs.getStringList('excluded_dirs');
-  if (exDirs != null) excludedDirsNotifier.value = exDirs;
+  // 新 key 优先；没有则从老版本 key 迁移
+  if (prefs.containsKey('scan_all_dirs')) {
+    scanAllDirsNotifier.value = prefs.getBool('scan_all_dirs') ?? true;
+    scanDirsNotifier.value = prefs.getStringList('scan_dirs') ?? [];
+  } else if (prefs.containsKey('scan_scope_mode')) {
+    // 三段式版本的迁移：exclude 无法表示，回退为全部（超集，最安全）
+    final m = prefs.getString('scan_scope_mode');
+    if (m == 'include') {
+      scanAllDirsNotifier.value = false;
+      scanDirsNotifier.value = prefs.getStringList('scan_scope_dirs') ?? [];
+    } else {
+      scanAllDirsNotifier.value = true;
+    }
+    await prefs.remove('scan_scope_mode');
+    await prefs.remove('scan_scope_dirs');
+  } else {
+    final oldDirs = prefs.getStringList('scan_dirs') ?? [];
+    if (oldDirs.isNotEmpty) {
+      scanAllDirsNotifier.value = false;
+      scanDirsNotifier.value = oldDirs;
+    }
+    await prefs.remove('scan_dirs');
+    await prefs.remove('excluded_dirs');
+  }
   final kb = prefs.getInt('keep_best');
   if (kb != null && kb >= 1 && kb <= 3) keepBestNotifier.value = kb;
   fingerprintEnabledNotifier.addListener(() {
@@ -43,11 +63,11 @@ Future<void> _loadSettings() async {
     };
     SharedPreferences.getInstance().then((p) => p.setString('theme_mode', v));
   });
+  scanAllDirsNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setBool('scan_all_dirs', scanAllDirsNotifier.value));
+  });
   scanDirsNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setStringList('scan_dirs', scanDirsNotifier.value));
-  });
-  excludedDirsNotifier.addListener(() {
-    SharedPreferences.getInstance().then((p) => p.setStringList('excluded_dirs', excludedDirsNotifier.value));
   });
   keepBestNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setInt('keep_best', keepBestNotifier.value));
