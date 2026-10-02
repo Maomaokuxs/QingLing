@@ -12,15 +12,15 @@ class SimilarityService {
   /// 主入口：四层递进，每层只处理上层剩下的歌曲。
   ///
   /// 1. 粗分组：标题/歌手归一化全等（最常见：同标题同歌手多版本）
-  /// 2. 时长锚定：同时长（±2s）+ 标题相近 → 跨格式/转码副本。
-  ///    时长与编码格式无关，是跨格式识别最可靠的信号。
-  /// 3. 模糊匹配：标题相似度 + 时长相近。按时长分桶比较，
+  /// 2. 时长锚定：同时长（±2s）+ 标题相近（归一化标题相似度 ≥0.9）
+  ///    → 跨格式/转码副本。时长与编码格式无关，是跨格式识别最可靠的信号。
+  /// 3. 模糊匹配：标题相似度（≥0.9）+ 时长相近。按时长分桶比较，
   ///    不再因曲库大而静默跳过。
   /// 4. 文件内容哈希全等：字节级相同的副本（文件名不同也认得）。
   ///    注意这是字节哈希不是声学指纹，转码过的认不出——那是第 2 层的事。
   static Future<List<DuplicateGroup>> groupSimilarSongsWithFingerprint(
     List<SongFile> all, {
-    double titleThreshold = 0.85,
+    double titleThreshold = 0.9,
     int durationToleranceMs = 5000,
     bool enableFingerprint = true,
     void Function(int done, int total)? onProgress,
@@ -152,14 +152,20 @@ class SimilarityService {
     return result;
   }
 
-  /// 宽松判同：归一化 key 全等，或标题相似度 ≥ 0.6。
-  /// 调用方已保证两者时长在 ±2s 内——不同歌极少同时满足这两个条件。
+  /// 判同：归一化 key 全等，或归一化标题相似度 ≥ 0.9。
+  /// 调用方已保证两者时长在 ±2s 内。
+  ///
+  /// 注意：旧逻辑用原始标题相似度 ≥ 0.6，太松——"testsongA"/"testsongB"
+  /// （不同音频、仅一字之差）bi-gram 相似度 0.875，会被误判为跨格式重复。
+  /// 改用归一化标题（去括号/空格/符号，抓住"标题 (Remastered)"这类合法
+  /// 差异）+ 0.9 阈值，一字之差的不同歌能被挡住。
   static bool _sameSongLoose(SongFile a, SongFile b) {
     final ka = _normalizeKey(a);
     if (ka.length >= 2 && ka == _normalizeKey(b)) return true;
-    final ta = (a.title.isNotEmpty ? a.title : a.displayName).toLowerCase();
-    final tb = (b.title.isNotEmpty ? b.title : b.displayName).toLowerCase();
-    return _stringSimilarity(ta, tb) >= 0.6;
+    final ta = _normText(a.title.isNotEmpty ? a.title : a.displayName);
+    final tb = _normText(b.title.isNotEmpty ? b.title : b.displayName);
+    if (ta.length < 2 || tb.length < 2) return false;
+    return _stringSimilarity(ta, tb) >= 0.9;
   }
 
   // ---------- Tier 3: 模糊匹配（时长分桶） ----------
@@ -293,29 +299,31 @@ class SimilarityService {
 
   // ---------- helpers ----------
 
-  static String _normalizeKey(SongFile s) {
-    String norm(String input) {
-      var x = input.toLowerCase().trim();
-      // 去除括号内容： (Live), [Remastered] 等保留核心
-      x = x.replaceAll(RegExp(r'\(.*?\)'), '');
-      x = x.replaceAll(RegExp(r'\[.*?\]'), '');
-      // 保留全部 Unicode 字母数字（中文/韩文/日文假名/字母）
-      try {
-        x = x.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
-      } catch (_) {
-        // 兼容旧引擎：显式保留 中文/韩文/日文 区间
-        x = x.replaceAll(
-          RegExp(
-            r'[^\w\u4e00-\u9fa5\u3040-\u309F\u30A0-\u30FF\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]',
-          ),
-          '',
-        );
-      }
-      return x;
+  /// 归一化文本：小写、去括号内容、去符号空格，只留字母数字。
+  /// "夜曲 (Live)"、"夜曲[Remastered]" 都会变成 "夜曲"。
+  static String _normText(String input) {
+    var x = input.toLowerCase().trim();
+    // 去除括号内容： (Live), [Remastered] 等保留核心
+    x = x.replaceAll(RegExp(r'\(.*?\)'), '');
+    x = x.replaceAll(RegExp(r'\[.*?\]'), '');
+    // 保留全部 Unicode 字母数字（中文/韩文/日文假名/字母）
+    try {
+      x = x.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
+    } catch (_) {
+      // 兼容旧引擎：显式保留 中文/韩文/日文 区间
+      x = x.replaceAll(
+        RegExp(
+          r'[^\w\u4e00-\u9fa5\u3040-\u309F\u30A0-\u30FF\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]',
+        ),
+        '',
+      );
     }
+    return x;
+  }
 
-    final t = norm(s.title.isNotEmpty ? s.title : s.displayName);
-    final ar = norm(s.artist);
+  static String _normalizeKey(SongFile s) {
+    final t = _normText(s.title.isNotEmpty ? s.title : s.displayName);
+    final ar = _normText(s.artist);
     // 如果 artist 为 <unknown> 则只用 title
     if (ar.isEmpty || ar == 'unknown' || ar == 'unknownartist') {
       return t;

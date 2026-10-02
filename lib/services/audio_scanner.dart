@@ -68,13 +68,19 @@ class AudioScanner {
         ),
       );
     }
-    // 扫描目录过滤
+    // 扫描目录过滤：先按包含目录筛选，再剔除排除目录（前缀匹配）
+    var filtered = result;
     final dirs = scanDirsNotifier.value;
     if (dirs.isNotEmpty) {
-      final filtered =
-          result.where((s) => dirs.any((d) => s.path.startsWith(d))).toList();
-      return filtered;
+      filtered =
+          filtered.where((s) => dirs.any((d) => s.path.startsWith(d))).toList();
     }
-    return result;
+    final excluded = excludedDirsNotifier.value;
+    if (excluded.isNotEmpty) {
+      filtered = filtered
+          .where((s) => !excluded.any((d) => s.path.startsWith(d)))
+          .toList();
+    }
+    return filtered;
   }
 }

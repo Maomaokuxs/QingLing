@@ -11,6 +11,8 @@ class GroupCard extends StatefulWidget {
   final void Function(SongFile, bool) onToggle;
   final VoidCallback onSelectWorst;
   final VoidCallback onInvert;
+  final VoidCallback onIgnore;
+  final void Function(SongFile) onShowDetails;
   final String? playingPath;
   final ValueNotifier<double> playProgress;
   final void Function(SongFile) onPreview;
@@ -22,6 +24,8 @@ class GroupCard extends StatefulWidget {
     required this.onToggle,
     required this.onSelectWorst,
     required this.onInvert,
+    required this.onIgnore,
+    required this.onShowDetails,
     required this.playingPath,
     required this.playProgress,
     required this.onPreview,
@@ -82,14 +86,16 @@ class _GroupCardState extends State<GroupCard> {
                   ),
                 ),
                 PopupMenuButton<String>(
-                  tooltip: '批量选择',
+                  tooltip: '批量操作',
                   onSelected: (v) {
                     if (v == 'worst') widget.onSelectWorst();
                     if (v == 'invert') widget.onInvert();
+                    if (v == 'ignore') widget.onIgnore();
                   },
                   itemBuilder: (_) => const [
                     PopupMenuItem(value: 'worst', child: Text('仅选最差')),
                     PopupMenuItem(value: 'invert', child: Text('反选')),
+                    PopupMenuItem(value: 'ignore', child: Text('忽略本组')),
                   ],
                 ),
               ],
@@ -170,7 +176,7 @@ class _GroupCardState extends State<GroupCard> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _QualityBadge(label: s.qualityLabel),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           if (isBest)
             Text(
               '最佳',
@@ -189,6 +195,16 @@ class _GroupCardState extends State<GroupCard> {
                 fontWeight: FontWeight.bold,
               ),
             ),
+          IconButton(
+            tooltip: '文件详情',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              Icons.info_outline_rounded,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
+            onPressed: () => widget.onShowDetails(s),
+          ),
           IconButton(
             tooltip: playing ? '停止试听' : '试听 10 秒',
             visualDensity: VisualDensity.compact,

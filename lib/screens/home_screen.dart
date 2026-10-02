@@ -9,10 +9,12 @@ import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/audio_scanner.dart';
 import '../services/delete_service.dart';
+import '../services/ignore_service.dart';
 import '../services/quality_service.dart';
 import '../services/similarity_service.dart';
 import '../services/trash_service.dart';
 import '../widgets/group_card.dart';
+import '../widgets/song_details_sheet.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 
@@ -27,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool scanning = false;
   String status = '准备就绪';
   List<DuplicateGroup> groups = [];
+  List<SongFile> allSongs = [];
   final Map<String, Set<String>> selections = {};
   int totalSongs = 0;
   String searchQuery = '';
@@ -105,20 +108,25 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     try {
       final all = await scanner.scanAll();
+      allSongs = all;
       totalSongs = all.length;
       setState(() => status = '已扫描 $totalSongs 首，正在分析...');
       await Future.delayed(const Duration(milliseconds: 200));
       setState(() => status = '文件指纹分析中… 0/${all.length}');
-      final g = await SimilarityService.groupSimilarSongsWithFingerprint(
+      final g = (await SimilarityService.groupSimilarSongsWithFingerprint(
         all,
         enableFingerprint: fingerprintEnabledNotifier.value,
         onProgress: (done, total) {
           if (mounted) setState(() => status = '文件指纹分析中… $done/$total');
         },
-      );
+      ))
+          // 跳过用户标记"不是重复"的分组
+          .where((grp) => !IgnoreService.isIgnored(grp.key))
+          .toList();
+      final keepN = keepBestNotifier.value;
       for (final grp in g) {
         selections[grp.key] =
-            QualityService.autoSelectWorst(grp.songs, keepBest: 1);
+            QualityService.autoSelectWorst(grp.songs, keepBest: keepN);
       }
       setState(() {
         groups = g;
@@ -185,6 +193,95 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  Future<void> _ignoreGroup(DuplicateGroup g) async {
+    await IgnoreService.ignore(g.key);
+    if (!mounted) return;
+    setState(() {
+      groups.removeWhere((x) => x.key == g.key);
+      selections.remove(g.key);
+      status = '已忽略 1 组，剩余 ${groups.length} 组';
+    });
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已忽略该组，可在设置中恢复')),
+    );
+  }
+
+  void _showDetailsSheet(SongFile s) {
+    showSongDetailsSheet(
+      context,
+      s,
+      onPreview: () => _togglePreview(s),
+      playing: _playingPath == s.path,
+    );
+  }
+
+  /// 曲库统计：点汇总行弹出
+  void _showStatsSheet() {
+    final byLabel = <String, List<SongFile>>{};
+    for (final s in allSongs) {
+      byLabel.putIfAbsent(s.qualityLabel, () => []).add(s);
+    }
+    const order = ['无损', '高音质', '标准', '较差'];
+    final totalBytes = allSongs.fold(0, (p, e) => p + e.sizeBytes);
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                '曲库统计',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 12),
+              _statRow('总歌曲', '$totalSongs 首 · ${_fmt(totalBytes)}'),
+              _statRow('重复组', '${groups.length} 组'),
+              const Divider(height: 20),
+              for (final label in order)
+                if (byLabel.containsKey(label))
+                  _statRow(
+                    label,
+                    '${byLabel[label]!.length} 首 · ${_fmt(byLabel[label]!.fold(0, (p, e) => p + e.sizeBytes))}',
+                  ),
+              const Divider(height: 20),
+              _statRow('已选删除', '$totalSelected 首'),
+              _statRow('可释放', _fmt(totalSelectedBytes)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 72,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Text(
+            value,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+          ),
+        ],
+      ),
+    );
+  }
+
   String _fmt(int b) {
     if (b < 1024) return '$b B';
     if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
@@ -200,7 +297,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (c) => AlertDialog(
         title: const Text('移至回收站'),
         content: Text(
-          '将 $totalSelected 个文件移至回收站（可撤销），预计释放 ${_fmt(totalSelectedBytes)}。\n\n已自动勾选音质较差的版本，每组保留最佳。',
+          '将 $totalSelected 个文件移至回收站（可撤销），预计释放 ${_fmt(totalSelectedBytes)}。\n\n已自动勾选音质较差的版本，每组保留音质最佳的 ${keepBestNotifier.value} 个。',
         ),
         actions: [
           TextButton(
@@ -468,12 +565,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 onToggle: (s, v) => _toggle(s, g.key, v),
                 onSelectWorst: () => setState(
                   () => selections[g.key] =
-                      QualityService.autoSelectWorst(g.songs, keepBest: 1),
+                      QualityService.autoSelectWorst(g.songs,
+                          keepBest: keepBestNotifier.value),
                 ),
                 onInvert: () => setState(() {
                   final all = g.songs.map((e) => e.path).toSet();
                   selections[g.key] = all.difference(sel);
                 }),
+                onIgnore: () => _ignoreGroup(g),
+                onShowDetails: (s) => _showDetailsSheet(s),
                 playingPath: _playingPath,
                 playProgress: _playProgress,
                 onPreview: _togglePreview,
@@ -489,10 +589,17 @@ class _HomeScreenState extends State<HomeScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 一行汇总：共 X 首 · Y 组重复 · 已选 Z 首 · 可释放 W
-        Text(
-          '共 $totalSongs 首 · ${groups.length} 组重复 · 已选 $totalSelected 首 · 可释放 ${_fmt(totalSelectedBytes)}',
-          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        // 一行汇总：点击弹出曲库统计
+        InkWell(
+          onTap: _showStatsSheet,
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Text(
+              '共 $totalSongs 首 · ${groups.length} 组重复 · 已选 $totalSelected 首 · 可释放 ${_fmt(totalSelectedBytes)} ⓘ',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
         ),
         const SizedBox(height: 8),
         Row(
@@ -548,9 +655,10 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             TextButton.icon(
               onPressed: () => setState(() {
+                final keepN = keepBestNotifier.value;
                 for (final g in groups) {
                   selections[g.key] =
-                      QualityService.autoSelectWorst(g.songs, keepBest: 1);
+                      QualityService.autoSelectWorst(g.songs, keepBest: keepN);
                 }
               }),
               icon: const Icon(Icons.auto_awesome_rounded, size: 16),
