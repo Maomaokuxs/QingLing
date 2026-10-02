@@ -34,6 +34,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // 试听
   final AudioPlayer _player = AudioPlayer();
+  final ValueNotifier<double> _playProgress = ValueNotifier(0);
   // 调试通道：自动化测试用广播触发扫描，不影响正常使用
   static const _debugChannel = MethodChannel('song_dedup/debug');
   String? _playingPath;
@@ -43,8 +44,14 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _player.onPlayerComplete.listen((_) {
+      _playProgress.value = 0;
       if (mounted) setState(() => _playingPath = null);
       _previewTimer?.cancel();
+    });
+    _player.onPositionChanged.listen((pos) {
+      var p = pos.inMilliseconds / 10000;
+      if (p > 1) p = 1;
+      _playProgress.value = p;
     });
     _debugChannel.setMethodCallHandler((call) async {
       if (call.method == 'startScan' && !scanning && mounted) {
@@ -56,6 +63,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _player.dispose();
+    _playProgress.dispose();
     _previewTimer?.cancel();
     super.dispose();
   }
@@ -64,6 +72,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       if (_playingPath == s.path) {
         await _player.stop();
+        _playProgress.value = 0;
         setState(() => _playingPath = null);
         _previewTimer?.cancel();
         return;
@@ -75,6 +84,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // 10s 自动停止
       _previewTimer = Timer(const Duration(seconds: 10), () async {
         await _player.stop();
+        _playProgress.value = 0;
         if (mounted) setState(() => _playingPath = null);
       });
     } catch (e) {
@@ -145,17 +155,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
     return s;
-  }
-
-  int get totalWaste {
-    int w = 0;
-    for (final g in groups) {
-      if (g.songs.length <= 1) continue;
-      for (int i = 1; i < g.songs.length; i++) {
-        w += g.songs[i].sizeBytes;
-      }
-    }
-    return w;
   }
 
   List<DuplicateGroup> get filtered {
@@ -249,7 +248,12 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     if (!mounted) return;
+    // 删掉的文件可能正在试听：停掉播放器并清掉试听状态
+    await _player.stop();
+    _previewTimer?.cancel();
+    _playProgress.value = 0;
     setState(() {
+      _playingPath = null;
       final ds = deleted.toSet();
       final ng = <DuplicateGroup>[];
       for (final gg in groups) {
@@ -394,7 +398,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       heroTag: 'delete',
                       onPressed: _confirmDelete,
                       icon: const Icon(Icons.delete_forever_rounded),
-                      label: Text('删除 $totalSelected'),
+                      label: Text('移至回收站 $totalSelected'),
                       backgroundColor: Colors.red.shade700,
                       foregroundColor: Colors.white,
                     ),
@@ -442,29 +446,42 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildResults(ColorScheme scheme, List<DuplicateGroup> list) {
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
-      itemCount: list.length + 1,
-      itemBuilder: (ctx, i) {
-        if (i == 0) return _buildHeader(scheme);
-        final g = list[i - 1];
-        final sel = selections[g.key] ?? {};
-        return GroupCard(
-          group: g,
-          selectedPaths: sel,
-          onToggle: (s, v) => _toggle(s, g.key, v),
-          onSelectWorst: () => setState(
-            () => selections[g.key] =
-                QualityService.autoSelectWorst(g.songs, keepBest: 1),
+    // 搜索/汇总头钉在顶部，不随滚动消失
+    return Column(
+      children: [
+        Container(
+          color: scheme.surface,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: _buildHeader(scheme),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 96),
+            itemCount: list.length,
+            itemBuilder: (ctx, i) {
+              final g = list[i];
+              final sel = selections[g.key] ?? {};
+              return GroupCard(
+                key: ValueKey(g.key),
+                group: g,
+                selectedPaths: sel,
+                onToggle: (s, v) => _toggle(s, g.key, v),
+                onSelectWorst: () => setState(
+                  () => selections[g.key] =
+                      QualityService.autoSelectWorst(g.songs, keepBest: 1),
+                ),
+                onInvert: () => setState(() {
+                  final all = g.songs.map((e) => e.path).toSet();
+                  selections[g.key] = all.difference(sel);
+                }),
+                playingPath: _playingPath,
+                playProgress: _playProgress,
+                onPreview: _togglePreview,
+              );
+            },
           ),
-          onInvert: () => setState(() {
-            final all = g.songs.map((e) => e.path).toSet();
-            selections[g.key] = all.difference(sel);
-          }),
-          playingPath: _playingPath,
-          onPreview: _togglePreview,
-        );
-      },
+        ),
+      ],
     );
   }
 
@@ -474,7 +491,7 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         // 一行汇总：共 X 首 · Y 组重复 · 已选 Z 首 · 可释放 W
         Text(
-          '共 $totalSongs 首 · ${groups.length} 组重复 · 已选 $totalSelected 首 · 可释放 ${_fmt(totalWaste)}',
+          '共 $totalSongs 首 · ${groups.length} 组重复 · 已选 $totalSelected 首 · 可释放 ${_fmt(totalSelectedBytes)}',
           style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
         ),
         const SizedBox(height: 8),

@@ -4,13 +4,15 @@ import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 
 /// 重复组卡片：标题 + 文件列表。保持朴素，不做装饰。
-class GroupCard extends StatelessWidget {
+/// 组内歌曲多时默认收起只显示前 3 首，避免长组把页面拉得过长。
+class GroupCard extends StatefulWidget {
   final DuplicateGroup group;
   final Set<String> selectedPaths;
   final void Function(SongFile, bool) onToggle;
   final VoidCallback onSelectWorst;
   final VoidCallback onInvert;
   final String? playingPath;
+  final ValueNotifier<double> playProgress;
   final void Function(SongFile) onPreview;
 
   const GroupCard({
@@ -21,12 +23,28 @@ class GroupCard extends StatelessWidget {
     required this.onSelectWorst,
     required this.onInvert,
     required this.playingPath,
+    required this.playProgress,
     required this.onPreview,
   });
 
   @override
+  State<GroupCard> createState() => _GroupCardState();
+}
+
+class _GroupCardState extends State<GroupCard> {
+  static const _collapsedCount = 3;
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final group = widget.group;
+    final songs = _expanded || group.songs.length <= _collapsedCount
+        ? group.songs
+        : group.songs.take(_collapsedCount).toList();
+    final selectedInGroup =
+        group.songs.where((s) => widget.selectedPaths.contains(s.path)).length;
+
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
@@ -66,8 +84,8 @@ class GroupCard extends StatelessWidget {
                 PopupMenuButton<String>(
                   tooltip: '批量选择',
                   onSelected: (v) {
-                    if (v == 'worst') onSelectWorst();
-                    if (v == 'invert') onInvert();
+                    if (v == 'worst') widget.onSelectWorst();
+                    if (v == 'invert') widget.onInvert();
                   },
                   itemBuilder: (_) => const [
                     PopupMenuItem(value: 'worst', child: Text('仅选最差')),
@@ -77,92 +95,136 @@ class GroupCard extends StatelessWidget {
               ],
             ),
             const Divider(height: 8),
-            ...group.songs.map((s) {
-              final checked = selectedPaths.contains(s.path);
-              final isBest = s.path == group.best.path;
-              final isWorst = s.path == group.worst.path;
-              final playing = playingPath == s.path;
-              return CheckboxListTile(
-                value: checked,
-                onChanged: (v) => onToggle(s, v ?? false),
-                dense: true,
-                activeColor: scheme.error,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: Text(
-                  s.displayName,
-                  style: const TextStyle(fontSize: 13),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize} · ${s.formattedDuration}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: scheme.onSurfaceVariant,
+            ...songs.map((s) => _buildSongRow(context, scheme, s)),
+            if (!_expanded && group.songs.length > _collapsedCount)
+              Center(
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _expanded = true),
+                  icon: const Icon(Icons.expand_more_rounded, size: 16),
+                  label: Text(
+                    '展开全部 ${group.songs.length} 首（已选 $selectedInGroup）',
+                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
-                secondary: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _QualityBadge(label: s.qualityLabel),
-                    const SizedBox(width: 6),
-                    if (isBest)
-                      Text(
-                        '最佳',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.green.shade700,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      )
-                    else if (isWorst)
-                      Text(
-                        '最差',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.orange.shade800,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    IconButton(
-                      tooltip: playing ? '停止试听' : '试听 10 秒',
-                      visualDensity: VisualDensity.compact,
-                      icon: Icon(
-                        playing
-                            ? Icons.stop_circle_outlined
-                            : Icons.play_circle_outline_rounded,
-                        color: playing
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                      ),
-                      onPressed: () => onPreview(s),
-                    ),
-                  ],
+              )
+            else if (_expanded && group.songs.length > _collapsedCount)
+              Center(
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _expanded = false),
+                  icon: const Icon(Icons.expand_less_rounded, size: 16),
+                  label: const Text('收起', style: TextStyle(fontSize: 12)),
                 ),
-              );
-            }),
+              ),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildSongRow(BuildContext context, ColorScheme scheme, SongFile s) {
+    final checked = widget.selectedPaths.contains(s.path);
+    final isBest = s.path == widget.group.best.path;
+    final isWorst = s.path == widget.group.worst.path;
+    final playing = widget.playingPath == s.path;
+    return CheckboxListTile(
+      value: checked,
+      onChanged: (v) => widget.onToggle(s, v ?? false),
+      dense: true,
+      // 选中=待删除：整行给淡淡的红色底，一眼看清勾了哪些
+      selected: checked,
+      selectedTileColor: scheme.error.withValues(alpha: 0.07),
+      activeColor: scheme.error,
+      controlAffinity: ListTileControlAffinity.leading,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            s.displayName,
+            style: const TextStyle(fontSize: 13),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (playing)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: ValueListenableBuilder<double>(
+                valueListenable: widget.playProgress,
+                builder: (_, p, _) => LinearProgressIndicator(
+                  value: p,
+                  minHeight: 2,
+                  backgroundColor: scheme.surfaceContainerHighest,
+                ),
+              ),
+            ),
+        ],
+      ),
+      subtitle: Text(
+        '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize} · ${s.formattedDuration}',
+        style: TextStyle(
+          fontSize: 11,
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
+      secondary: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _QualityBadge(label: s.qualityLabel),
+          const SizedBox(width: 6),
+          if (isBest)
+            Text(
+              '最佳',
+              style: TextStyle(
+                fontSize: 11,
+                color: Colors.green.shade700,
+                fontWeight: FontWeight.bold,
+              ),
+            )
+          else if (isWorst)
+            Text(
+              '最差',
+              style: TextStyle(
+                fontSize: 11,
+                color: Colors.orange.shade800,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          IconButton(
+            tooltip: playing ? '停止试听' : '试听 10 秒',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              playing
+                  ? Icons.stop_circle_outlined
+                  : Icons.play_circle_outline_rounded,
+              color: playing ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            onPressed: () => widget.onPreview(s),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-/// 音质徽章：无损 / 高音质 / 标准 / 较差，朴素 pill 样式
+/// 音质徽章：无损 / 高音质 / 标准 / 较差，朴素 pill 样式。
+/// 深色模式用提亮后的配色，保证文字对比度。
 class _QualityBadge extends StatelessWidget {
   final String label;
   const _QualityBadge({required this.label});
 
-  Color get _color => switch (label) {
-        '无损' => const Color(0xFF0F9D58),
-        '高音质' => const Color(0xFF4285F4),
-        '标准' => const Color(0xFFF4B400),
-        _ => const Color(0xFFDB4437),
-      };
+  Color _color(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return switch (label) {
+      '无损' => dark ? const Color(0xFF4CC38A) : const Color(0xFF0F9D58),
+      '高音质' => dark ? const Color(0xFF8AB4F8) : const Color(0xFF4285F4),
+      '标准' => dark ? const Color(0xFFFFC94D) : const Color(0xFF9A6B00),
+      _ => dark ? const Color(0xFFF28B82) : const Color(0xFFC5221F),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
-    final c = _color;
+    final c = _color(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
