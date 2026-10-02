@@ -104,6 +104,8 @@ class GroupCard extends StatelessWidget {
                 secondary: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    _QualityBadge(label: s.qualityLabel),
+                    const SizedBox(width: 6),
                     if (isBest)
                       Text(
                         '最佳',
@@ -140,6 +142,39 @@ class GroupCard extends StatelessWidget {
               );
             }),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 音质徽章：无损 / 高音质 / 标准 / 较差，朴素 pill 样式
+class _QualityBadge extends StatelessWidget {
+  final String label;
+  const _QualityBadge({required this.label});
+
+  Color get _color => switch (label) {
+        '无损' => const Color(0xFF0F9D58),
+        '高音质' => const Color(0xFF4285F4),
+        '标准' => const Color(0xFFF4B400),
+        _ => const Color(0xFFDB4437),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _color;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: c.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+          color: c,
         ),
       ),
     );

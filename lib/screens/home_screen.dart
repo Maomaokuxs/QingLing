@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../main.dart';
 import '../models/duplicate_group.dart';
@@ -33,6 +34,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // 试听
   final AudioPlayer _player = AudioPlayer();
+  // 调试通道：自动化测试用广播触发扫描，不影响正常使用
+  static const _debugChannel = MethodChannel('song_dedup/debug');
   String? _playingPath;
   Timer? _previewTimer;
 
@@ -42,6 +45,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _player.onPlayerComplete.listen((_) {
       if (mounted) setState(() => _playingPath = null);
       _previewTimer?.cancel();
+    });
+    _debugChannel.setMethodCallHandler((call) async {
+      if (call.method == 'startScan' && !scanning && mounted) {
+        await _scan();
+      }
     });
   }
 
@@ -108,6 +116,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ? '未发现重复（共 $totalSongs 首）'
             : '发现 ${g.length} 组重复';
       });
+      debugPrint('[song_dedup] scan done: ${g.length} groups, total=$totalSongs');
+      for (final grp in g.take(5)) {
+        debugPrint('[song_dedup] group reason=${grp.reason} '
+            'songs=${grp.songs.map((s) => '${s.displayName}@${s.bitrateKbps}kbps').toList()}');
+      }
     } catch (e) {
       setState(() => status = '扫描失败: $e');
       if (mounted) {
@@ -215,10 +228,27 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
     }
-    // 安全删除：先备份到回收站再删除
+    // 安全删除：先备份到回收站再删除。
+    // 只有成功备份的文件才删——没进回收站的绝不能动，
+    // 否则一旦复制失败就是丢数据。
     final trashRecords = await TrashService.moveToTrash(paths);
-    final deleted = await DeleteService.deleteFiles(paths, ids);
-    if (deleted.isEmpty || !mounted) return;
+    final okPaths = trashRecords.map((r) => r.originalPath).toSet();
+    final delPaths = <String>[];
+    final delIds = <int>[];
+    for (var i = 0; i < paths.length; i++) {
+      if (okPaths.contains(paths[i])) {
+        delPaths.add(paths[i]);
+        delIds.add(ids[i]);
+      }
+    }
+    final deleted = await DeleteService.deleteFiles(delPaths, delIds);
+    if (deleted.isEmpty) {
+      // 用户取消了系统删除确认：回滚回收站，
+      // 避免留下"没删掉"的幽灵记录
+      await TrashService.discardRecords(trashRecords);
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       final ds = deleted.toSet();
       final ng = <DuplicateGroup>[];

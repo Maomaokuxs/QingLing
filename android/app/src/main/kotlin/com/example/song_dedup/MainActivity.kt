@@ -1,7 +1,10 @@
 package com.example.song_dedup
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.database.Cursor
 import android.media.MediaScannerConnection
 import android.os.Build
@@ -15,9 +18,25 @@ class MainActivity : FlutterActivity() {
     private var pendingResult: MethodChannel.Result? = null
     private var pendingDeletePaths: List<String> = emptyList()
     private val deleteRequestCode = 1001
+    private var debugChannel: MethodChannel? = null
+    private val debugScanReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            debugChannel?.invokeMethod("startScan", null)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        // Debug channel: automation can trigger a scan with
+        // `adb shell am broadcast -a com.example.song_dedup.DEBUG_SCAN`
+        debugChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/debug")
+        val debugFilter = IntentFilter("com.example.song_dedup.DEBUG_SCAN")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(debugScanReceiver, debugFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(debugScanReceiver, debugFilter)
+        }
 
         // Scanner channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/scanner")
@@ -194,6 +213,13 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {}
         }
         return deleted;
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(debugScanReceiver)
+        } catch (_: Exception) {}
+        super.onDestroy()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
