@@ -7,10 +7,13 @@ import 'package:flutter/services.dart';
 import '../main.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
+import '../services/audio_details_service.dart';
 import '../services/audio_scanner.dart';
 import '../services/delete_service.dart';
 import '../services/ignore_service.dart';
 import '../services/quality_service.dart';
+import '../services/share_service.dart';
+import '../services/spectrum_cache.dart';
 import '../services/similarity_service.dart';
 import '../services/trash_service.dart';
 import '../widgets/group_card.dart';
@@ -42,6 +45,10 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _debugChannel = MethodChannel('song_dedup/debug');
   String? _playingPath;
   Timer? _previewTimer;
+  // 假无损批量检测：path -> 是否疑似
+  final Map<String, bool> spectrumSuspect = {};
+  bool spectrumScanning = false;
+  String spectrumStatus = '';
 
   @override
   void initState() {
@@ -278,15 +285,12 @@ class _HomeScreenState extends State<HomeScreen> {
       final all = await scanner.scanAll();
       allSongs = all;
       totalSongs = all.length;
-      setState(() => status = '已扫描 $totalSongs 首，正在分析...');
-      await Future.delayed(const Duration(milliseconds: 200));
-      setState(() => status = '文件指纹分析中… 0/${all.length}');
+
       final g = (await SimilarityService.groupSimilarSongsWithFingerprint(
         all,
         enableFingerprint: fingerprintEnabledNotifier.value,
-        onProgress: (done, total) {
-          if (mounted) setState(() => status = '文件指纹分析中… $done/$total');
-        },
+        enableAcoustic: acousticFpEnabledNotifier.value,
+
       ))
           // 跳过用户标记"不是重复"的分组
           .where((grp) => !IgnoreService.isIgnored(grp.key))
@@ -302,6 +306,8 @@ class _HomeScreenState extends State<HomeScreen> {
             ? '未发现重复（共 $totalSongs 首）'
             : '发现 ${g.length} 组重复';
       });
+      // 扫描后后台批量检测假无损
+      _batchSpectrumCheck();
       debugPrint('[song_dedup] scan done: ${g.length} groups, total=$totalSongs');
       for (final grp in g.take(5)) {
         debugPrint('[song_dedup] group reason=${grp.reason} '
@@ -318,6 +324,77 @@ class _HomeScreenState extends State<HomeScreen> {
     } finally {
       if (mounted) setState(() => scanning = false);
     }
+  }
+
+  String get _scopeKey =>
+      '${scanAllDirsNotifier.value}:${scanDirsNotifier.value.join(',')}';
+
+  /// 启动时恢复上次扫描结果（文件未变动且扫描范围一致才有效）。
+  /// 扫描后批量检测假无损：后台逐个解码无损文件，结果页打徽章。
+  /// native 侧已在后台线程，结果进 SpectrumCache 持久化。
+  Future<void> _batchSpectrumCheck() async {
+    debugPrint('[song_dedup] batchSpectrum start enabled=${batchSpectrumNotifier.value} groups=${groups.length}');
+    if (!batchSpectrumNotifier.value || groups.isEmpty) return;
+    const losslessExts = {'flac', 'wav', 'aiff', 'aif', 'alac', 'ape'};
+    final targets = <SongFile>[];
+    for (final g in groups) {
+      for (final s in g.songs) {
+        if (losslessExts.contains(s.extension.toLowerCase())) targets.add(s);
+      }
+    }
+    if (targets.isEmpty) return;
+    debugPrint('[song_dedup] batchSpectrum targets=${targets.length}');
+    final cache = await SpectrumCache.load();
+    var done = 0;
+    if (!mounted) return;
+    setState(() {
+      spectrumScanning = true;
+      spectrumStatus = '假无损检测中 0/${targets.length}';
+    });
+    try {
+      for (final s in targets) {
+        if (!mounted) return;
+        var r = cache.lookup(s.path);
+        debugPrint('[song_dedup] batchSpectrum analyzing ${s.displayName}');
+        r ??= await AudioDetailsService.analyzeSpectrum(s.id, s.path);
+        debugPrint('[song_dedup] batchSpectrum done ${s.displayName} r=${r != null}');
+        if (r != null) {
+          cache.store(s.path, r);
+          if (AudioDetailsService.isFakeLosslessSuspect(r)) {
+            setState(() => spectrumSuspect[s.path] = true);
+          }
+        }
+        done++;
+        setState(() => spectrumStatus = '假无损检测中 $done/${targets.length}');
+        // 让出 UI 线程
+        await Future.delayed(const Duration(milliseconds: 30));
+      }
+      await cache.save();
+    } finally {
+      if (mounted) {
+        setState(() {
+          spectrumScanning = false;
+          spectrumStatus = '';
+        });
+      }
+    }
+  }
+
+  /// 清理报告文本：删除清单 + 释放空间，供系统分享。
+  String _buildDeleteReport(List<TrashRecord> records) {
+    final buf = StringBuffer();
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    buf.writeln('清聆 清理报告');
+    buf.writeln(
+        '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}');
+    final freed = records.fold(0, (p, e) => p + e.size);
+    buf.writeln('共删除 ${records.length} 个文件，释放 ${_fmt(freed)}');
+    buf.writeln('---');
+    for (final r in records) {
+      buf.writeln('${r.name} | ${_fmt(r.size)} | ${r.originalPath}');
+    }
+    return buf.toString();
   }
 
   int get totalSelected => selections.values.fold(0, (p, e) => p + e.length);
@@ -551,26 +628,43 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     final exportPath = await TrashService.exportList(trashRecords);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
+    final deletedSet = deleted.toSet();
+    final deletedRecords =
+        trashRecords.where((r) => deletedSet.contains(r.originalPath)).toList();
+    final freedBytes = deletedRecords.fold(0, (p, e) => p + e.size);
+    await showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('已移至回收站'),
         content: Text(
-          '已移至回收站 ${deleted.length} 个${exportPath != null ? '，清单已导出' : ''}',
+          '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
+          '${exportPath != null ? '\n清单已导出到 Download/清聆_回收站。' : ''}',
         ),
-        duration: const Duration(seconds: 5),
-        behavior: SnackBarBehavior.floating,
-        action: SnackBarAction(
-          label: '撤销',
-          onPressed: () async {
-            final n = await TrashService.restoreLastBatch();
-            if (!mounted) return;
-            ScaffoldMessenger.of(context).clearSnackBars();
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(n > 0 ? '已撤销 $n 个，请重新扫描' : '无可撤销')),
-            );
-          },
-        ),
-        showCloseIcon: true,
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(c);
+              final n = await TrashService.restoreLastBatch();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).clearSnackBars();
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(n > 0 ? '已撤销 $n 个，请重新扫描' : '无可撤销')),
+              );
+            },
+            child: const Text('撤销'),
+          ),
+          TextButton(
+            onPressed: () => ShareService.shareText(
+              _buildDeleteReport(deletedRecords),
+              title: '分享清理报告',
+            ),
+            child: const Text('导出报告'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('完成'),
+          ),
+        ],
       ),
     );
   }
@@ -758,6 +852,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPreview: _togglePreview,
                 onCompare: () => _showCompareSheet(g),
                 freeBytes: _freeOf(g),
+                fakeLossless: spectrumSuspect,
               );
             },
           ),

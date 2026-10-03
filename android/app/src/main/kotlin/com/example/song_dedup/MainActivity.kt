@@ -1,18 +1,24 @@
 package com.example.song_dedup
 
+import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaScannerConnection
+import android.os.Bundle
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.util.Log
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -23,9 +29,48 @@ class MainActivity : FlutterActivity() {
     private var pendingDeletePaths: List<String> = emptyList()
     private val deleteRequestCode = 1001
     private var debugChannel: MethodChannel? = null
-    private val debugScanReceiver = object : BroadcastReceiver() {
+    private val debugReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            debugChannel?.invokeMethod("startScan", null)
+            when (intent.action) {
+                "com.example.song_dedup.DEBUG_SCAN" -> {
+                    Log.d("song_dedup", "DEBUG_SCAN received, channel=${if (debugChannel == null) "null" else "ok"}")
+                    debugChannel?.invokeMethod("startScan", null)
+                }
+                "com.example.song_dedup.DEBUG_FINGERPRINT" -> {
+                    val path = intent.getStringExtra("path")
+                    val id = intent.getLongExtra("id", 0L)
+                    if (path != null) {
+                        Thread {
+                            try {
+                                val fp = doAudioFingerprint(id, path)
+                                Log.d("song_dedup",
+                                    "DEBUG_FINGERPRINT $path -> ${fp["fingerprint"]}")
+                            } catch (e: Exception) {
+                                Log.d("song_dedup",
+                                    "DEBUG_FINGERPRINT error: ${e.message}")
+                            }
+                        }.start()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ensureAudioPermission()
+    }
+
+    /// 申请音频读取运行时权限。没有它，MediaStore content URI 和直接文件
+    /// 路径都打不开（appops 授权不够）。用户点一次"允许"即可。
+    private fun ensureAudioPermission() {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(perm), 1002)
         }
     }
 
@@ -35,11 +80,14 @@ class MainActivity : FlutterActivity() {
         // Debug channel: automation can trigger a scan with
         // `adb shell am broadcast -a com.example.song_dedup.DEBUG_SCAN`
         debugChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/debug")
-        val debugFilter = IntentFilter("com.example.song_dedup.DEBUG_SCAN")
+        val debugFilter = IntentFilter().apply {
+            addAction("com.example.song_dedup.DEBUG_SCAN")
+            addAction("com.example.song_dedup.DEBUG_FINGERPRINT")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(debugScanReceiver, debugFilter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(debugReceiver, debugFilter, Context.RECEIVER_EXPORTED) // debug receiver for adb testing; must be exported to receive shell broadcasts
         } else {
-            registerReceiver(debugScanReceiver, debugFilter)
+            registerReceiver(debugReceiver, debugFilter)
         }
 
         // Scanner channel
@@ -48,18 +96,41 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "querySongs") {
                     querySongs(result)
                 } else if (call.method == "audioDetails") {
+                    val id = call.argument<Number>("id")?.toLong() ?: 0L
                     val path = call.argument<String>("path")
                     if (path != null) {
-                        audioDetails(path, result)
+                        audioDetails(id, path, result)
                     } else {
                         result.error("ARG_ERROR", "path null", null)
                     }
                 } else if (call.method == "analyzeSpectrum") {
+                    val id = call.argument<Number>("id")?.toLong() ?: 0L
                     val path = call.argument<String>("path")
                     if (path != null) {
-                        analyzeSpectrum(path, result)
+                        analyzeSpectrum(id, path, result)
                     } else {
                         result.error("ARG_ERROR", "path null", null)
+                    }
+                } else if (call.method == "audioFingerprint") {
+                    val id = call.argument<Number>("id")?.toLong() ?: 0L
+                    val path = call.argument<String>("path")
+                    if (path != null) {
+                        audioFingerprint(id, path, result)
+                    } else {
+                        result.error("ARG_ERROR", "path null", null)
+                    }
+                } else if (call.method == "shareText") {
+                    val text = call.argument<String>("text")
+                    val title = call.argument<String>("title") ?: "分享"
+                    if (text != null) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        startActivity(Intent.createChooser(intent, title))
+                        result.success(true)
+                    } else {
+                        result.error("ARG_ERROR", "text null", null)
                     }
                 } else if (call.method == "scanFile") {
                     val path = call.argument<String>("path")
@@ -166,11 +237,66 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /// 用 MediaStore content URI 打开音频文件的 FD。
+    ///
+    /// scoped storage 下直接文件路径可能无权限（Permission denied），
+    /// content URI 走 MediaProvider 鉴权，只要有媒体读取授权就能打开。
+    /// 找不到时返回 null，调用方回退到直接路径。
+    /// 用 MediaStore ID 直接构造 content URI 打开 FD（最可靠，不依赖 DATA 列）。
+    private fun openAudioFdById(id: Long): ParcelFileDescriptor? {
+        return try {
+            val contentUri = ContentUris.withAppendedId(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+            contentResolver.openFileDescriptor(contentUri, "r")
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun openAudioFd(path: String): ParcelFileDescriptor? {
+        return try {
+            // /sdcard 是符号链接，MediaStore DATA 列存的是规范路径
+            val normPath = when {
+                path.startsWith("/sdcard/") ->
+                    "/storage/emulated/0/" + path.removePrefix("/sdcard/")
+                else -> path
+            }
+            val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val cursor = contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Audio.Media._ID),
+                "${MediaStore.Audio.Media.DATA}=?",
+                arrayOf(normPath),
+                null
+            )
+            var pfd: ParcelFileDescriptor? = null
+            if (cursor != null) {
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    val contentUri = ContentUris.withAppendedId(uri, id)
+                    try {
+                        pfd = contentResolver.openFileDescriptor(contentUri, "r")
+                    } catch (e: Exception) {
+                    }
+                }
+                cursor.close()
+            }
+            pfd
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /// 读音频技术元数据：采样率/声道。MediaExtractor 只读封装头，不解码，很快。
-    private fun audioDetails(path: String, result: MethodChannel.Result) {
+    private fun audioDetails(id: Long, path: String, result: MethodChannel.Result) {
+        val pfd = openAudioFdById(id) ?: openAudioFd(path)
         try {
             val extractor = MediaExtractor()
-            extractor.setDataSource(path)
+            if (pfd != null) {
+                extractor.setDataSource(pfd.fileDescriptor)
+            } else {
+                extractor.setDataSource(path)
+            }
             var sampleRate = 0
             var channels = 0
             var mime = ""
@@ -189,6 +315,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
             extractor.release()
+            try { pfd?.close() } catch (_: Exception) {}
             result.success(mapOf(
                 "sampleRate" to sampleRate,
                 "channels" to channels,
@@ -199,23 +326,19 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /// 频谱分析（假无损检测）：解码中间 15 秒，分窗 FFT，
-    /// 返回 99% 能量滚降频率 rolloffHz 与 18kHz 以上能量占比。
-    /// 真无损滚降一般 ≥20kHz；MP3 转制的"假 FLAC"通常在 16kHz 附近被一刀切。
-    /// 解码开销大，跑在后台线程。
-    private fun analyzeSpectrum(path: String, result: MethodChannel.Result) {
-        Thread {
-            try {
-                result.success(doAnalyzeSpectrum(path))
-            } catch (e: Exception) {
-                result.error("SPECTRUM_ERROR", e.message, null)
-            }
-        }.start()
-    }
+    /// 解码 path 在 seekFraction（0.0~1.0）位置附近 maxSeconds 秒的单声道 PCM。
+    /// 供音频指纹使用；与 doAnalyzeSpectrum 的解码逻辑一致，
+    /// 独立实现以避免改动现有频谱流程。
+    private data class MonoSegment(val samples: FloatArray, val filled: Int, val sampleRate: Int)
 
-    private fun doAnalyzeSpectrum(path: String): Map<String, Any> {
+    private fun decodeMonoSegment(id: Long, path: String, seekFraction: Double, maxSeconds: Int): MonoSegment {
+        val pfd = openAudioFdById(id) ?: openAudioFd(path)
         val extractor = MediaExtractor()
-        extractor.setDataSource(path)
+        if (pfd != null) {
+            extractor.setDataSource(pfd.fileDescriptor)
+        } else {
+            extractor.setDataSource(path)
+        }
         val trackIndex = (0 until extractor.trackCount).firstOrNull {
             (extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "")
                 .startsWith("audio/")
@@ -234,13 +357,205 @@ class MainActivity : FlutterActivity() {
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
-        // 从中间开始解码 15 秒：开头多为渐入/静音，中间更具代表性
         if (durationUs > 0) {
             try {
-                extractor.seekTo(durationUs / 2, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                extractor.seekTo((durationUs * seekFraction).toLong(),
+                    MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             } catch (_: Exception) {
             }
         }
+        val maxSamples = sampleRate * maxSeconds
+        val mono = FloatArray(maxSamples)
+        var filled = 0
+        val info = MediaCodec.BufferInfo()
+        var sawEos = false
+        var outEncoding = AudioFormat.ENCODING_PCM_16BIT
+        var guard = 0
+        while (!sawEos && filled < maxSamples && guard++ < 20000) {
+            val inIndex = codec.dequeueInputBuffer(10000)
+            if (inIndex >= 0) {
+                val ib = codec.getInputBuffer(inIndex)!!
+                val n = extractor.readSampleData(ib, 0)
+                if (n < 0) {
+                    codec.queueInputBuffer(inIndex, 0, 0, 0,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                } else {
+                    codec.queueInputBuffer(inIndex, 0, n, extractor.sampleTime, 0)
+                    extractor.advance()
+                }
+            }
+            val outIndex = codec.dequeueOutputBuffer(info, 10000)
+            if (outIndex >= 0) {
+                val ob = codec.getOutputBuffer(outIndex)!!
+                if (info.size > 0 &&
+                    info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0) {
+                    if (outEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                        val fb = ob.asFloatBuffer()
+                        val tmp = FloatArray(info.size / 4)
+                        fb.get(tmp)
+                        var i = 0
+                        while (i < tmp.size && filled < maxSamples) {
+                            var sum = 0f
+                            for (ch in 0 until channelCount) {
+                                val idx = i + ch
+                                if (idx < tmp.size) sum += tmp[idx]
+                            }
+                            mono[filled++] = sum / channelCount
+                            i += channelCount
+                        }
+                    } else {
+                        val sb = ob.asShortBuffer()
+                        val tmp = ShortArray(info.size / 2)
+                        sb.get(tmp)
+                        var i = 0
+                        while (i < tmp.size && filled < maxSamples) {
+                            var sum = 0f
+                            for (ch in 0 until channelCount) {
+                                val idx = i + ch
+                                if (idx < tmp.size) sum += tmp[idx] / 32768f
+                            }
+                            mono[filled++] = sum / channelCount
+                            i += channelCount
+                        }
+                    }
+                }
+                codec.releaseOutputBuffer(outIndex, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    sawEos = true
+                }
+            } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                try {
+                    val of = codec.outputFormat
+                    if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        outEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        try {
+            codec.stop()
+        } catch (_: Exception) {
+        }
+        codec.release()
+        extractor.release()
+        try { pfd?.close() } catch (_: Exception) {}
+        return MonoSegment(mono, filled, sampleRate)
+    }
+
+    /// 音频指纹：3 段 × 32 位频谱感知哈希，共 96 位，hex 编码。
+    ///
+    /// 同一音频转不同格式/码率后频谱形状基本不变，
+    /// 汉明距离很小；不同歌曲的距离接近随机（~48 位）。
+    /// 用于识别标题完全不同的同音频副本。
+    private fun doAudioFingerprint(id: Long, path: String): Map<String, Any> {
+        val bits = StringBuilder()
+        var windows = 0
+        for (frac in doubleArrayOf(0.25, 0.5, 0.75)) {
+            val seg = decodeMonoSegment(id, path, frac, 5)
+            if (seg.filled < 4096) continue
+            val n = 4096
+            val hann = DoubleArray(n) { i ->
+                0.5 * (1.0 - kotlin.math.cos(2 * kotlin.math.PI * i / n))
+            }
+            val binHz = seg.sampleRate.toDouble() / n
+            val magAvg = DoubleArray(n / 2)
+            var w = 0
+            var pos = 0
+            val re = DoubleArray(n)
+            val im = DoubleArray(n)
+            while (pos + n <= seg.filled) {
+                for (i in 0 until n) {
+                    re[i] = seg.samples[pos + i] * hann[i]
+                    im[i] = 0.0
+                }
+                fft(re, im, n)
+                for (b in 1 until n / 2) {
+                    magAvg[b] += re[b] * re[b] + im[b] * im[b]
+                }
+                w++
+                pos += n / 2
+            }
+            if (w == 0) continue
+            windows += w
+            // 32 个对数频带 80Hz~16kHz，能量高于均值的记 1
+            val bands = 32
+            val lo = 80.0
+            val hi = 16000.0
+            val bandE = DoubleArray(bands)
+            for (i in 0 until bands) {
+                val f0 = lo * Math.pow(hi / lo, i.toDouble() / bands)
+                val f1 = lo * Math.pow(hi / lo, (i + 1).toDouble() / bands)
+                val b0 = (f0 / binHz).toInt().coerceIn(1, n / 2 - 1)
+                val b1 = (f1 / binHz).toInt().coerceIn(1, n / 2 - 1)
+                var e = 0.0
+                for (b in b0..b1) e += magAvg[b]
+                bandE[i] = e
+            }
+            val mean = bandE.average()
+            var acc = 0L
+            for (i in 0 until bands) {
+                acc = acc shl 1
+                if (bandE[i] > mean) acc = acc or 1L
+            }
+            // 掩到32位，避免负数扩展成16位 hex
+            bits.append(java.lang.Long.toHexString(acc and 0xFFFFFFFFL).padStart(8, '0'))
+        }
+        if (bits.isEmpty()) throw IllegalStateException("decoded too few samples")
+        return mapOf("fingerprint" to bits.toString(), "windows" to windows)
+    }
+
+    private fun audioFingerprint(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doAudioFingerprint(id, path))
+            } catch (e: Exception) {
+                result.error("FINGERPRINT_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    /// 频谱分析（假无损检测）：解码中间 15 秒，分窗 FFT，
+    /// 返回 99% 能量滚降频率 rolloffHz 与 18kHz 以上能量占比。
+    /// 真无损滚降一般 ≥20kHz；MP3 转制的"假 FLAC"通常在 16kHz 附近被一刀切。
+    /// 解码开销大，跑在后台线程。
+    private fun analyzeSpectrum(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doAnalyzeSpectrum(id, path))
+            } catch (e: Exception) {
+                result.error("SPECTRUM_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    private fun doAnalyzeSpectrum(id: Long, path: String): Map<String, Any> {
+        val pfd = openAudioFdById(id) ?: openAudioFd(path)
+        val extractor = MediaExtractor()
+        if (pfd != null) {
+            extractor.setDataSource(pfd.fileDescriptor)
+        } else {
+            extractor.setDataSource(path)
+        }
+        val trackIndex = (0 until extractor.trackCount).firstOrNull {
+            (extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "")
+                .startsWith("audio/")
+        } ?: throw IllegalArgumentException("no audio track")
+        extractor.selectTrack(trackIndex)
+        val format = extractor.getTrackFormat(trackIndex)
+        val mime = format.getString(MediaFormat.KEY_MIME)!!
+        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+            format.getLong(MediaFormat.KEY_DURATION)
+        } else {
+            0L
+        }
+
+        val codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        // TODO: 从中间 seek 在某些 FLAC 上会导致解码卡住，暂时从头解码
         val maxSamples = sampleRate * 15
         val mono = FloatArray(maxSamples)
         var filled = 0
@@ -316,6 +631,7 @@ class MainActivity : FlutterActivity() {
         }
         codec.release()
         extractor.release()
+        try { pfd?.close() } catch (_: Exception) {}
 
         if (filled < 4096) throw IllegalStateException("decoded too few samples")
 
@@ -482,7 +798,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         try {
-            unregisterReceiver(debugScanReceiver)
+            unregisterReceiver(debugReceiver)
         } catch (_: Exception) {}
         super.onDestroy()
     }

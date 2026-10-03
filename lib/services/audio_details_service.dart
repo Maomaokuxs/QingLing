@@ -6,10 +6,11 @@ class AudioDetailsService {
 
   /// 采样率/声道。MediaExtractor 直接读封装头，不解码，很快。
   static Future<({int sampleRate, int channels})> getDetails(
+    int id,
     String path,
   ) async {
     try {
-      final r = await _ch.invokeMethod('audioDetails', {'path': path});
+      final r = await _ch.invokeMethod('audioDetails', {'id': id, 'path': path});
       final m = Map<String, dynamic>.from(r as Map);
       return (
         sampleRate: (m['sampleRate'] as int?) ?? 0,
@@ -24,9 +25,12 @@ class AudioDetailsService {
   /// 返回 {sampleRate, rolloffHz, highFreqRatio, windows}，失败返回 null。
   /// rolloffHz = 99% 能量滚降频率；真无损一般 ≥20kHz，
   /// MP3 转制的"假 FLAC"通常在 16kHz 附近被一刀切。
-  static Future<Map<String, dynamic>?> analyzeSpectrum(String path) async {
+  static Future<Map<String, dynamic>?> analyzeSpectrum(
+      int id, String path) async {
     try {
-      final r = await _ch.invokeMethod('analyzeSpectrum', {'path': path});
+      final r = await _ch
+          .invokeMethod('analyzeSpectrum', {'id': id, 'path': path}).timeout(
+              const Duration(seconds: 30));
       return Map<String, dynamic>.from(r as Map);
     } catch (_) {
       return null;

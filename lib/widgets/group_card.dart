@@ -18,6 +18,8 @@ class GroupCard extends StatefulWidget {
   final void Function(SongFile) onPreview;
   final VoidCallback onCompare;
   final int freeBytes;
+  /// 假无损批量检测结果：path -> 是否疑似
+  final Map<String, bool> fakeLossless;
 
   const GroupCard({
     super.key,
@@ -33,6 +35,7 @@ class GroupCard extends StatefulWidget {
     required this.onPreview,
     required this.onCompare,
     required this.freeBytes,
+    this.fakeLossless = const {},
   });
 
   @override
@@ -175,42 +178,87 @@ class _GroupCardState extends State<GroupCard> {
             ),
         ],
       ),
-      subtitle: Text(
-        '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize} · ${s.formattedDuration}',
-        style: TextStyle(
-          fontSize: 11,
-          color: scheme.onSurfaceVariant,
-        ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize} · ${s.formattedDuration}',
+            style: TextStyle(
+              fontSize: 11,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.fakeLossless[s.path] == true)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: _warnColor(context).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 10,
+                            color: _warnColor(context),
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            '疑似假无损',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: _warnColor(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                _QualityBadge(label: s.qualityLabel),
+                const SizedBox(width: 4),
+                if (isBest)
+                  Text(
+                    '最佳',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.green.shade700,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  )
+                else if (isWorst)
+                  Text(
+                    '最差',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.orange.shade800,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
       secondary: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _QualityBadge(label: s.qualityLabel),
-          const SizedBox(width: 4),
-          if (isBest)
-            Text(
-              '最佳',
-              style: TextStyle(
-                fontSize: 11,
-                color: Colors.green.shade700,
-                fontWeight: FontWeight.bold,
-              ),
-            )
-          else if (isWorst)
-            Text(
-              '最差',
-              style: TextStyle(
-                fontSize: 11,
-                color: Colors.orange.shade800,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
           IconButton(
             tooltip: '文件详情',
             visualDensity: VisualDensity.compact,
             icon: Icon(
               Icons.info_outline_rounded,
-              size: 18,
+              size: 20,
               color: scheme.onSurfaceVariant,
             ),
             onPressed: () => widget.onShowDetails(s),
@@ -222,6 +270,7 @@ class _GroupCardState extends State<GroupCard> {
               playing
                   ? Icons.stop_circle_outlined
                   : Icons.play_circle_outline_rounded,
+              size: 20,
               color: playing ? scheme.primary : scheme.onSurfaceVariant,
             ),
             onPressed: () => widget.onPreview(s),
@@ -276,4 +325,9 @@ String _fmtBytes(int b) {
     return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
   }
   return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+}
+
+Color _warnColor(BuildContext context) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return dark ? const Color(0xFFFFB74D) : Colors.orange.shade800;
 }

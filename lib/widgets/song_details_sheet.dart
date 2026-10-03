@@ -52,7 +52,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   Future<void> _loadDetails() async {
-    final d = await AudioDetailsService.getDetails(widget.song.path);
+    final d = await AudioDetailsService.getDetails(widget.song.id, widget.song.path);
     if (mounted) setState(() => _details = d);
   }
 
@@ -62,7 +62,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     try {
       final cache = await SpectrumCache.load();
       r = cache.lookup(widget.song.path);
-      r ??= await AudioDetailsService.analyzeSpectrum(widget.song.path);
+      r ??= await AudioDetailsService.analyzeSpectrum(widget.song.id, widget.song.path);
       if (r != null) {
         cache.store(widget.song.path, r);
         await cache.save();

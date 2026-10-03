@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/home_screen.dart';
 import 'services/ignore_service.dart';
+import 'services/trash_service.dart';
 
 /// 全局主题模式：system 自动跟随系统，light/dark 手动切换
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(ThemeMode.system);
@@ -13,6 +14,12 @@ final ValueNotifier<bool> scanAllDirsNotifier = ValueNotifier(true);
 final ValueNotifier<List<String>> scanDirsNotifier = ValueNotifier([]);
 /// 每组保留的音质最佳版本数（1~3）
 final ValueNotifier<int> keepBestNotifier = ValueNotifier(1);
+/// 音频指纹开关：识别标题完全不同的同音频副本，解码开销大，默认开启
+final ValueNotifier<bool> acousticFpEnabledNotifier = ValueNotifier(true);
+/// 扫描后批量检测假无损：后台逐个解码无损文件，结果页打徽章
+final ValueNotifier<bool> batchSpectrumNotifier = ValueNotifier(true);
+/// 回收站自动清理：超过 N 天的记录自动删除，0=永不
+final ValueNotifier<int> trashRetentionDaysNotifier = ValueNotifier(30);
 
 Future<void> _loadSettings() async {
   final prefs = await SharedPreferences.getInstance();
@@ -52,6 +59,12 @@ Future<void> _loadSettings() async {
   }
   final kb = prefs.getInt('keep_best');
   if (kb != null && kb >= 1 && kb <= 3) keepBestNotifier.value = kb;
+  final afp = prefs.getBool('acoustic_fp_enabled');
+  if (afp != null) acousticFpEnabledNotifier.value = afp;
+  final bs = prefs.getBool('batch_spectrum');
+  if (bs != null) batchSpectrumNotifier.value = bs;
+  final tr = prefs.getInt('trash_retention_days');
+  if (tr != null && tr >= 0) trashRetentionDaysNotifier.value = tr;
   fingerprintEnabledNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setBool('fingerprint_enabled', fingerprintEnabledNotifier.value));
   });
@@ -72,12 +85,28 @@ Future<void> _loadSettings() async {
   keepBestNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setInt('keep_best', keepBestNotifier.value));
   });
+  acousticFpEnabledNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setBool('acoustic_fp_enabled', acousticFpEnabledNotifier.value));
+  });
+  batchSpectrumNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setBool('batch_spectrum', batchSpectrumNotifier.value));
+  });
+  trashRetentionDaysNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setInt('trash_retention_days', trashRetentionDaysNotifier.value));
+  });
 }
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _loadSettings();
   await IgnoreService.load();
+  // 回收站过期自动清理（不阻塞启动）
+  final retentionDays = trashRetentionDaysNotifier.value;
+  if (retentionDays > 0) {
+    TrashService.purgeExpired(Duration(days: retentionDays)).then((n) {
+      if (n > 0) debugPrint('[song_dedup] trash auto-purged $n records');
+    });
+  }
   runApp(const SongDedupApp());
 }
 

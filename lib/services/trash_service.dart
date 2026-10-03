@@ -290,6 +290,41 @@ class TrashService {
     }
   }
 
+  /// 删除超过 maxAge 的回收站记录（删文件+清日志），返回清理数量。
+  /// 用于"回收站自动清理"设置，在应用启动时执行一次。
+  static Future<int> purgeExpired(Duration maxAge) async {
+    final log = await _logFile();
+    if (!await log.exists()) return 0;
+    List<dynamic> list;
+    try {
+      list = jsonDecode(await log.readAsString()) as List;
+    } catch (_) {
+      return 0;
+    }
+    if (list.isEmpty) return 0;
+    final now = DateTime.now();
+    final expired = <dynamic>[];
+    for (final e in list) {
+      try {
+        final m = Map<String, dynamic>.from(e as Map);
+        final t = DateTime.parse(m['time'] as String);
+        if (now.difference(t) > maxAge) expired.add(e);
+      } catch (_) {}
+    }
+    for (final e in expired) {
+      try {
+        final f =
+            File(Map<String, dynamic>.from(e as Map)['trashPath'] as String);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    list.removeWhere((e) => expired.contains(e));
+    try {
+      await log.writeAsString(jsonEncode(list));
+    } catch (_) {}
+    return expired.length;
+  }
+
   /// 清空回收站
   static Future<void> clearAll() async {
     final dir = await _trashDir();
