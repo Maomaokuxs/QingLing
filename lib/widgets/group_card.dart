@@ -16,6 +16,8 @@ class GroupCard extends StatefulWidget {
   final String? playingPath;
   final ValueNotifier<double> playProgress;
   final void Function(SongFile) onPreview;
+  final VoidCallback onCompare;
+  final int freeBytes;
 
   const GroupCard({
     super.key,
@@ -29,6 +31,8 @@ class GroupCard extends StatefulWidget {
     required this.playingPath,
     required this.playProgress,
     required this.onPreview,
+    required this.onCompare,
+    required this.freeBytes,
   });
 
   @override
@@ -75,7 +79,7 @@ class _GroupCardState extends State<GroupCard> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${group.songs.length} 个版本 · ${group.reason} · 保留${group.best.extension.toUpperCase()}',
+                          '${group.songs.length} 个版本 · ${group.reason} · 保留${group.best.extension.toUpperCase()}${_freeSuffix()}',
                           style: TextStyle(
                             fontSize: 12,
                             color: scheme.onSurfaceVariant,
@@ -91,11 +95,13 @@ class _GroupCardState extends State<GroupCard> {
                     if (v == 'worst') widget.onSelectWorst();
                     if (v == 'invert') widget.onInvert();
                     if (v == 'ignore') widget.onIgnore();
+                    if (v == 'compare') widget.onCompare();
                   },
                   itemBuilder: (_) => const [
                     PopupMenuItem(value: 'worst', child: Text('仅选最差')),
                     PopupMenuItem(value: 'invert', child: Text('反选')),
                     PopupMenuItem(value: 'ignore', child: Text('忽略本组')),
+                    PopupMenuItem(value: 'compare', child: Text('AB 对比试听')),
                   ],
                 ),
               ],
@@ -126,6 +132,10 @@ class _GroupCardState extends State<GroupCard> {
       ),
     );
   }
+
+  String _freeSuffix() => widget.freeBytes > 0
+      ? ' · 可释放${_fmtBytes(widget.freeBytes)}'
+      : '';
 
   Widget _buildSongRow(BuildContext context, ColorScheme scheme, SongFile s) {
     final checked = widget.selectedPaths.contains(s.path);
@@ -257,4 +267,13 @@ class _QualityBadge extends StatelessWidget {
       ),
     );
   }
+}
+
+String _fmtBytes(int b) {
+  if (b < 1024) return '$b B';
+  if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
+  if (b < 1024 * 1024 * 1024) {
+    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+  }
+  return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
 }

@@ -33,7 +33,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final Map<String, Set<String>> selections = {};
   int totalSongs = 0;
   String searchQuery = '';
-  String sortBy = 'count'; // count | size
+  String sortBy = 'count'; // count | size | free
 
   // 试听
   final AudioPlayer _player = AudioPlayer();
@@ -71,25 +71,35 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  /// 从头播放（10 秒自动停），供试听/对比试听复用。
+  Future<void> _playFromStart(SongFile s) async {
+    await _player.stop();
+    _previewTimer?.cancel();
+    await _player.play(DeviceFileSource(s.path));
+    _playProgress.value = 0;
+    if (mounted) setState(() => _playingPath = s.path);
+    // 10s 自动停止
+    _previewTimer = Timer(const Duration(seconds: 10), () async {
+      await _player.stop();
+      _playProgress.value = 0;
+      if (mounted) setState(() => _playingPath = null);
+    });
+  }
+
+  Future<void> _stopPreview() async {
+    _previewTimer?.cancel();
+    await _player.stop();
+    _playProgress.value = 0;
+    if (mounted) setState(() => _playingPath = null);
+  }
+
   Future<void> _togglePreview(SongFile s) async {
     try {
       if (_playingPath == s.path) {
-        await _player.stop();
-        _playProgress.value = 0;
-        setState(() => _playingPath = null);
-        _previewTimer?.cancel();
-        return;
+        await _stopPreview();
+      } else {
+        await _playFromStart(s);
       }
-      await _player.stop();
-      _previewTimer?.cancel();
-      await _player.play(DeviceFileSource(s.path));
-      setState(() => _playingPath = s.path);
-      // 10s 自动停止
-      _previewTimer = Timer(const Duration(seconds: 10), () async {
-        await _player.stop();
-        _playProgress.value = 0;
-        if (mounted) setState(() => _playingPath = null);
-      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).clearSnackBars();
@@ -97,6 +107,164 @@ class _HomeScreenState extends State<HomeScreen> {
         SnackBar(content: Text('无法试听: $e')),
       );
     }
+  }
+
+  /// 对比试听专用：每次都从头播放（方便 AB 对比同一乐段），不做播放/停止切换。
+  Future<void> _comparePlay(SongFile s) async {
+    try {
+      await _playFromStart(s);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('无法试听: $e')),
+      );
+    }
+  }
+
+  /// AB 对比试听：从组内挑 A、B 两个版本，一键来回切换试听，决定保留哪个。
+  Future<void> _showCompareSheet(DuplicateGroup g) async {
+    final playingBefore = _playingPath;
+    SongFile? pickA;
+    SongFile? pickB;
+
+    Widget abChip(String label, Color color) {
+      return Container(
+        margin: const EdgeInsets.only(left: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.15),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      );
+    }
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx2, setState) {
+          void assign(SongFile s) {
+            setState(() {
+              if (pickA?.path == s.path) {
+                pickA = null;
+              } else if (pickB?.path == s.path) {
+                pickB = null;
+              } else if (pickA == null) {
+                pickA = s;
+              } else {
+                pickB = s;
+              }
+            });
+          }
+
+          Widget playButton(String tag, SongFile? pick, Color color) {
+            return Expanded(
+              child: FilledButton.icon(
+                onPressed: pick == null ? null : () => _comparePlay(pick),
+                icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                label: Text(
+                  pick == null ? '未选$tag' : '$tag · ${pick.displayName}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13),
+                ),
+                style: FilledButton.styleFrom(backgroundColor: color),
+              ),
+            );
+          }
+
+          final scheme = Theme.of(ctx2).colorScheme;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'AB 对比试听',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    g.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final s in g.songs)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              s.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                            subtitle: Text(
+                              '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (pickA?.path == s.path)
+                                  abChip('A', scheme.primary),
+                                if (pickB?.path == s.path)
+                                  abChip('B', Colors.orange.shade800),
+                              ],
+                            ),
+                            selected: pickA?.path == s.path ||
+                                pickB?.path == s.path,
+                            selectedTileColor:
+                                scheme.primary.withValues(alpha: 0.08),
+                            onTap: () => assign(s),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      playButton('A', pickA, scheme.primary),
+                      const SizedBox(width: 8),
+                      playButton('B', pickB, Colors.orange.shade800),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '点歌曲设为 A / B（再点取消），选好后点下方按钮来回试听，每次都从头播放',
+                    style:
+                        TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    // sheet 里开了新的试听才停掉；之前在播的不打断
+    if (_playingPath != playingBefore) await _stopPreview();
   }
 
   Future<void> _scan() async {
@@ -175,10 +343,21 @@ class _HomeScreenState extends State<HomeScreen> {
         .toList();
     if (sortBy == 'size') {
       list.sort((a, b) => b.totalSize.compareTo(a.totalSize));
+    } else if (sortBy == 'free') {
+      list.sort((a, b) => _freeOf(b).compareTo(_freeOf(a)));
     } else {
       list.sort((a, b) => b.songs.length.compareTo(a.songs.length));
     }
     return list;
+  }
+
+  /// 该组已勾选（待删除）文件的总大小，即可释放空间。
+  int _freeOf(DuplicateGroup g) {
+    final sel = selections[g.key];
+    if (sel == null || sel.isEmpty) return 0;
+    return g.songs
+        .where((s) => sel.contains(s.path))
+        .fold(0, (p, e) => p + e.sizeBytes);
   }
 
   void _toggle(SongFile s, String key, bool v) {
@@ -577,6 +756,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 playingPath: _playingPath,
                 playProgress: _playProgress,
                 onPreview: _togglePreview,
+                onCompare: () => _showCompareSheet(g),
+                freeBytes: _freeOf(g),
               );
             },
           ),
@@ -646,6 +827,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 PopupMenuItem(
                   value: 'size',
                   child: Text('按大小排序'),
+                ),
+                PopupMenuItem(
+                  value: 'free',
+                  child: Text('按可释放空间排序'),
                 ),
               ],
             ),
