@@ -110,6 +110,14 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("ARG_ERROR", "path null", null)
                     }
+                } else if (call.method == "chromaFingerprint") {
+                    val id = call.argument<Number>("id")?.toLong() ?: 0L
+                    val path = call.argument<String>("path")
+                    if (path != null) {
+                        chromaFingerprint(id, path, result)
+                    } else {
+                        result.error("ARG_ERROR", "path null", null)
+                    }
                 } else if (call.method == "shareText") {
                     val text = call.argument<String>("text")
                     val title = call.argument<String>("title") ?: "分享"
@@ -451,6 +459,230 @@ class MainActivity : FlutterActivity() {
             }
         } catch (_: Exception) { }
         return mapOf("hasCover" to hasCover, "hasLyrics" to hasLyrics)
+    }
+
+    private data class MonoSegment(val samples: FloatArray, val filled: Int, val sampleRate: Int)
+
+    private fun decodeMonoSegment(id: Long, path: String, seekFraction: Double, maxSeconds: Int): MonoSegment {
+        val pfd = openAudioFdById(id) ?: openAudioFd(path)
+        val extractor = MediaExtractor()
+        if (pfd != null) {
+            extractor.setDataSource(pfd.fileDescriptor)
+        } else {
+            extractor.setDataSource(path)
+        }
+        val trackIndex = (0 until extractor.trackCount).firstOrNull {
+            (extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "")
+                .startsWith("audio/")
+        } ?: throw IllegalArgumentException("no audio track")
+        extractor.selectTrack(trackIndex)
+        val format = extractor.getTrackFormat(trackIndex)
+        val mime = format.getString(MediaFormat.KEY_MIME)!!
+        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+            format.getLong(MediaFormat.KEY_DURATION)
+        } else {
+            0L
+        }
+
+        val codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        if (durationUs > 0) {
+            try {
+                extractor.seekTo((durationUs * seekFraction).toLong(),
+                    MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            } catch (_: Exception) {
+            }
+        }
+        val maxSamples = sampleRate * maxSeconds
+        val mono = FloatArray(maxSamples)
+        var filled = 0
+        val info = MediaCodec.BufferInfo()
+        var sawEos = false
+        var outEncoding = AudioFormat.ENCODING_PCM_16BIT
+        var guard = 0
+        while (!sawEos && filled < maxSamples && guard++ < 20000) {
+            val inIndex = codec.dequeueInputBuffer(10000)
+            if (inIndex >= 0) {
+                val ib = codec.getInputBuffer(inIndex)!!
+                val n = extractor.readSampleData(ib, 0)
+                if (n < 0) {
+                    codec.queueInputBuffer(inIndex, 0, 0, 0,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                } else {
+                    codec.queueInputBuffer(inIndex, 0, n, extractor.sampleTime, 0)
+                    extractor.advance()
+                }
+            }
+            val outIndex = codec.dequeueOutputBuffer(info, 10000)
+            if (outIndex >= 0) {
+                val ob = codec.getOutputBuffer(outIndex)!!
+                if (info.size > 0 &&
+                    info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0) {
+                    if (outEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                        val fb = ob.asFloatBuffer()
+                        val tmp = FloatArray(info.size / 4)
+                        fb.get(tmp)
+                        var i = 0
+                        while (i < tmp.size && filled < maxSamples) {
+                            var sum = 0f
+                            for (ch in 0 until channelCount) {
+                                val idx = i + ch
+                                if (idx < tmp.size) sum += tmp[idx]
+                            }
+                            mono[filled++] = sum / channelCount
+                            i += channelCount
+                        }
+                    } else {
+                        val sb = ob.asShortBuffer()
+                        val tmp = ShortArray(info.size / 2)
+                        sb.get(tmp)
+                        var i = 0
+                        while (i < tmp.size && filled < maxSamples) {
+                            var sum = 0f
+                            for (ch in 0 until channelCount) {
+                                val idx = i + ch
+                                if (idx < tmp.size) sum += tmp[idx] / 32768f
+                            }
+                            mono[filled++] = sum / channelCount
+                            i += channelCount
+                        }
+                    }
+                }
+                codec.releaseOutputBuffer(outIndex, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    sawEos = true
+                }
+            } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                try {
+                    val of = codec.outputFormat
+                    if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        outEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        try {
+            codec.stop()
+        } catch (_: Exception) {
+        }
+        codec.release()
+        extractor.release()
+        try { pfd?.close() } catch (_: Exception) {}
+        return MonoSegment(mono, filled, sampleRate)
+    }
+
+    private fun fft(re: DoubleArray, im: DoubleArray, n: Int) {
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = re[i]; re[i] = re[j]; re[j] = tr
+                val ti = im[i]; im[i] = im[j]; im[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2.0 * kotlin.math.PI / len
+            val wr = kotlin.math.cos(ang)
+            val wi = kotlin.math.sin(ang)
+            var i = 0
+            while (i < n) {
+                var curR = 1.0
+                var curI = 0.0
+                for (k in 0 until len / 2) {
+                    val ur = re[i + k]
+                    val ui = im[i + k]
+                    val ar = re[i + k + len / 2]
+                    val ai = im[i + k + len / 2]
+                    val vr = ar * curR - ai * curI
+                    val vi = ar * curI + ai * curR
+                    re[i + k] = ur + vr
+                    im[i + k] = ui + vi
+                    re[i + k + len / 2] = ur - vr
+                    im[i + k + len / 2] = ui - vi
+                    val nR = curR * wr - curI * wi
+                    curI = curR * wi + curI * wr
+                    curR = nR
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+
+
+    /// Chroma 指纹：3 段 × 12 维音高类别能量向量，共 36 个 float（L2 归一化）。
+    ///
+    /// 同一录音转不同格式后 chroma 几乎不变；不同录音（现场版/重制版/不同歌）
+    /// 的音高分布不同。只在同名组内做细分，不做全库比对。
+    private fun chromaFingerprint(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doChromaFingerprint(id, path))
+            } catch (e: Exception) {
+                result.error("CHROMA_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    private fun doChromaFingerprint(id: Long, path: String): Map<String, Any> {
+        val out = mutableListOf<Double>()
+        var windows = 0
+        for (f in doubleArrayOf(0.25, 0.5, 0.75)) {
+            val seg = decodeMonoSegment(id, path, f, 5)
+            out.addAll(chromaOfSegment(seg).toList())
+            windows++
+        }
+        return mapOf("chroma" to out, "windows" to windows)
+    }
+
+    /// 单段 5 秒音频的 12 维 chroma 向量（L2 归一化）。
+    /// 分窗 4096 Hann + FFT，频点按最近 MIDI 音高折叠到 12 音级，
+    /// 只统计 55Hz~4kHz（音乐音高主要区间）。
+    private fun chromaOfSegment(seg: MonoSegment): DoubleArray {
+        val n = 4096
+        val hop = 2048
+        val chroma = DoubleArray(12)
+        val re = DoubleArray(n)
+        val im = DoubleArray(n)
+        val win = DoubleArray(n) { i ->
+            0.5 - 0.5 * kotlin.math.cos(2.0 * kotlin.math.PI * i / (n - 1))
+        }
+        var pos = 0
+        var frames = 0
+        while (pos + n <= seg.filled) {
+            for (i in 0 until n) {
+                re[i] = seg.samples[pos + i] * win[i]
+                im[i] = 0.0
+            }
+            fft(re, im, n)
+            for (b in 1 until n / 2) {
+                val mag = kotlin.math.sqrt(re[b] * re[b] + im[b] * im[b])
+                if (mag <= 0.0) continue
+                val freq = b * seg.sampleRate.toDouble() / n
+                if (freq < 55.0 || freq > 4096.0) continue
+                val midi = 69.0 + 12.0 * kotlin.math.log2(freq / 440.0)
+                val pc = ((kotlin.math.round(midi).toInt() % 12) + 12) % 12
+                chroma[pc] += mag
+            }
+            pos += hop
+            frames++
+        }
+        if (frames == 0) throw IllegalStateException("decoded too few samples")
+        var norm = 0.0
+        for (v in chroma) norm += v * v
+        norm = kotlin.math.sqrt(norm)
+        if (norm > 0.0) for (i in chroma.indices) chroma[i] /= norm
+        return chroma
     }
 
     private fun handleDelete(ids: List<Int>, paths: List<String>, result: MethodChannel.Result) {

@@ -334,15 +334,21 @@ class _HomeScreenState extends State<HomeScreen> {
         onProgress: (done, total) {
           _updateScanProgress(done / (total == 0 ? 1 : total), '文件指纹分析');
         },
+        onChromaProgress: (done, total) {
+          _updateScanProgress(done / (total == 0 ? 1 : total), '声学细分');
+        },
       ))
           // 跳过用户标记"不是重复"的分组
           .where((grp) => !IgnoreService.isIgnored(grp.key))
           .toList();
       final keepN = keepBestNotifier.value;
       for (final grp in g) {
-        selections[grp.key] =
-            QualityService.autoSelectByRule(grp.songs, keepBest: keepN,
-              rule: keepRuleNotifier.value, preferredDir: keepDirNotifier.value);
+        // 同名不同版本组不自动勾选，用户手动决定
+        selections[grp.key] = grp.noAutoSelect
+            ? <String>{}
+            : QualityService.autoSelectByRule(grp.songs, keepBest: keepN,
+                rule: keepRuleNotifier.value,
+                preferredDir: keepDirNotifier.value);
       }
       setState(() {
         groups = g;
@@ -1197,9 +1203,11 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () => setState(() {
                 final keepN = keepBestNotifier.value;
                 for (final g in groups) {
-                  selections[g.key] =
-                      QualityService.autoSelectByRule(g.songs, keepBest: keepN,
-                      rule: keepRuleNotifier.value, preferredDir: keepDirNotifier.value);
+                  selections[g.key] = g.noAutoSelect
+                      ? <String>{}
+                      : QualityService.autoSelectByRule(g.songs, keepBest: keepN,
+                          rule: keepRuleNotifier.value,
+                          preferredDir: keepDirNotifier.value);
                 }
               }),
               icon: const Icon(Icons.auto_awesome_rounded, size: 16),

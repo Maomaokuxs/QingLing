@@ -97,27 +97,34 @@ class SettingsScreen extends StatelessWidget {
                             style: TextStyle(
                                 fontSize: 12, color: scheme.onSurfaceVariant),
                           ),
-                          trailing: SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(
+                          trailing: DropdownButton<String>(
+                            value: rule,
+                            underline: const SizedBox.shrink(),
+                            dropdownColor: scheme.surfaceContainerHighest,
+                            style: TextStyle(
+                                fontSize: 13, color: scheme.onSurface),
+                            items: [
+                              DropdownMenuItem(
                                 value: 'quality',
-                                label:
-                                    Text('音质优先', style: TextStyle(fontSize: 12)),
+                                child: Text('音质优先',
+                                    style:
+                                        TextStyle(color: scheme.onSurface)),
                               ),
-                              ButtonSegment(
+                              DropdownMenuItem(
                                 value: 'lossless',
-                                label:
-                                    Text('优先无损', style: TextStyle(fontSize: 12)),
+                                child: Text('优先无损',
+                                    style:
+                                        TextStyle(color: scheme.onSurface)),
                               ),
-                              ButtonSegment(
+                              DropdownMenuItem(
                                 value: 'dir',
-                                label:
-                                    Text('优先目录', style: TextStyle(fontSize: 12)),
+                                child: Text('优先目录',
+                                    style:
+                                        TextStyle(color: scheme.onSurface)),
                               ),
                             ],
-                            selected: {rule},
-                            onSelectionChanged: (sel) async {
-                              final r = sel.first;
+                            onChanged: (r) async {
+                              if (r == null) return;
                               keepRuleNotifier.value = r;
                               if (r == 'dir') {
                                 final d = await FilePicker.platform
@@ -125,11 +132,6 @@ class SettingsScreen extends StatelessWidget {
                                 if (d != null) keepDirNotifier.value = d;
                               }
                             },
-                            showSelectedIcon: false,
-                            style: const ButtonStyle(
-                              visualDensity: VisualDensity.compact,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
                           ),
                           onTap: rule == 'dir'
                               ? () async {
@@ -254,12 +256,30 @@ class SettingsScreen extends StatelessWidget {
                         trailing: DropdownButton<int>(
                           value: days,
                           underline: const SizedBox.shrink(),
-                          style: const TextStyle(fontSize: 13),
-                          items: const [
-                            DropdownMenuItem(value: 0, child: Text('永不')),
-                            DropdownMenuItem(value: 7, child: Text('7天')),
-                            DropdownMenuItem(value: 14, child: Text('14天')),
-                            DropdownMenuItem(value: 30, child: Text('30天')),
+                          dropdownColor: scheme.surfaceContainerHighest,
+                          style: TextStyle(
+                              fontSize: 13, color: scheme.onSurface),
+                          items: [
+                            DropdownMenuItem(
+                                value: 0,
+                                child: Text('永不',
+                                    style:
+                                        TextStyle(color: scheme.onSurface))),
+                            DropdownMenuItem(
+                                value: 7,
+                                child: Text('7天',
+                                    style:
+                                        TextStyle(color: scheme.onSurface))),
+                            DropdownMenuItem(
+                                value: 14,
+                                child: Text('14天',
+                                    style:
+                                        TextStyle(color: scheme.onSurface))),
+                            DropdownMenuItem(
+                                value: 30,
+                                child: Text('30天',
+                                    style:
+                                        TextStyle(color: scheme.onSurface))),
                           ],
                           onChanged: (v) {
                             if (v != null) {

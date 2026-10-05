@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
+import 'chroma_fp_cache.dart';
+import 'chroma_fingerprint_service.dart';
 import 'fingerprint_cache.dart';
 import 'isolate_pool.dart';
 import 'quality_service.dart';
@@ -52,6 +54,7 @@ class SimilarityService {
     int durationToleranceMs = 5000,
     bool enableFingerprint = true,
     void Function(int done, int total)? onProgress,
+    void Function(int done, int total)? onChromaProgress,
   }) async {
     if (all.isEmpty) return [];
     // Tier 1~3：同步 CPU 密集计算（O(n²) 字符串比对），在后台 isolate
@@ -65,12 +68,16 @@ class SimilarityService {
         'titleThreshold': titleThreshold,
       }),
     );
-    final result = (syncOut['groups'] as List)
+    var result = (syncOut['groups'] as List)
         .map((e) => DuplicateGroup.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     var remaining = (syncOut['remaining'] as List)
         .map((e) => SongFile.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+
+    // 同名组声学细分：同一标题/歌手下，用 chroma 指纹区分同一录音与不同版本。
+    // 只对 Tier 1（标题/歌手一致）组做，不同版本拆出且不自动勾选。
+    result = await _subdivideTitleGroupsByChroma(result, onProgress: onChromaProgress);
 
     // Tier 4: 文件内容哈希（可开关，IO 开销大）
     if (enableFingerprint && remaining.length >= 2) {
@@ -514,5 +521,161 @@ class SimilarityService {
       }
     }
     return dp[m][n];
+  }
+
+  /// 同名声学细分阈值：3 段 chroma 余弦均值。
+  /// 实测：同一录音转格式 = 1.0；不同歌曲 <= 0.972。取 0.99，
+  /// 宁可把边界情况判为"不同版本"（不自动删，用户手动看）。
+  static const double _chromaSameAudioThreshold = 0.99;
+
+  /// 对 Tier 1（标题/歌手一致）组做 chroma 细分。
+  /// 同一录音的保留原组；不同版本拆成新组（reason='同名不同版本'，
+  /// noAutoSelect=true）。指纹按 path+mtime 缓存，3 路并行计算。
+  static Future<List<DuplicateGroup>> _subdivideTitleGroupsByChroma(
+    List<DuplicateGroup> groups, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final targets = <SongFile>[];
+    for (final g in groups) {
+      if (g.reason == '标题/歌手一致' && g.songs.length >= 2) {
+        targets.addAll(g.songs);
+      }
+    }
+    if (targets.length < 2) return groups;
+
+    final cache = await ChromaFpCache.load();
+    final fps = <String, List<double>>{};
+    final toCompute = <SongFile>[];
+    for (final s in targets) {
+      final hit = cache.lookup(s.path, s.dateModified);
+      if (hit != null) {
+        fps[s.path] = hit;
+      } else {
+        toCompute.add(s);
+      }
+    }
+    var done = targets.length - toCompute.length;
+    onProgress?.call(done, targets.length);
+
+    var dirty = false;
+    await _parallel(toCompute, 3, (s) async {
+      List<double>? fp;
+      try {
+        fp = await ChromaFingerprintService.getChroma(s.id, s.path).timeout(
+            const Duration(seconds: 60), onTimeout: () => null);
+      } catch (_) {
+        fp = null;
+      }
+      if (fp != null) {
+        cache.store(s.path, s.dateModified, fp);
+        dirty = true;
+        fps[s.path] = fp;
+      }
+      done++;
+      onProgress?.call(done, targets.length);
+    });
+    if (dirty) await cache.save();
+
+    final out = <DuplicateGroup>[];
+    for (final g in groups) {
+      if (g.reason != '标题/歌手一致' || g.songs.length < 2) {
+        out.add(g);
+        continue;
+      }
+      final clusters = clusterByChroma(g.songs, fps);
+      if (clusters.length <= 1) {
+        out.add(g);
+        continue;
+      }
+      clusters.sort((a, b) => b.length.compareTo(a.length));
+      out.add(DuplicateGroup(
+        key: g.key,
+        songs: QualityService.sortByQualityDesc(clusters.first),
+        displayTitle: g.displayTitle,
+        reason: g.reason,
+      ));
+      for (var i = 1; i < clusters.length; i++) {
+        out.add(DuplicateGroup(
+          key: '${g.key}::ver$i',
+          songs: QualityService.sortByQualityDesc(clusters[i]),
+          displayTitle: g.displayTitle,
+          reason: '同名不同版本',
+          noAutoSelect: true,
+        ));
+      }
+      debugPrint('[song_dedup] chroma subdivided "${g.displayTitle}": '
+          '${clusters.map((c) => c.length).toList()}');
+    }
+    return out;
+  }
+
+  /// 单链聚类：两两 chroma 相似度 >= 阈值则同簇。
+  /// 指纹缺失的歌曲并入最大簇（无法判断时保守处理，不单独成组）。
+  static List<List<SongFile>> clusterByChroma(
+      List<SongFile> songs, Map<String, List<double>> fps) {
+    final parent = <String, String>{for (final s in songs) s.path: s.path};
+    String find(String x) {
+      var r = x;
+      while (parent[r] != r) {
+        r = parent[r]!;
+      }
+      var c = x;
+      while (parent[c] != r) {
+        final n = parent[c]!;
+        parent[c] = r;
+        c = n;
+      }
+      return r;
+    }
+
+    for (var i = 0; i < songs.length; i++) {
+      final a = fps[songs[i].path];
+      if (a == null) continue;
+      for (var j = i + 1; j < songs.length; j++) {
+        final b = fps[songs[j].path];
+        if (b == null) continue;
+        if (ChromaFingerprintService.similarity(a, b) >=
+            _chromaSameAudioThreshold) {
+          final ra = find(songs[i].path);
+          final rb = find(songs[j].path);
+          if (ra != rb) parent[ra] = rb;
+        }
+      }
+    }
+    final byRoot = <String, List<SongFile>>{};
+    for (final s in songs) {
+      byRoot.putIfAbsent(find(s.path), () => []).add(s);
+    }
+    final clusters = byRoot.values.toList();
+    if (clusters.length <= 1) return clusters;
+    clusters.sort((a, b) => b.length.compareTo(a.length));
+    final main = clusters.first;
+    final rest = <List<SongFile>>[];
+    for (var i = 1; i < clusters.length; i++) {
+      final missing =
+          clusters[i].where((s) => !fps.containsKey(s.path)).toList();
+      final kept = clusters[i].where((s) => fps.containsKey(s.path)).toList();
+      main.addAll(missing);
+      if (kept.isNotEmpty) rest.add(kept);
+    }
+    return [main, ...rest];
+  }
+
+  /// 简单并行：concurrency 个 worker 消费队列。
+  /// Dart 单线程，取任务与自增之间无 await，原子安全。
+  static Future<void> _parallel<T>(
+      List<T> items, int concurrency, Future<void> Function(T) fn) async {
+    if (items.isEmpty) return;
+    var idx = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (idx >= items.length) {
+          return;
+        }
+        final item = items[idx++];
+        await fn(item);
+      }
+    }
+    await Future.wait(List.generate(concurrency, (_) => worker()));
   }
 }
