@@ -337,18 +337,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final g = (await SimilarityService.groupSimilarSongsWithFingerprint(
         all,
         enableFingerprint: fingerprintEnabledNotifier.value,
-        enableAcoustic: acousticFpEnabledNotifier.value,
         onProgress: (done, total) {
-          // 文件指纹阶段：若同时开音频指纹占 0~60%，否则占 0~100%
-          final end = acousticFpEnabledNotifier.value ? 0.6 : 1.0;
-          _updateScanProgress(done / (total == 0 ? 1 : total) * end, '文件指纹分析');
-        },
-        onAcousticProgress: (done, total) {
-          // 音频指纹阶段：若文件指纹也开了则从 60% 开始
-          final start = fingerprintEnabledNotifier.value ? 0.6 : 0.0;
-          _updateScanProgress(
-              start + done / (total == 0 ? 1 : total) * (1.0 - start),
-              '音频指纹分析');
+          _updateScanProgress(done / (total == 0 ? 1 : total), '文件指纹分析');
         },
       ))
           // 跳过用户标记"不是重复"的分组

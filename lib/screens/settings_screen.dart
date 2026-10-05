@@ -240,21 +240,6 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ),
           ValueListenableBuilder<bool>(
-                      valueListenable: acousticFpEnabledNotifier,
-                      builder: (context, enabled, _) => SwitchListTile(
-                        title: const Text('音频指纹识别'),
-                        subtitle: Text(
-                          enabled
-                              ? '已开启：标题完全不同的同音频副本也能认出，扫描稍慢'
-                              : '已关闭：跳过声音内容比对，扫描更快',
-                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                        ),
-                        value: enabled,
-                        onChanged: (v) => acousticFpEnabledNotifier.value = v,
-                        secondary: const Icon(Icons.audio_file_rounded),
-                      ),
-                    ),
-          ValueListenableBuilder<bool>(
                       valueListenable: batchSpectrumNotifier,
                       builder: (context, enabled, _) => SwitchListTile(
                         title: const Text('批量检测假无损'),
