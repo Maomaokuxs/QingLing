@@ -40,36 +40,32 @@ class SpectrumCache {
     return c;
   }
 
-  /// 命中返回分析结果；文件被修改/删除/无记录时返回 null
-  Map<String, dynamic>? lookup(String path) {
+  /// 命中返回分析结果；mtime 对不上/无记录时返回 null。
+  /// mtime 由调用方从 MediaStore DATE_MODIFIED 传入（秒），
+  /// 不再 FileStat 走直接路径（scoped storage 下可能无权限导致缓存永不命中）。
+  Map<String, dynamic>? lookup(String path, int mtime) {
     final e = _entries[path];
     if (e == null || e.rolloffHz <= 0) return null;
-    try {
-      final mtime = FileStat.statSync(path).modified.millisecondsSinceEpoch;
-      if (mtime == e.mtime) {
-        return {
-          'rolloffHz': e.rolloffHz,
-          'highFreqRatio': e.highFreqRatio,
-          'sampleRate': e.sampleRate,
-        };
-      }
-    } catch (_) {}
+    if (mtime == e.mtime) {
+      return {
+        'rolloffHz': e.rolloffHz,
+        'highFreqRatio': e.highFreqRatio,
+        'sampleRate': e.sampleRate,
+      };
+    }
     return null;
   }
 
-  void store(String path, Map<String, dynamic> r) {
+  void store(String path, int mtime, Map<String, dynamic> r) {
     final rolloff = (r['rolloffHz'] as num?)?.toDouble() ?? 0;
     if (rolloff <= 0) return;
-    try {
-      final mtime = FileStat.statSync(path).modified.millisecondsSinceEpoch;
-      _entries[path] = _Entry(
-        mtime,
-        rolloff,
-        (r['highFreqRatio'] as num?)?.toDouble() ?? 0,
-        (r['sampleRate'] as num?)?.toInt() ?? 0,
-      );
-      _dirty = true;
-    } catch (_) {}
+    _entries[path] = _Entry(
+      mtime,
+      rolloff,
+      (r['highFreqRatio'] as num?)?.toDouble() ?? 0,
+      (r['sampleRate'] as num?)?.toInt() ?? 0,
+    );
+    _dirty = true;
   }
 
   Future<void> save() async {

@@ -65,6 +65,7 @@ class AudioScanner {
           // MediaStore 的 bitrate 单位是 bps，转 kbps；取不到则为 0，
           // SongFile 会回退到按大小/时长估算
           realBitrateKbps: ((m['bitrate'] as int?) ?? 0) ~/ 1000,
+          dateModified: (m['dateModified'] as int?) ?? 0,
         ),
       );
     }

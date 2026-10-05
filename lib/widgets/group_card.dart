@@ -20,6 +20,8 @@ class GroupCard extends StatefulWidget {
   final int freeBytes;
   /// 假无损批量检测结果：path -> 是否疑似
   final Map<String, bool> fakeLossless;
+  final Map<String, bool> hasCover;
+  final Map<String, bool> hasLyrics;
 
   const GroupCard({
     super.key,
@@ -36,6 +38,8 @@ class GroupCard extends StatefulWidget {
     required this.onCompare,
     required this.freeBytes,
     this.fakeLossless = const {},
+    this.hasCover = const {},
+    this.hasLyrics = const {},
   });
 
   @override
@@ -225,6 +229,16 @@ class _GroupCardState extends State<GroupCard> {
                       ),
                     ),
                   ),
+                if (widget.hasCover[s.path] == true)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: _TagBadge(icon: Icons.image_rounded, label: '封面'),
+                  ),
+                if (widget.hasLyrics[s.path] == true)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: _TagBadge(icon: Icons.lyrics_rounded, label: '歌词'),
+                  ),
                 _QualityBadge(label: s.qualityLabel),
                 const SizedBox(width: 4),
                 if (isBest)
@@ -275,6 +289,35 @@ class _GroupCardState extends State<GroupCard> {
             ),
             onPressed: () => widget.onPreview(s),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 小标签徽章：封面 / 歌词，中性配色。
+class _TagBadge extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  const _TagBadge({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: c.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 10, color: c),
+          const SizedBox(width: 2),
+          Text(label,
+              style: TextStyle(
+                  fontSize: 10, fontWeight: FontWeight.bold, color: c)),
         ],
       ),
     );

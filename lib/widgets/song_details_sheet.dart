@@ -61,10 +61,10 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     Map<String, dynamic>? r;
     try {
       final cache = await SpectrumCache.load();
-      r = cache.lookup(widget.song.path);
+      r = cache.lookup(widget.song.path, widget.song.dateModified);
       r ??= await AudioDetailsService.analyzeSpectrum(widget.song.id, widget.song.path);
       if (r != null) {
-        cache.store(widget.song.path, r);
+        cache.store(widget.song.path, widget.song.dateModified, r);
         await cache.save();
       }
     } catch (_) {

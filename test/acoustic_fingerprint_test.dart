@@ -49,18 +49,25 @@ void main() {
     });
   });
 
-  group('isSameAudio 稠密阈值', () {
-    test('阈值边界：10 位差异判同，11 位判不同', () {
-      // 稠密指纹（96 位全置位），并集 96 位 -> 用阈值 10
+  group('isSameAudio 分段阈值', () {
+    test('每段差 3 位以内判同', () {
       const base = 'ffffffffffffffffffffffff';
-      // 末 16 位 ffff(16位) -> f003(6位)：差 10 位
-      const close = 'fffffffffffffffffffff003';
-      // 末 16 位 ffff(16位) -> e003(5位)：差 11 位
-      const far = 'ffffffffffffffffffffe003';
-      expect(AcousticFingerprintService.hammingDistance(base, close), 10);
-      expect(AcousticFingerprintService.hammingDistance(base, far), 11);
+      // 每段末 16 位 ffff -> fff8：各差 3 位
+      const close = 'fffffff8fffffff8fffffff8';
+      expect(AcousticFingerprintService.hammingDistance(base, close), 9);
       expect(AcousticFingerprintService.isSameAudio(base, close), isTrue);
+    });
+
+    test('某一段差 4 位即判不同', () {
+      const base = 'ffffffffffffffffffffffff';
+      // 仅最后一段 ffff -> fff0：差 4 位
+      const far = 'fffffffffffffffffffffff0';
       expect(AcousticFingerprintService.isSameAudio(base, far), isFalse);
+    });
+
+    test('全零指纹不参与分组', () {
+      const z = '000000000000000000000000';
+      expect(AcousticFingerprintService.isSameAudio(z, z), isFalse);
     });
   });
 }

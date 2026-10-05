@@ -78,6 +78,69 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                     ),
+          ValueListenableBuilder<String>(
+                      valueListenable: keepRuleNotifier,
+                      builder: (context, rule, _) =>
+                          ValueListenableBuilder<String>(
+                        valueListenable: keepDirNotifier,
+                        builder: (context, dir, _) => ListTile(
+                          leading: const Icon(Icons.rule_rounded),
+                          title: const Text('保留规则'),
+                          subtitle: Text(
+                            rule == 'quality'
+                                ? '按音质分保留最好的版本'
+                                : rule == 'lossless'
+                                    ? '优先保留无损格式（FLAC/WAV），再按音质'
+                                    : (dir.isEmpty
+                                        ? '优先保留指定目录（未设置目录）'
+                                        : '优先保留目录：$dir'),
+                            style: TextStyle(
+                                fontSize: 12, color: scheme.onSurfaceVariant),
+                          ),
+                          trailing: SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(
+                                value: 'quality',
+                                label:
+                                    Text('音质优先', style: TextStyle(fontSize: 12)),
+                              ),
+                              ButtonSegment(
+                                value: 'lossless',
+                                label:
+                                    Text('优先无损', style: TextStyle(fontSize: 12)),
+                              ),
+                              ButtonSegment(
+                                value: 'dir',
+                                label:
+                                    Text('优先目录', style: TextStyle(fontSize: 12)),
+                              ),
+                            ],
+                            selected: {rule},
+                            onSelectionChanged: (sel) async {
+                              final r = sel.first;
+                              keepRuleNotifier.value = r;
+                              if (r == 'dir') {
+                                final d = await FilePicker.platform
+                                    .getDirectoryPath();
+                                if (d != null) keepDirNotifier.value = d;
+                              }
+                            },
+                            showSelectedIcon: false,
+                            style: const ButtonStyle(
+                              visualDensity: VisualDensity.compact,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                          ),
+                          onTap: rule == 'dir'
+                              ? () async {
+                                  final d = await FilePicker.platform
+                                      .getDirectoryPath();
+                                  if (d != null) keepDirNotifier.value = d;
+                                }
+                              : null,
+                        ),
+                      ),
+                    ),
           ValueListenableBuilder<Set<String>>(
                       valueListenable: IgnoreService.ignored,
                       builder: (context, ignored, _) => ListTile(
@@ -96,6 +159,69 @@ class SettingsScreen extends StatelessWidget {
                           child: const Text('清空'),
                         ),
                       ),
+                    ),
+          ValueListenableBuilder<bool>(
+                      valueListenable: autoScanNotifier,
+                      builder: (context, enabled, _) =>
+                          ValueListenableBuilder<int>(
+                        valueListenable: autoScanDaysNotifier,
+                        builder: (context, days, _) => SwitchListTile(
+                          secondary: const Icon(Icons.schedule_rounded),
+                          title: const Text('自动扫描'),
+                          subtitle: Text(
+                            enabled
+                                ? '已开启：启动时若超过 $days 天未扫描则自动扫描'
+                                : '已关闭：仅手动扫描',
+                            style: TextStyle(
+                                fontSize: 12, color: scheme.onSurfaceVariant),
+                          ),
+                          value: enabled,
+                          onChanged: (v) =>
+                              autoScanNotifier.value = v,
+                        ),
+                      ),
+                    ),
+          ValueListenableBuilder<bool>(
+                      valueListenable: autoScanNotifier,
+                      builder: (context, enabled, _) {
+                        if (!enabled) return const SizedBox.shrink();
+                        return ValueListenableBuilder<int>(
+                          valueListenable: autoScanDaysNotifier,
+                          builder: (context, days, _) => ListTile(
+                            leading: const Icon(Icons.timelapse_rounded),
+                            title: const Text('扫描间隔'),
+                            trailing: SegmentedButton<int>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: 7,
+                                  label: Text('7天',
+                                      style: TextStyle(fontSize: 12)),
+                                ),
+                                ButtonSegment(
+                                  value: 14,
+                                  label: Text('14天',
+                                      style: TextStyle(fontSize: 12)),
+                                ),
+                                ButtonSegment(
+                                  value: 30,
+                                  label: Text('30天',
+                                      style: TextStyle(fontSize: 12)),
+                                ),
+                              ],
+                              selected: {days},
+                              onSelectionChanged: (sel) =>
+                                  autoScanDaysNotifier.value =
+                                      sel.first,
+                              showSelectedIcon: false,
+                              style: const ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
           _SectionHeader(title: '识别设置'),
           ValueListenableBuilder<bool>(
@@ -155,33 +281,21 @@ class SettingsScreen extends StatelessWidget {
                               : '超过 $days 天的回收站记录自动删除',
                           style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                         ),
-                        trailing: SegmentedButton<int>(
-                          segments: const [
-                            ButtonSegment(
-                              value: 0,
-                              label: Text('永不', style: TextStyle(fontSize: 12)),
-                            ),
-                            ButtonSegment(
-                              value: 7,
-                              label: Text('7天', style: TextStyle(fontSize: 12)),
-                            ),
-                            ButtonSegment(
-                              value: 14,
-                              label: Text('14天', style: TextStyle(fontSize: 12)),
-                            ),
-                            ButtonSegment(
-                              value: 30,
-                              label: Text('30天', style: TextStyle(fontSize: 12)),
-                            ),
+                        trailing: DropdownButton<int>(
+                          value: days,
+                          underline: const SizedBox.shrink(),
+                          style: const TextStyle(fontSize: 13),
+                          items: const [
+                            DropdownMenuItem(value: 0, child: Text('永不')),
+                            DropdownMenuItem(value: 7, child: Text('7天')),
+                            DropdownMenuItem(value: 14, child: Text('14天')),
+                            DropdownMenuItem(value: 30, child: Text('30天')),
                           ],
-                          selected: {days},
-                          onSelectionChanged: (s) =>
-                              trashRetentionDaysNotifier.value = s.first,
-                          showSelectedIcon: false,
-                          style: const ButtonStyle(
-                            visualDensity: VisualDensity.compact,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
+                          onChanged: (v) {
+                            if (v != null) {
+                              trashRetentionDaysNotifier.value = v;
+                            }
+                          },
                         ),
                       ),
                     ),

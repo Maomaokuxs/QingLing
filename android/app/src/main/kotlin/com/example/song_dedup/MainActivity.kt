@@ -13,6 +13,8 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import java.security.MessageDigest
 import android.media.MediaScannerConnection
 import android.os.Bundle
 import android.os.Build
@@ -103,6 +105,28 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("ARG_ERROR", "path null", null)
                     }
+                } else if (call.method == "queryLrcFiles") {
+                    queryLrcFiles(result)
+                } else if (call.method == "fileContentHash") {
+                    val id = call.argument<Number>("id")?.toLong() ?: 0L
+                    val path = call.argument<String>("path")
+                    if (path != null) {
+                        fileContentHash(id, path, result)
+                    } else {
+                        result.error("ARG_ERROR", "path null", null)
+                    }
+                } else if (call.method == "deleteLrcFiles") {
+                    val ids = (call.argument<List<Number>>("ids") ?: emptyList()).map { it.toLong() }
+                    val paths = (call.argument<List<String>>("paths") ?: emptyList())
+                    deleteLrcFiles(ids, paths, result)
+                } else if (call.method == "mediaTags") {
+                    val id = call.argument<Number>("id")?.toLong() ?: 0L
+                    val path = call.argument<String>("path")
+                    if (path != null) {
+                        mediaTags(id, path, result)
+                    } else {
+                        result.error("ARG_ERROR", "path null", null)
+                    }
                 } else if (call.method == "analyzeSpectrum") {
                     val id = call.argument<Number>("id")?.toLong() ?: 0L
                     val path = call.argument<String>("path")
@@ -183,6 +207,90 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
+    /// 查询所有 .lrc 歌词文件（MediaStore.Files）
+    private fun queryLrcFiles(result: MethodChannel.Result) {
+        try {
+            val uri = MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.SIZE,
+                MediaStore.Files.FileColumns.DATA
+            )
+            val cursor = contentResolver.query(
+                uri, projection,
+                "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf("%.lrc"), null
+            )
+            val list = mutableListOf<Map<String, Any>>()
+            cursor?.use {
+                val idCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val nameCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val sizeCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                val dataCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
+                while (it.moveToNext()) {
+                    val map = hashMapOf<String, Any>()
+                    map["id"] = it.getLong(idCol)
+                    map["displayName"] = it.getString(nameCol) ?: ""
+                    map["size"] = it.getLong(sizeCol)
+                    map["path"] = it.getString(dataCol) ?: ""
+                    map["dateModified"] =
+                        if (dateModifiedCol != -1) it.getLong(dateModifiedCol) else 0L
+                    list.add(map)
+                }
+            }
+            result.success(list)
+        } catch (e: Exception) {
+            result.error("LRC_ERROR", e.message, null)
+        }
+    }
+
+    /// 文件内容 SHA-256（经 FD 读取，LRC 文件小，直接读全文件）
+    private fun fileContentHash(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                val pfd = openAudioFdById(id) ?: openAudioFd(path)
+                    ?: throw IllegalArgumentException("cannot open")
+                val digest = MessageDigest.getInstance("SHA-256")
+                pfd.use {
+                    val input = android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                    val buf = ByteArray(8192)
+                    var n: Int
+                    while (input.read(buf).also { n = it } != -1) {
+                        digest.update(buf, 0, n)
+                    }
+                }
+                val hex = digest.digest().joinToString("") { "%02x".format(it) }
+                result.success(hex)
+            } catch (e: Exception) {
+                result.error("HASH_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    /// 删除 LRC 文件（MediaStore.Files 集合，需系统确认）
+    private fun deleteLrcFiles(ids: List<Long>, paths: List<String>, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val uris = ids.map { id ->
+                    Uri.withAppendedPath(MediaStore.Files.getContentUri("external"), id.toString())
+                }
+                val pendingIntent = MediaStore.createDeleteRequest(contentResolver, uris)
+                pendingResult = result
+                pendingDeletePaths = paths
+                startIntentSenderForResult(
+                    pendingIntent.intentSender,
+                    deleteRequestCode,
+                    null, 0, 0, 0, null
+                )
+            } catch (e: Exception) {
+                result.error("DELETE_ERROR", e.message, null)
+            }
+        } else {
+            result.error("DELETE_ERROR", "need Android 11+", null)
+        }
+    }
+
     private fun querySongs(result: MethodChannel.Result) {
         triggerScanForMissing()
         try {
@@ -195,7 +303,8 @@ class MainActivity : FlutterActivity() {
                 MediaStore.Audio.Media.ALBUM,
                 MediaStore.Audio.Media.DURATION,
                 MediaStore.Audio.Media.SIZE,
-                MediaStore.Audio.Media.DATA
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.DATE_MODIFIED
             )
             // 不再过滤 IS_MUSIC，避免 (1) 副本因标记问题漏扫；由 Dart 层按扩展名/时长过滤
             val selection: String? = null
@@ -213,6 +322,11 @@ class MainActivity : FlutterActivity() {
                 val durationCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val sizeCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
                 val dataCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+                // DATE_MODIFIED（秒）：供 Dart 层缓存做有效性校验。
+                // 直接 FileStat 走文件路径在 scoped storage 下可能无权限，
+                // 用 MediaStore 列最可靠；取不到填 0
+                val dateModifiedCol =
+                    it.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
                 // bitrate 列：用原始列名查询，ROM/版本不支持时 getColumnIndex 返回 -1，
                 // 此时填 0，Dart 层回退到估算值
                 val bitrateCol = it.getColumnIndex("bitrate")
@@ -519,6 +633,52 @@ class MainActivity : FlutterActivity() {
     /// 返回 99% 能量滚降频率 rolloffHz 与 18kHz 以上能量占比。
     /// 真无损滚降一般 ≥20kHz；MP3 转制的"假 FLAC"通常在 16kHz 附近被一刀切。
     /// 解码开销大，跑在后台线程。
+    /// 封面/歌词检测：内嵌封面 via MediaMetadataRetriever(FD)；
+    /// 同目录同名 .lrc 是否被 MediaStore 索引。跑在后台线程。
+    private fun mediaTags(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doMediaTags(id, path))
+            } catch (e: Exception) {
+                result.error("TAGS_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    private fun doMediaTags(id: Long, path: String): Map<String, Any> {
+        var hasCover = false
+        try {
+            val pfd = openAudioFdById(id) ?: openAudioFd(path)
+            if (pfd != null) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(pfd.fileDescriptor)
+                    hasCover = mmr.embeddedPicture != null
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                    try { pfd.close() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) { }
+        var hasLyrics = false
+        try {
+            val dot = path.lastIndexOf('.')
+            val base = if (dot > 0) path.substring(0, dot) else path
+            val lrcPath = "$base.lrc"
+            val uri = MediaStore.Files.getContentUri("external")
+            contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Files.FileColumns._ID),
+                "${MediaStore.Files.FileColumns.DATA} = ?",
+                arrayOf(lrcPath),
+                null
+            )?.use {
+                hasLyrics = it.count > 0
+            }
+        } catch (_: Exception) { }
+        return mapOf("hasCover" to hasCover, "hasLyrics" to hasLyrics)
+    }
+
     private fun analyzeSpectrum(id: Long, path: String, result: MethodChannel.Result) {
         Thread {
             try {

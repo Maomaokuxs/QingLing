@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
+import '../services/media_tags_service.dart';
+import 'lrc_dedup_screen.dart';
 import '../services/audio_scanner.dart';
 import '../services/delete_service.dart';
 import '../services/ignore_service.dart';
@@ -31,6 +34,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final scanner = AudioScanner();
   bool scanning = false;
   String status = '准备就绪';
+  double scanProgress = 0;
+  String scanPhase = '';
   List<DuplicateGroup> groups = [];
   List<SongFile> allSongs = [];
   final Map<String, Set<String>> selections = {};
@@ -47,12 +52,15 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _previewTimer;
   // 假无损批量检测：path -> 是否疑似
   final Map<String, bool> spectrumSuspect = {};
+  final Map<String, bool> hasCoverMap = {};
+  final Map<String, bool> hasLyricsMap = {};
   bool spectrumScanning = false;
   String spectrumStatus = '';
 
   @override
   void initState() {
     super.initState();
+    _maybeAutoScan();
     _player.onPlayerComplete.listen((_) {
       _playProgress.value = 0;
       if (mounted) setState(() => _playingPath = null);
@@ -274,10 +282,48 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_playingPath != playingBefore) await _stopPreview();
   }
 
+  /// 启动时：若开启自动扫描且距离上次扫描超过设定天数，则自动扫描
+  Future<void> _maybeAutoScan() async {
+    if (!autoScanNotifier.value) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final last = prefs.getInt('last_scan_time') ?? 0;
+      final days = autoScanDaysNotifier.value;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - last > days * 24 * 3600 * 1000) {
+        // 等 UI 就绪再扫
+        await Future.delayed(const Duration(seconds: 2));
+        if (mounted && !scanning) _scan();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _recordScanTime() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+          'last_scan_time', DateTime.now().millisecondsSinceEpoch);
+    } catch (_) {}
+  }
+
+  /// 节流更新扫描进度：变化超过 1% 或阶段变化时才 setState
+  void _updateScanProgress(double p, String phase) {
+    if (!mounted) return;
+    final np = p.clamp(0.0, 1.0);
+    if ((np - scanProgress).abs() >= 0.01 || scanPhase != phase) {
+      setState(() {
+        scanProgress = np;
+        scanPhase = phase;
+      });
+    }
+  }
+
   Future<void> _scan() async {
     setState(() {
       scanning = true;
       status = '正在扫描媒体库...';
+      scanProgress = 0;
+      scanPhase = '扫描媒体库';
       groups = [];
       selections.clear();
     });
@@ -285,12 +331,25 @@ class _HomeScreenState extends State<HomeScreen> {
       final all = await scanner.scanAll();
       allSongs = all;
       totalSongs = all.length;
+      // Tier 1~3 在后台 isolate 跑，界面保持响应
+      _updateScanProgress(0, '标题时长分组');
 
       final g = (await SimilarityService.groupSimilarSongsWithFingerprint(
         all,
         enableFingerprint: fingerprintEnabledNotifier.value,
         enableAcoustic: acousticFpEnabledNotifier.value,
-
+        onProgress: (done, total) {
+          // 文件指纹阶段：若同时开音频指纹占 0~60%，否则占 0~100%
+          final end = acousticFpEnabledNotifier.value ? 0.6 : 1.0;
+          _updateScanProgress(done / (total == 0 ? 1 : total) * end, '文件指纹分析');
+        },
+        onAcousticProgress: (done, total) {
+          // 音频指纹阶段：若文件指纹也开了则从 60% 开始
+          final start = fingerprintEnabledNotifier.value ? 0.6 : 0.0;
+          _updateScanProgress(
+              start + done / (total == 0 ? 1 : total) * (1.0 - start),
+              '音频指纹分析');
+        },
       ))
           // 跳过用户标记"不是重复"的分组
           .where((grp) => !IgnoreService.isIgnored(grp.key))
@@ -298,7 +357,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final keepN = keepBestNotifier.value;
       for (final grp in g) {
         selections[grp.key] =
-            QualityService.autoSelectWorst(grp.songs, keepBest: keepN);
+            QualityService.autoSelectByRule(grp.songs, keepBest: keepN,
+              rule: keepRuleNotifier.value, preferredDir: keepDirNotifier.value);
       }
       setState(() {
         groups = g;
@@ -308,7 +368,10 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       // 扫描后后台批量检测假无损
       _batchSpectrumCheck();
+      // 扫描后后台批量检测封面/歌词
+      _batchMediaTagsCheck();
       debugPrint('[song_dedup] scan done: ${g.length} groups, total=$totalSongs');
+      _recordScanTime();
       for (final grp in g.take(5)) {
         debugPrint('[song_dedup] group reason=${grp.reason} '
             'songs=${grp.songs.map((s) => '${s.displayName}@${s.bitrateKbps}kbps').toList()}');
@@ -326,10 +389,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  String get _scopeKey =>
-      '${scanAllDirsNotifier.value}:${scanDirsNotifier.value.join(',')}';
-
-  /// 启动时恢复上次扫描结果（文件未变动且扫描范围一致才有效）。
   /// 扫描后批量检测假无损：后台逐个解码无损文件，结果页打徽章。
   /// native 侧已在后台线程，结果进 SpectrumCache 持久化。
   Future<void> _batchSpectrumCheck() async {
@@ -354,12 +413,12 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       for (final s in targets) {
         if (!mounted) return;
-        var r = cache.lookup(s.path);
+        var r = cache.lookup(s.path, s.dateModified);
         debugPrint('[song_dedup] batchSpectrum analyzing ${s.displayName}');
         r ??= await AudioDetailsService.analyzeSpectrum(s.id, s.path);
         debugPrint('[song_dedup] batchSpectrum done ${s.displayName} r=${r != null}');
         if (r != null) {
-          cache.store(s.path, r);
+          cache.store(s.path, s.dateModified, r);
           if (AudioDetailsService.isFakeLosslessSuspect(r)) {
             setState(() => spectrumSuspect[s.path] = true);
           }
@@ -378,6 +437,159 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     }
+  }
+
+  /// 扫描后批量检测封面/歌词：后台逐个查，结果打标签。结果进 MediaTagsCache 持久化。
+  Future<void> _batchMediaTagsCheck() async {
+    if (groups.isEmpty) return;
+    final targets = <SongFile>[];
+    for (final g in groups) {
+      for (final s in g.songs) {
+        if (!hasCoverMap.containsKey(s.path) ||
+            !hasLyricsMap.containsKey(s.path)) {
+          targets.add(s);
+        }
+      }
+    }
+    if (targets.isEmpty) return;
+    final cache = await MediaTagsCache.load();
+    try {
+      for (final s in targets) {
+        if (!mounted) return;
+        var r = cache.get(s.path, s.sizeBytes);
+        r ??= await MediaTagsService.checkTags(s.id, s.path);
+        if (r != null) {
+          await cache.put(s.path, s.sizeBytes, r['hasCover']!,
+              r['hasLyrics']!);
+          if (mounted) {
+            setState(() {
+              hasCoverMap[s.path] = r!['hasCover']!;
+              hasLyricsMap[s.path] = r['hasLyrics']!;
+            });
+          }
+        }
+        await Future.delayed(const Duration(milliseconds: 30));
+      }
+    } finally {}
+  }
+
+  /// 导出重复清单：文本格式
+  String _buildDuplicateListText() {
+    final buf = StringBuffer();
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    buf.writeln('清聆 重复清单');
+    buf.writeln(
+        '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}');
+    buf.writeln('共 ${groups.length} 组重复');
+    buf.writeln('---');
+    for (final g in groups) {
+      buf.writeln('[${g.reason}] ${g.songs.length} 个版本');
+      for (final f in g.songs) {
+        buf.writeln('  ${f.displayName} | ${f.formattedBitrate} | ${f.formattedSize}');
+        buf.writeln('  ${f.path}');
+      }
+      buf.writeln('');
+    }
+    return buf.toString();
+  }
+
+  /// 导出重复清单：M3U 播放列表格式
+  String _buildDuplicateListM3u() {
+    final buf = StringBuffer();
+    buf.writeln('#EXTM3U');
+    for (final g in groups) {
+      for (final f in g.songs) {
+        final secs = (f.durationMs / 1000).round();
+        buf.writeln('#EXTINF:$secs,${f.artist} - ${f.title}');
+        buf.writeln(f.path);
+      }
+    }
+    return buf.toString();
+  }
+
+  /// 按目录统计重复分布：目录 -> 文件数/占用空间
+  Future<void> _showDirStats() async {
+    if (groups.isEmpty || !mounted) return;
+    final stats = <String, ({int count, int bytes})>{};
+    for (final g in groups) {
+      for (final f in g.songs) {
+        final i = f.path.lastIndexOf('/');
+        final dir = i > 0 ? f.path.substring(0, i) : '/';
+        final e = stats[dir];
+        stats[dir] = (
+          count: (e?.count ?? 0) + 1,
+          bytes: (e?.bytes ?? 0) + f.sizeBytes
+        );
+      }
+    }
+    final sorted = stats.entries.toList()
+      ..sort((a, b) => b.value.bytes.compareTo(a.value.bytes));
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (c) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.6,
+        minChildSize: 0.4,
+        maxChildSize: 0.9,
+        builder: (c2, scroll) => Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Text('目录重复分布',
+                  style:
+                      TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+            ),
+            Expanded(
+              child: ListView.builder(
+                controller: scroll,
+                itemCount: sorted.length,
+                itemBuilder: (c3, i) {
+                  final e = sorted[i];
+                  return ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.folder_rounded, size: 20),
+                    title: Text(e.key,
+                        style: const TextStyle(fontSize: 13),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                        '${e.value.count} 个重复文件 · 占用 ${_fmt(e.value.bytes)}',
+                        style: const TextStyle(fontSize: 11)),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _exportDuplicateList() async {
+    if (groups.isEmpty || !mounted) return;
+    final fmt = await showDialog<String>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('导出重复清单'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(c, 'text'),
+            child: const Text('文本格式（.txt）'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(c, 'm3u'),
+            child: const Text('播放列表（.m3u）'),
+          ),
+        ],
+      ),
+    );
+    if (fmt == null || !mounted) return;
+    final content =
+        fmt == 'm3u' ? _buildDuplicateListM3u() : _buildDuplicateListText();
+    await ShareService.shareText(content,
+        title: fmt == 'm3u' ? '分享重复清单（M3U）' : '分享重复清单');
   }
 
   /// 清理报告文本：删除清单 + 释放空间，供系统分享。
@@ -547,25 +759,106 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
 
+  String _keepRuleLabel() {
+    return switch (keepRuleNotifier.value) {
+      'lossless' => '优先保留无损',
+      'dir' => '优先保留指定目录',
+      _ => '音质优先',
+    };
+  }
+
   Future<void> _confirmDelete() async {
-    final ok = await showDialog<bool>(
+    // 收集待删文件（按分组）
+    final toDelete = <DuplicateGroup, List<SongFile>>{};
+    for (final gg in groups) {
+      final sel = selections[gg.key] ?? {};
+      final ds = gg.songs.where((x) => sel.contains(x.path)).toList();
+      if (ds.isNotEmpty) toDelete[gg] = ds;
+    }
+    if (toDelete.isEmpty) return;
+    final ok = await showModalBottomSheet<bool>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('移至回收站'),
-        content: Text(
-          '将 $totalSelected 个文件移至回收站（可撤销），预计释放 ${_fmt(totalSelectedBytes)}。\n\n已自动勾选音质较差的版本，每组保留音质最佳的 ${keepBestNotifier.value} 个。',
+      isScrollControlled: true,
+      builder: (c) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.7,
+        minChildSize: 0.4,
+        maxChildSize: 0.95,
+        builder: (c2, scroll) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '待删清单（${toDelete.values.fold(0, (p, e) => p + e.length)} 个，'
+                      '释放 ${_fmt(totalSelectedBytes)}）',
+                      style: const TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(c2, false),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    style:
+                        FilledButton.styleFrom(backgroundColor: Colors.red),
+                    onPressed: () => Navigator.pop(c2, true),
+                    child: const Text('移至回收站'),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                '文件将移至回收站，可在 30 天内撤销恢复。每组保留规则：${_keepRuleLabel()}，每组保留 ${keepBestNotifier.value} 个。',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListView(
+                controller: scroll,
+                children: [
+                  for (final e in toDelete.entries) ...[
+                    Padding(
+                      padding:
+                          const EdgeInsets.fromLTRB(16, 8, 16, 2),
+                      child: Text(
+                        e.key.reason,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    for (final f in e.value)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.music_note_rounded, size: 20),
+                        title: Text(f.displayName,
+                            style: const TextStyle(fontSize: 13),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                        subtitle: Text(
+                          '${f.formattedSize} · ${f.formattedBitrate} · ${f.path}',
+                          style: const TextStyle(fontSize: 11),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('移至回收站'),
-          ),
-        ],
       ),
     );
     if (ok != true) return;
@@ -728,6 +1021,14 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
             IconButton(
+              tooltip: '歌词去重',
+              icon: const Icon(Icons.lyrics_rounded),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const LrcDedupScreen()),
+              ),
+            ),
+            IconButton(
               tooltip: '设置',
               icon: const Icon(Icons.settings_rounded),
               onPressed: () => Navigator.push(
@@ -739,13 +1040,37 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         body: scanning
             ? Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 16),
-                    Text(status, style: const TextStyle(fontSize: 14)),
-                  ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 48),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        totalSongs > 0 ? '共 $totalSongs 首' : '正在扫描...',
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 12),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: scanProgress > 0 ? scanProgress : null,
+                          minHeight: 8,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        scanPhase.isEmpty
+                            ? ''
+                            : '$scanPhase ${(scanProgress * 100).toStringAsFixed(0)}%',
+                        style: TextStyle(
+                            fontSize: 13,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant),
+                      ),
+                    ],
+                  ),
                 ),
               )
             : groups.isEmpty
@@ -838,8 +1163,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 onToggle: (s, v) => _toggle(s, g.key, v),
                 onSelectWorst: () => setState(
                   () => selections[g.key] =
-                      QualityService.autoSelectWorst(g.songs,
-                          keepBest: keepBestNotifier.value),
+                      QualityService.autoSelectByRule(g.songs,
+                          keepBest: keepBestNotifier.value,
+                          rule: keepRuleNotifier.value,
+                          preferredDir: keepDirNotifier.value),
                 ),
                 onInvert: () => setState(() {
                   final all = g.songs.map((e) => e.path).toSet();
@@ -853,6 +1180,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 onCompare: () => _showCompareSheet(g),
                 freeBytes: _freeOf(g),
                 fakeLossless: spectrumSuspect,
+                hasCover: hasCoverMap,
+                hasLyrics: hasLyricsMap,
               );
             },
           ),
@@ -938,7 +1267,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 final keepN = keepBestNotifier.value;
                 for (final g in groups) {
                   selections[g.key] =
-                      QualityService.autoSelectWorst(g.songs, keepBest: keepN);
+                      QualityService.autoSelectByRule(g.songs, keepBest: keepN,
+                      rule: keepRuleNotifier.value, preferredDir: keepDirNotifier.value);
                 }
               }),
               icon: const Icon(Icons.auto_awesome_rounded, size: 16),
@@ -952,6 +1282,16 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
               icon: const Icon(Icons.deselect_rounded, size: 16),
               label: const Text('清空', style: TextStyle(fontSize: 12)),
+            ),
+            TextButton.icon(
+              onPressed: () => _exportDuplicateList(),
+              icon: const Icon(Icons.share_rounded, size: 16),
+              label: const Text('导出清单', style: TextStyle(fontSize: 12)),
+            ),
+            TextButton.icon(
+              onPressed: () => _showDirStats(),
+              icon: const Icon(Icons.folder_rounded, size: 16),
+              label: const Text('目录统计', style: TextStyle(fontSize: 12)),
             ),
           ],
         ),

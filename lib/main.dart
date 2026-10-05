@@ -14,6 +14,13 @@ final ValueNotifier<bool> scanAllDirsNotifier = ValueNotifier(true);
 final ValueNotifier<List<String>> scanDirsNotifier = ValueNotifier([]);
 /// 每组保留的音质最佳版本数（1~3）
 final ValueNotifier<int> keepBestNotifier = ValueNotifier(1);
+/// 保留规则：quality=音质优先，lossless=优先无损，dir=优先指定目录
+final ValueNotifier<String> keepRuleNotifier = ValueNotifier('quality');
+/// 优先保留的目录（keepRule=dir 时生效）
+final ValueNotifier<String> keepDirNotifier = ValueNotifier('');
+/// 自动扫描：启动时若距离上次扫描超过 N 天则自动扫描
+final ValueNotifier<bool> autoScanNotifier = ValueNotifier(false);
+final ValueNotifier<int> autoScanDaysNotifier = ValueNotifier(7);
 /// 音频指纹开关：识别标题完全不同的同音频副本，解码开销大，默认开启
 final ValueNotifier<bool> acousticFpEnabledNotifier = ValueNotifier(true);
 /// 扫描后批量检测假无损：后台逐个解码无损文件，结果页打徽章
@@ -59,6 +66,12 @@ Future<void> _loadSettings() async {
   }
   final kb = prefs.getInt('keep_best');
   if (kb != null && kb >= 1 && kb <= 3) keepBestNotifier.value = kb;
+  final kr = prefs.getString('keep_rule');
+  if (kr == 'lossless' || kr == 'dir') keepRuleNotifier.value = kr!;
+  keepDirNotifier.value = prefs.getString('keep_dir') ?? '';
+  autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
+  final asd = prefs.getInt('auto_scan_days');
+  if (asd == 7 || asd == 14 || asd == 30) autoScanDaysNotifier.value = asd!;
   final afp = prefs.getBool('acoustic_fp_enabled');
   if (afp != null) acousticFpEnabledNotifier.value = afp;
   final bs = prefs.getBool('batch_spectrum');
@@ -84,6 +97,18 @@ Future<void> _loadSettings() async {
   });
   keepBestNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setInt('keep_best', keepBestNotifier.value));
+  });
+  keepRuleNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setString('keep_rule', keepRuleNotifier.value));
+  });
+  keepDirNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setString('keep_dir', keepDirNotifier.value));
+  });
+  autoScanNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setBool('auto_scan', autoScanNotifier.value));
+  });
+  autoScanDaysNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setInt('auto_scan_days', autoScanDaysNotifier.value));
   });
   acousticFpEnabledNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setBool('acoustic_fp_enabled', acousticFpEnabledNotifier.value));
