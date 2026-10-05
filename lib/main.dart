@@ -21,8 +21,6 @@ final ValueNotifier<String> keepDirNotifier = ValueNotifier('');
 /// 自动扫描：启动时若距离上次扫描超过 N 天则自动扫描
 final ValueNotifier<bool> autoScanNotifier = ValueNotifier(false);
 final ValueNotifier<int> autoScanDaysNotifier = ValueNotifier(7);
-/// 扫描后批量检测假无损：后台逐个解码无损文件，结果页打徽章
-final ValueNotifier<bool> batchSpectrumNotifier = ValueNotifier(true);
 /// 回收站自动清理：超过 N 天的记录自动删除，0=永不
 final ValueNotifier<int> trashRetentionDaysNotifier = ValueNotifier(30);
 
@@ -70,8 +68,6 @@ Future<void> _loadSettings() async {
   autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
   final asd = prefs.getInt('auto_scan_days');
   if (asd == 7 || asd == 14 || asd == 30) autoScanDaysNotifier.value = asd!;
-  final bs = prefs.getBool('batch_spectrum');
-  if (bs != null) batchSpectrumNotifier.value = bs;
   final tr = prefs.getInt('trash_retention_days');
   if (tr != null && tr >= 0) trashRetentionDaysNotifier.value = tr;
   fingerprintEnabledNotifier.addListener(() {
@@ -105,9 +101,6 @@ Future<void> _loadSettings() async {
   });
   autoScanDaysNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setInt('auto_scan_days', autoScanDaysNotifier.value));
-  });
-  batchSpectrumNotifier.addListener(() {
-    SharedPreferences.getInstance().then((p) => p.setBool('batch_spectrum', batchSpectrumNotifier.value));
   });
   trashRetentionDaysNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setInt('trash_retention_days', trashRetentionDaysNotifier.value));

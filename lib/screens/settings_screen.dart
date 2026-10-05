@@ -239,21 +239,6 @@ class SettingsScreen extends StatelessWidget {
                         secondary: const Icon(Icons.fingerprint_rounded),
                       ),
                     ),
-          ValueListenableBuilder<bool>(
-                      valueListenable: batchSpectrumNotifier,
-                      builder: (context, enabled, _) => SwitchListTile(
-                        title: const Text('批量检测假无损'),
-                        subtitle: Text(
-                          enabled
-                              ? '已开启：扫描后后台检测无损文件，结果页标记疑似假无损'
-                              : '已关闭：只在文件详情里手动检测',
-                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                        ),
-                        value: enabled,
-                        onChanged: (v) => batchSpectrumNotifier.value = v,
-                        secondary: const Icon(Icons.graphic_eq_rounded),
-                      ),
-                    ),
           _SectionHeader(title: '回收站'),
           ValueListenableBuilder<int>(
                       valueListenable: trashRetentionDaysNotifier,
