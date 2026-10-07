@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/home_screen.dart';
 import 'services/ignore_service.dart';
@@ -107,10 +110,31 @@ Future<void> _loadSettings() async {
   });
 }
 
+/// 删除已下线功能的残留缓存文件（只跑一次，文件不存在则跳过）。
+Future<void> _cleanOrphanCaches() async {
+  try {
+    final dir = await getApplicationDocumentsDirectory();
+    for (final name in [
+      'acoustic_fp_cache.json', // 音频指纹（已移除）
+      'spectrum_cache.json', // 假无损频谱检测（已移除）
+      'scan_cache.json', // 启动恢复扫描结果（已移除）
+    ]) {
+      final f = File('${dir.path}/$name');
+      if (await f.exists()) {
+        await f.delete();
+        debugPrint('[song_dedup] removed orphan cache $name');
+      }
+    }
+  } catch (_) {}
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _loadSettings();
   await IgnoreService.load();
+  _cleanOrphanCaches();
+  // 清扫回收站孤儿文件（历史恢复 bug 留下的无记录副本），不阻塞启动
+  TrashService.sweepOrphans();
   // 回收站过期自动清理（不阻塞启动）
   final retentionDays = trashRetentionDaysNotifier.value;
   if (retentionDays > 0) {

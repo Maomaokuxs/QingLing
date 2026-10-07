@@ -1,3 +1,4 @@
+import '../services/cache_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -289,6 +290,8 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                     ),
+          _SectionHeader(title: '缓存'),
+          const _CacheTile(),
           _SectionHeader(title: '外观'),
           ValueListenableBuilder<ThemeMode>(
                       valueListenable: themeModeNotifier,
@@ -332,6 +335,84 @@ class SettingsScreen extends StatelessWidget {
 
 
 /// 设置页分组标题
+/// 缓存行：显示扫描缓存大小，一键清除（含确认框）
+class _CacheTile extends StatefulWidget {
+  const _CacheTile();
+
+  @override
+  State<_CacheTile> createState() => _CacheTileState();
+}
+
+class _CacheTileState extends State<_CacheTile> {
+  int? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final b = await CacheService.sizeBytes();
+    if (mounted) setState(() => _bytes = b);
+  }
+
+  String _fmt(int b) {
+    if (b < 1024) return '$b B';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
+    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _confirmClear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('清除扫描缓存？'),
+        content: const Text(
+            '将删除文件指纹、声学指纹、封面/歌词三项缓存。'
+            '下次扫描会重新计算、慢一些，但扫描结果不受影响。'
+            '回收站和各项设置不会被清除。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('清除')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final freed = await CacheService.clearAll();
+    await _reload();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已清除扫描缓存，释放 ${_fmt(freed)}')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final b = _bytes;
+    return ListTile(
+      leading: const Icon(Icons.cached_rounded),
+      title: const Text('清除扫描缓存'),
+      subtitle: Text(
+        b == null
+            ? '正在统计…'
+            : '当前缓存 ${_fmt(b)}，清除后下次扫描变慢，结果不受影响',
+        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+      ),
+      trailing: TextButton(
+        onPressed: (b != null && b > 0) ? _confirmClear : null,
+        child: const Text('清除'),
+      ),
+    );
+  }
+}
+
 class _SectionHeader extends StatelessWidget {
   final String title;
   const _SectionHeader({required this.title});
