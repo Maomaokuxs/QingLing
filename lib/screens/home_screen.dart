@@ -331,11 +331,15 @@ class _HomeScreenState extends State<HomeScreen> {
       final g = (await SimilarityService.groupSimilarSongsWithFingerprint(
         all,
         enableFingerprint: fingerprintEnabledNotifier.value,
+        enableCrossLingual: crossLingualEnabledNotifier.value,
         onProgress: (done, total) {
           _updateScanProgress(done / (total == 0 ? 1 : total), '文件指纹分析');
         },
         onChromaProgress: (done, total) {
           _updateScanProgress(done / (total == 0 ? 1 : total), '声学细分');
+        },
+        onCrossLingualProgress: (done, total) {
+          _updateScanProgress(done / (total == 0 ? 1 : total), '跨语言匹配');
         },
       ))
           // 跳过用户标记"不是重复"的分组

@@ -222,6 +222,21 @@ class SettingsScreen extends StatelessWidget {
                         secondary: const Icon(Icons.fingerprint_rounded),
                       ),
                     ),
+          ValueListenableBuilder<bool>(
+                      valueListenable: crossLingualEnabledNotifier,
+                      builder: (context, enabled, _) => SwitchListTile(
+                        title: const Text('跨语言版本匹配'),
+                        subtitle: Text(
+                          enabled
+                              ? '已开启：用声学指纹找伴奏相同、语言不同的版本，扫描明显变慢'
+                              : '已关闭：跳过跨语言声学比对，扫描更快',
+                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                        ),
+                        value: enabled,
+                        onChanged: (v) => crossLingualEnabledNotifier.value = v,
+                        secondary: const Icon(Icons.translate_rounded),
+                      ),
+                    ),
           _SectionHeader(title: '回收站'),
           ValueListenableBuilder<int>(
                       valueListenable: trashRetentionDaysNotifier,

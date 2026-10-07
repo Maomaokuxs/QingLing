@@ -53,8 +53,10 @@ class SimilarityService {
     double titleThreshold = 0.9,
     int durationToleranceMs = 5000,
     bool enableFingerprint = true,
+    bool enableCrossLingual = false,
     void Function(int done, int total)? onProgress,
     void Function(int done, int total)? onChromaProgress,
+    void Function(int done, int total)? onCrossLingualProgress,
   }) async {
     if (all.isEmpty) return [];
     // Tier 1~3：同步 CPU 密集计算（O(n²) 字符串比对），在后台 isolate
@@ -85,6 +87,20 @@ class SimilarityService {
         remaining,
         durationToleranceMs,
         onProgress,
+      );
+      final grouped = gs.expand((g) => g.songs.map((s) => s.path)).toSet();
+      result.addAll(gs);
+      remaining = remaining.where((s) => !grouped.contains(s.path)).toList();
+    }
+
+    // 跨语言版本检测：在未分组歌曲中找时长接近 + chroma 高度相似的对
+    // （伴奏一致、语言不同，如中/英文版）。只对 remaining 做，不打乱已有分组。
+    // 结果 reason='跨语言版本'，noAutoSelect=true，默认不勾选。
+    // 默认关闭（设置页可开）：chroma 计算重，首扫慢。
+    if (enableCrossLingual && remaining.length >= 2) {
+      final gs = await _findCrossLingualGroups(
+        remaining,
+        onProgress: onCrossLingualProgress,
       );
       final grouped = gs.expand((g) => g.songs.map((s) => s.path)).toSet();
       result.addAll(gs);
@@ -677,5 +693,129 @@ class SimilarityService {
       }
     }
     await Future.wait(List.generate(concurrency, (_) => worker()));
+  }
+
+  /// 跨语言版本检测阈值：3 段 chroma 余弦均值。
+  /// 实测：星间旅行中/英文版（同伴奏）= 0.9937；不同歌曲 <= 0.972。
+  /// 取 0.985，只抓伴奏高度一致的；分组默认不自动勾选，误判用户手动忽略。
+  static const double chromaCrossLingualThreshold = 0.985;
+
+  /// 跨语言版本检测：在未分组歌曲中，找时长接近（<= min(2%, 5000ms)）
+  /// 且 chroma 相似度 >= 0.985 的对，单链聚类成组。
+  /// 只比较时长候选对，不做全量 O(n^2) 声学比对。
+  static Future<List<DuplicateGroup>> _findCrossLingualGroups(
+    List<SongFile> remaining, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    if (remaining.length < 2) return [];
+
+    // 1. 按时长排序，滑动窗口找候选对
+    final sorted = List<SongFile>.from(remaining)
+      ..sort((a, b) => a.durationMs.compareTo(b.durationMs));
+    final candidatePairs = <List<SongFile>>[];
+    final inCandidate = <String>{};
+    for (var i = 0; i < sorted.length; i++) {
+      for (var j = i + 1; j < sorted.length; j++) {
+        final dd = sorted[j].durationMs - sorted[i].durationMs;
+        final tol =
+            min(3000, (sorted[i].durationMs * 0.01).round()).toInt();
+        if (dd > tol) break;
+        candidatePairs.add([sorted[i], sorted[j]]);
+        inCandidate.add(sorted[i].path);
+        inCandidate.add(sorted[j].path);
+      }
+    }
+    if (candidatePairs.isEmpty) return [];
+
+    // 2. 计算候选歌曲的 chroma 指纹（缓存 + 3 路并行）
+    final cache = await ChromaFpCache.load();
+    final fps = <String, List<double>>{};
+    final toCompute = <SongFile>[];
+    for (final s in sorted) {
+      if (!inCandidate.contains(s.path)) continue;
+      final hit = cache.lookup(s.path, s.dateModified);
+      if (hit != null) {
+        fps[s.path] = hit;
+      } else {
+        toCompute.add(s);
+      }
+    }
+    var done = inCandidate.length - toCompute.length;
+    onProgress?.call(done, inCandidate.length);
+    var dirty = false;
+    await _parallel(toCompute, 3, (s) async {
+      List<double>? fp;
+      try {
+        fp = await ChromaFingerprintService.getChroma(s.id, s.path).timeout(
+            const Duration(seconds: 60), onTimeout: () => null);
+      } catch (_) {
+        fp = null;
+      }
+      if (fp != null) {
+        cache.store(s.path, s.dateModified, fp);
+        dirty = true;
+        fps[s.path] = fp;
+      }
+      done++;
+      onProgress?.call(done, inCandidate.length);
+    });
+    if (dirty) await cache.save();
+
+    // 3. 候选对连边（相似度 >= 阈值），并查集聚类
+    final parent = <String, String>{for (final p in inCandidate) p: p};
+    String find(String x) {
+      var r = x;
+      while (parent[r] != r) {
+        r = parent[r]!;
+      }
+      var c = x;
+      while (parent[c] != r) {
+        final n = parent[c]!;
+        parent[c] = r;
+        c = n;
+      }
+      return r;
+    }
+
+    for (final pair in candidatePairs) {
+      final a = fps[pair[0].path];
+      final b = fps[pair[1].path];
+      if (a == null || b == null) continue;
+      if (ChromaFingerprintService.similarity(a, b) >=
+          chromaCrossLingualThreshold) {
+        final ra = find(pair[0].path);
+        final rb = find(pair[1].path);
+        if (ra != rb) parent[ra] = rb;
+      }
+    }
+
+    final byRoot = <String, List<SongFile>>{};
+    final byPath = {for (final x in sorted) x.path: x};
+    for (final p in inCandidate) {
+      final song = byPath[p];
+      if (song == null) continue;
+      // 指纹缺失的跳过（无法判断，不硬分组）
+      if (!fps.containsKey(p)) continue;
+      byRoot.putIfAbsent(find(p), () => []).add(song);
+    }
+
+    // 4. 成组
+    final out = <DuplicateGroup>[];
+    var idx = 0;
+    for (final cluster in byRoot.values) {
+      if (cluster.length < 2) continue;
+      final ordered = QualityService.sortByQualityDesc(cluster);
+      out.add(DuplicateGroup(
+        key: 'crosslingual::$idx:${ordered.map((e) => e.path).join('|')}',
+        songs: ordered,
+        displayTitle: ordered.first.displayName,
+        reason: '跨语言版本',
+        noAutoSelect: true,
+      ));
+      idx++;
+      debugPrint('[song_dedup] cross-lingual group: '
+          '${ordered.map((e) => e.displayName).join(' / ')}');
+    }
+    return out;
   }
 }

@@ -11,6 +11,8 @@ import 'services/trash_service.dart';
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(ThemeMode.system);
 /// 声纹开关（设置页可自由开启）
 final ValueNotifier<bool> fingerprintEnabledNotifier = ValueNotifier(true);
+/// 跨语言版本匹配开关：默认关闭（chroma 计算重，扫描慢），需要时手动开。
+final ValueNotifier<bool> crossLingualEnabledNotifier = ValueNotifier(false);
 /// 扫描范围：true=扫描全部目录（默认）；false=仅扫描 scanDirs 中的目录（前缀匹配）。
 /// 清单语义：勾上就是扫，不勾就是不扫。
 final ValueNotifier<bool> scanAllDirsNotifier = ValueNotifier(true);
@@ -31,6 +33,8 @@ Future<void> _loadSettings() async {
   final prefs = await SharedPreferences.getInstance();
   final fp = prefs.getBool('fingerprint_enabled');
   if (fp != null) fingerprintEnabledNotifier.value = fp;
+  final cl = prefs.getBool('crosslingual_enabled');
+  if (cl != null) crossLingualEnabledNotifier.value = cl;
   final tm = prefs.getString('theme_mode');
   if (tm != null) {
     themeModeNotifier.value = switch (tm) {
@@ -75,6 +79,9 @@ Future<void> _loadSettings() async {
   if (tr != null && tr >= 0) trashRetentionDaysNotifier.value = tr;
   fingerprintEnabledNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setBool('fingerprint_enabled', fingerprintEnabledNotifier.value));
+  });
+  crossLingualEnabledNotifier.addListener(() {
+    SharedPreferences.getInstance().then((p) => p.setBool('crosslingual_enabled', crossLingualEnabledNotifier.value));
   });
   themeModeNotifier.addListener(() {
     final v = switch (themeModeNotifier.value) {
