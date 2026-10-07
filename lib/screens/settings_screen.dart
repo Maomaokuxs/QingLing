@@ -98,34 +98,14 @@ class SettingsScreen extends StatelessWidget {
                             style: TextStyle(
                                 fontSize: 12, color: scheme.onSurfaceVariant),
                           ),
-                          trailing: DropdownButton<String>(
+                          trailing: _M3Dropdown<String>(
                             value: rule,
-                            underline: const SizedBox.shrink(),
-                            dropdownColor: scheme.surfaceContainerHighest,
-                            style: TextStyle(
-                                fontSize: 13, color: scheme.onSurface),
-                            items: [
-                              DropdownMenuItem(
-                                value: 'quality',
-                                child: Text('音质优先',
-                                    style:
-                                        TextStyle(color: scheme.onSurface)),
-                              ),
-                              DropdownMenuItem(
-                                value: 'lossless',
-                                child: Text('优先无损',
-                                    style:
-                                        TextStyle(color: scheme.onSurface)),
-                              ),
-                              DropdownMenuItem(
-                                value: 'dir',
-                                child: Text('优先目录',
-                                    style:
-                                        TextStyle(color: scheme.onSurface)),
-                              ),
-                            ],
+                            options: const {
+                              'quality': '音质优先',
+                              'lossless': '优先无损',
+                              'dir': '优先目录',
+                            },
                             onChanged: (r) async {
-                              if (r == null) return;
                               keepRuleNotifier.value = r;
                               if (r == 'dir') {
                                 final d = await FilePicker.platform
@@ -254,39 +234,16 @@ class SettingsScreen extends StatelessWidget {
                               : '超过 $days 天的回收站记录自动删除',
                           style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                         ),
-                        trailing: DropdownButton<int>(
+                        trailing: _M3Dropdown<int>(
                           value: days,
-                          underline: const SizedBox.shrink(),
-                          dropdownColor: scheme.surfaceContainerHighest,
-                          style: TextStyle(
-                              fontSize: 13, color: scheme.onSurface),
-                          items: [
-                            DropdownMenuItem(
-                                value: 0,
-                                child: Text('永不',
-                                    style:
-                                        TextStyle(color: scheme.onSurface))),
-                            DropdownMenuItem(
-                                value: 7,
-                                child: Text('7天',
-                                    style:
-                                        TextStyle(color: scheme.onSurface))),
-                            DropdownMenuItem(
-                                value: 14,
-                                child: Text('14天',
-                                    style:
-                                        TextStyle(color: scheme.onSurface))),
-                            DropdownMenuItem(
-                                value: 30,
-                                child: Text('30天',
-                                    style:
-                                        TextStyle(color: scheme.onSurface))),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) {
-                              trashRetentionDaysNotifier.value = v;
-                            }
+                          options: const {
+                            0: '永不',
+                            7: '7天',
+                            14: '14天',
+                            30: '30天',
                           },
+                          onChanged: (v) =>
+                              trashRetentionDaysNotifier.value = v,
                         ),
                       ),
                     ),
@@ -335,6 +292,56 @@ class SettingsScreen extends StatelessWidget {
 
 
 /// 设置页分组标题
+/// 与应用 M3 风格统一的下拉框：tonal 圆角背景 + 统一字色，
+/// 替代裸 DropdownButton（无边框无底色，与圆角卡片/按钮不搭）。
+class _M3Dropdown<T> extends StatelessWidget {
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+
+  const _M3Dropdown({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: DropdownButton<T>(
+        value: value,
+        underline: const SizedBox.shrink(),
+        dropdownColor: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+        icon: Icon(Icons.arrow_drop_down_rounded,
+            color: scheme.onSecondaryContainer),
+        style: TextStyle(
+          fontSize: 13,
+          color: scheme.onSecondaryContainer,
+          fontWeight: FontWeight.w500,
+        ),
+        items: [
+          for (final e in options.entries)
+            DropdownMenuItem(
+              value: e.key,
+              child: Text(e.value,
+                  style: TextStyle(color: scheme.onSurface)),
+            ),
+        ],
+        onChanged: (v) {
+          if (v != null) onChanged(v);
+        },
+      ),
+    );
+  }
+}
+
 /// 缓存行：显示扫描缓存大小，一键清除（含确认框）
 class _CacheTile extends StatefulWidget {
   const _CacheTile();
