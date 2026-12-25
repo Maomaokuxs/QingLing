@@ -3,21 +3,14 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import '../main.dart';
+import '../services/settings_service.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
-import '../services/media_tags_service.dart';
-import '../services/audio_scanner.dart';
 import '../services/delete_service.dart';
+import '../services/scan_coordinator.dart';
 import '../services/export_list_service.dart';
-import '../services/ignore_service.dart';
-import '../services/quality_service.dart';
-import '../services/scan_cache.dart';
-import '../services/scan_history_service.dart';
 import '../services/share_service.dart';
-import '../services/similarity_service.dart';
 import '../services/trash_service.dart';
 import '../services/update_service.dart';
 import '../widgets/group_card.dart';
@@ -36,15 +29,18 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final scanner = AudioScanner();
-  bool scanning = false;
-  String status = '准备就绪';
-  double scanProgress = 0;
-  String scanPhase = '';
-  List<DuplicateGroup> groups = [];
-  List<SongFile> allSongs = [];
-  final Map<String, Set<String>> selections = {};
-  int totalSongs = 0;
+  /// 扫描编排与扫描状态全在协调器，界面只显示与转发点击。
+  final coordinator = ScanCoordinator();
+  bool get scanning => coordinator.scanning;
+  String get status => coordinator.status;
+  double get scanProgress => coordinator.scanProgress;
+  String get scanPhase => coordinator.scanPhase;
+  List<DuplicateGroup> get groups => coordinator.groups;
+  List<SongFile> get allSongs => coordinator.allSongs;
+  Map<String, Set<String>> get selections => coordinator.selections;
+  int get totalSongs => coordinator.totalSongs;
+  int get totalSelected => coordinator.totalSelected;
+  int get totalSelectedBytes => coordinator.totalSelectedBytes;
   String searchQuery = '';
   String sortBy = 'count'; // count | size | free
   String reasonFilter = '全部'; // 全部 | 标题一致 | 不同版本
@@ -57,14 +53,20 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _debugChannel = MethodChannel('song_dedup/debug');
   String? _playingPath;
   Timer? _previewTimer;
-  final Map<String, bool> hasCoverMap = {};
-  final Map<String, bool> hasLyricsMap = {};
 
   @override
   void initState() {
     super.initState();
-    _loadCachedSongs();
-    _maybeAutoScan();
+    coordinator.addListener(_onCoordinatorChanged);
+    coordinator.onScanError = (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('扫描失败: $e')));
+    };
+    coordinator.loadCachedSongs();
+    coordinator.maybeAutoScan();
     _maybeCheckUpdateOnStartup();
     _player.onPlayerComplete.listen((_) {
       _playProgress.value = 0;
@@ -78,13 +80,19 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _debugChannel.setMethodCallHandler((call) async {
       if (call.method == 'startScan' && !scanning && mounted) {
-        await _scan();
+        await coordinator.scan();
       }
     });
   }
 
+  void _onCoordinatorChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    coordinator.removeListener(_onCoordinatorChanged);
+    coordinator.dispose();
     _player.dispose();
     _playProgress.dispose();
     _previewTimer?.cancel();
@@ -292,11 +300,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_playingPath != playingBefore) await _stopPreview();
   }
 
-  /// 启动时：若开启自动扫描且距离上次扫描超过设定天数，则自动扫描
   /// 启动时检查更新（开关默认开）：首帧后静默查一次，有新版才弹提示，
   /// 已是最新 / 无 release / 检查失败都不打扰。
   void _maybeCheckUpdateOnStartup() {
-    if (!updateCheckOnStartupNotifier.value) return;
+    if (!SettingsService.updateCheckOnStartupNotifier.value) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
@@ -305,276 +312,10 @@ class _HomeScreenState extends State<HomeScreen> {
         if (result.status == UpdateStatus.available && result.info != null) {
           showUpdatePrompt(context, result.info!);
         }
-      } catch (e) { AppLog.warn('home_screen ignored error', e); }
+      } catch (e) {
+        AppLog.warn('home_screen ignored error', e);
+      }
     });
-  }
-
-  /// 启动时从扫描缓存恢复全部歌曲清单：未重新扫描也能进全部歌曲页看歌，
-  /// 不必等扫完。缓存失效/无缓存时保持空列表，入口仍常驻可见。
-  Future<void> _loadCachedSongs() async {
-    try {
-      final cache = await ScanCache.load(_scanScopeKey());
-      if (!mounted || cache == null || scanning || allSongs.isNotEmpty) return;
-      setState(() {
-        allSongs = cache.allFiles;
-        totalSongs = cache.totalSongs;
-      });
-    } catch (e) { AppLog.warn('home_screen ignored error', e); }
-  }
-
-  Future<void> _maybeAutoScan() async {
-    if (!autoScanNotifier.value) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final last = prefs.getInt('last_scan_time') ?? 0;
-      final days = autoScanDaysNotifier.value;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - last > days * 24 * 3600 * 1000) {
-        // 等 UI 就绪再扫
-        await Future.delayed(const Duration(seconds: 2));
-        if (mounted && !scanning) _scan();
-      }
-    } catch (e) { AppLog.warn('home_screen ignored error', e); }
-  }
-
-  Future<void> _recordScanTime() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(
-        'last_scan_time',
-        DateTime.now().millisecondsSinceEpoch,
-      );
-    } catch (e) { AppLog.warn('home_screen ignored error', e); }
-  }
-
-  /// 节流更新扫描进度：变化超过 1% 或阶段变化时才 setState
-  void _updateScanProgress(double p, String phase) {
-    if (!mounted) return;
-    final np = p.clamp(0.0, 1.0);
-    if ((np - scanProgress).abs() >= 0.01 || scanPhase != phase) {
-      setState(() {
-        scanProgress = np;
-        scanPhase = phase;
-      });
-    }
-  }
-
-  /// 扫描范围指纹：范围、短音频开关或假无损开关变化则缓存失效，走全量扫描。
-  String _scanScopeKey() {
-    final base = scanAllDirsNotifier.value
-        ? 'all'
-        : 'dirs:${(List<String>.from(scanDirsNotifier.value)..sort()).join(',')}';
-    var key = includeShortSongsNotifier.value ? '$base+short' : base;
-    if (spectralEnabledNotifier.value) key = '$key+spectral';
-    return key;
-  }
-
-  Future<void> _scan() async {
-    final totalSw = Stopwatch()..start();
-    final stageMs = <String, int>{};
-    var newOrChanged = -1;
-    setState(() {
-      scanning = true;
-      status = '正在扫描媒体库...';
-      scanProgress = 0;
-      scanPhase = '扫描媒体库';
-      groups = [];
-      selections.clear();
-    });
-    try {
-      // 先读缓存：供原生跳过未变文件（只读新增/变更的元数据），
-      // 也供增量分组复用旧组。
-      final scopeKey = _scanScopeKey();
-      var sw = Stopwatch()..start();
-      final cache = await ScanCache.load(scopeKey);
-      stageMs['cacheLoadMs'] = sw.elapsedMilliseconds;
-      final cachedSongs = cache == null
-          ? null
-          : {for (final s in cache.allFiles) s.path: s};
-
-      sw = Stopwatch()..start();
-      // 媒体库扫描占大头：原生进度 0→60%，让进度条一直走、不停在 0。
-      // walk=遍历目录（约占媒体扫描九成时间）映射到 0-50%，
-      // meta=读元数据映射到 50-60%。
-      final all = await scanner.scanAll(
-        includeShort: includeShortSongsNotifier.value,
-        cachedSongs: cachedSongs,
-        onMediaProgress: (stage, fraction, processed, total) {
-          final overall = stage == 'walk'
-              ? 0.5 * fraction
-              : 0.5 + 0.1 * fraction;
-          final label = stage == 'walk' ? '正在查找文件' : '扫描媒体库';
-          _updateScanProgress(overall, label);
-        },
-      );
-      stageMs['mediaScanMs'] = sw.elapsedMilliseconds;
-      allSongs = all;
-      totalSongs = all.length;
-      // Tier 1~3 在后台 isolate 跑，界面保持响应
-      _updateScanProgress(0.6, '标题时长分组');
-
-      // 增量扫描：有缓存时只对新增/变更文件分组，旧组直接复用；
-      // 无缓存（首次 / 范围变化 / 手动清除）走全量扫描。
-      // 后续阶段占 60%→100%。
-      List<DuplicateGroup> allGroups;
-      if (cache == null) {
-        allGroups = await SimilarityService.groupSimilarSongsWithFingerprint(
-          all,
-          enableFingerprint: fingerprintEnabledNotifier.value,
-          enableCrossLingual: crossLingualEnabledNotifier.value,
-          enableSpectral: spectralEnabledNotifier.value,
-          onProgress: (done, total) {
-            _updateScanProgress(
-                0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '文件指纹分析');
-          },
-          onChromaProgress: (done, total) {
-            _updateScanProgress(
-                0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '声学细分');
-          },
-          onSpectralProgress: (done, total) {
-            _updateScanProgress(
-                0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '频谱分析');
-          },
-          stageMs: stageMs,
-        );
-      } else {
-        final diff = ScanCache.splitNewVsOld(all, cache.allFiles);
-        newOrChanged = diff.changed.length;
-        final byPath = {for (final s in all) s.path: s};
-        final changedPaths = diff.changed.map((s) => s.path).toSet();
-        final oldGroups = ScanCache.refreshGroups(
-          cache.groups,
-          byPath,
-          changedPaths,
-        );
-        if (diff.changed.isEmpty) {
-          // 无新增/变更：旧组即最终结果，跳过分组计算
-          allGroups = oldGroups;
-        } else {
-          allGroups = await SimilarityService.groupIncremental(
-            newSongs: diff.changed,
-            oldSongs: diff.unchanged,
-            oldGroups: oldGroups,
-            enableFingerprint: fingerprintEnabledNotifier.value,
-            enableCrossLingual: crossLingualEnabledNotifier.value,
-            enableSpectral: spectralEnabledNotifier.value,
-            onProgress: (done, total) {
-              _updateScanProgress(
-                  0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '文件指纹分析');
-            },
-            onChromaProgress: (done, total) {
-              _updateScanProgress(
-                  0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '声学细分');
-            },
-            onSpectralProgress: (done, total) {
-              _updateScanProgress(
-                  0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '频谱分析');
-            },
-            stageMs: stageMs,
-          );
-        }
-      }
-
-      final g = allGroups
-          // 跳过用户标记"不是重复"的分组
-          .where((grp) => !IgnoreService.isIgnored(grp.key))
-          .toList();
-      final keepN = keepBestNotifier.value;
-      sw = Stopwatch()..start();
-      for (final grp in g) {
-        // 同名不同版本组不自动勾选，用户手动决定
-        selections[grp.key] = grp.noAutoSelect
-            ? <String>{}
-            : QualityService.autoSelectByRule(
-                grp.songs,
-                keepBest: keepN,
-                rule: keepRuleNotifier.value,
-                preferredDir: keepDirNotifier.value,
-              );
-      }
-      stageMs['autoSelectMs'] = sw.elapsedMilliseconds;
-      // 保存扫描结果（过滤前，含被忽略的组——取消忽略后重扫能恢复）
-      sw = Stopwatch()..start();
-      await ScanCache.save(
-        groups: allGroups,
-        selections: selections,
-        scopeKey: scopeKey,
-        totalSongs: totalSongs,
-        allSongs: all,
-      );
-      stageMs['cacheSaveMs'] = sw.elapsedMilliseconds;
-      stageMs['totalMs'] = totalSw.elapsedMilliseconds;
-      // 写扫描历史文本报告（供调试核验，adb 可直接读取）
-      await ScanHistoryService.record(
-        groups: g,
-        selections: selections,
-        totalSongs: totalSongs,
-        scopeKey: scopeKey,
-        stageMs: stageMs,
-        newOrChanged: newOrChanged,
-        includeShort: includeShortSongsNotifier.value,
-        allSongs: allSongs,
-      );
-      setState(() {
-        groups = g;
-        status = g.isEmpty ? '未发现重复（共 $totalSongs 首）' : '发现 ${g.length} 组重复';
-      });
-      // 扫描后后台批量检测封面/歌词
-      _batchMediaTagsCheck();
-      AppLog.info(
-        '[song_dedup] scan done: ${g.length} groups, total=$totalSongs',
-      );
-      _recordScanTime();
-      for (final grp in g.take(5)) {
-        AppLog.info(
-          '[song_dedup] group reason=${grp.reason} '
-          'songs=${grp.songs.map((s) => '${s.displayName}@${s.bitrateKbps}kbps').toList()}',
-        );
-      }
-    } catch (e) {
-      setState(() => status = '扫描失败: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).clearSnackBars();
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('扫描失败: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => scanning = false);
-    }
-  }
-
-  /// 扫描后批量检测封面/歌词：后台逐个查，结果打标签。结果进 MediaTagsCache 持久化。
-  Future<void> _batchMediaTagsCheck() async {
-    if (groups.isEmpty) return;
-    final targets = <SongFile>[];
-    for (final g in groups) {
-      for (final s in g.songs) {
-        if (!hasCoverMap.containsKey(s.path) ||
-            !hasLyricsMap.containsKey(s.path)) {
-          targets.add(s);
-        }
-      }
-    }
-    if (targets.isEmpty) return;
-    final cache = await MediaTagsCache.load();
-    try {
-      for (final s in targets) {
-        if (!mounted) return;
-        var r = cache.get(s.path, s.sizeBytes);
-        r ??= await MediaTagsService.checkTags(s.id, s.path);
-        if (r != null) {
-          await cache.put(s.path, s.sizeBytes, r['hasCover']!, r['hasLyrics']!);
-          if (mounted) {
-            setState(() {
-              hasCoverMap[s.path] = r!['hasCover']!;
-              hasLyricsMap[s.path] = r['hasLyrics']!;
-            });
-          }
-        }
-        await Future.delayed(const Duration(milliseconds: 30));
-      }
-    } finally {}
   }
 
   /// 清理报告文本：删除清单 + 释放空间，供系统分享。
@@ -595,19 +336,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return buf.toString();
   }
 
-  int get totalSelected => selections.values.fold(0, (p, e) => p + e.length);
-
-  int get totalSelectedBytes {
-    int s = 0;
-    for (final g in groups) {
-      final sel = selections[g.key] ?? {};
-      for (final f in g.songs) {
-        if (sel.contains(f.path)) s += f.sizeBytes;
-      }
-    }
-    return s;
-  }
-
   List<DuplicateGroup> get filtered {
     var list = groups
         .where(
@@ -620,7 +348,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (sortBy == 'size') {
       list.sort((a, b) => b.totalSize.compareTo(a.totalSize));
     } else if (sortBy == 'free') {
-      list.sort((a, b) => _freeOf(b).compareTo(_freeOf(a)));
+      list.sort(
+        (a, b) =>
+            coordinator.freeBytesOf(b).compareTo(coordinator.freeBytesOf(a)),
+      );
     } else {
       list.sort((a, b) => b.songs.length.compareTo(a.songs.length));
     }
@@ -636,27 +367,10 @@ class _HomeScreenState extends State<HomeScreen> {
     };
   }
 
-  /// 该组已勾选（待删除）文件的总大小，即可释放空间。
-  int _freeOf(DuplicateGroup g) {
-    final sel = selections[g.key];
-    if (sel == null || sel.isEmpty) return 0;
-    return g.songs
-        .where((s) => sel.contains(s.path))
-        .fold(0, (p, e) => p + e.sizeBytes);
-  }
-
   void _toggle(SongFile s, String key, bool v) {
-    setState(() {
-      // 点复选框选中时自动进入多选模式；取消选中不退出
-      if (v && !multiSelectMode) multiSelectMode = true;
-      final set = selections[key] ?? <String>{};
-      if (v) {
-        set.add(s.path);
-      } else {
-        set.remove(s.path);
-      }
-      selections[key] = set;
-    });
+    // 点复选框选中时自动进入多选模式；取消选中不退出
+    if (v && !multiSelectMode) setState(() => multiSelectMode = true);
+    coordinator.toggleSelection(s, key, v);
   }
 
   /// 长按进入多选模式
@@ -668,36 +382,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (multiSelectMode) setState(() => multiSelectMode = false);
   }
 
-  /// 智能选中：按保留规则自动勾选（原顶部按钮逻辑，原样保留）
-  void _smartSelect() {
-    setState(() {
-      final keepN = keepBestNotifier.value;
-      for (final g in groups) {
-        selections[g.key] = g.noAutoSelect
-            ? <String>{}
-            : QualityService.autoSelectByRule(
-                g.songs,
-                keepBest: keepN,
-                rule: keepRuleNotifier.value,
-                preferredDir: keepDirNotifier.value,
-              );
-      }
-    });
-  }
-
-  /// 清空选择（原顶部按钮逻辑，原样保留）
-  void _clearSelections() {
-    setState(() => selections.updateAll((k, v) => <String>{}));
-  }
-
   Future<void> _ignoreGroup(DuplicateGroup g) async {
-    await IgnoreService.ignore(g.key, label: g.displayTitle);
+    await coordinator.ignoreGroup(g);
     if (!mounted) return;
-    setState(() {
-      groups.removeWhere((x) => x.key == g.key);
-      selections.remove(g.key);
-      status = '已忽略 1 组，剩余 ${groups.length} 组';
-    });
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(
       context,
@@ -712,7 +399,7 @@ class _HomeScreenState extends State<HomeScreen> {
       playing: _playingPath == s.path,
       // Lyrico 保存后文件已改（mtime/size 变），增量扫描重读并重新分组
       onLyricoSaved: () {
-        if (mounted && !scanning) _scan();
+        if (mounted && !scanning) coordinator.scan();
       },
     );
   }
@@ -793,7 +480,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _keepRuleLabel() {
-    return switch (keepRuleNotifier.value) {
+    return switch (SettingsService.keepRuleNotifier.value) {
       'lossless' => '优先保留无损',
       'dir' => '优先保留指定目录',
       _ => '音质优先',
@@ -848,7 +535,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                '文件将移至回收站，可在 30 天内撤销恢复。每组保留规则：${_keepRuleLabel()}，每组保留 ${keepBestNotifier.value} 个。',
+                '文件将移至回收站，可在 30 天内撤销恢复。每组保留规则：${_keepRuleLabel()}，每组保留 ${SettingsService.keepBestNotifier.value} 个。',
                 style: TextStyle(
                   fontSize: 12,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -941,27 +628,8 @@ class _HomeScreenState extends State<HomeScreen> {
     await _player.stop();
     _previewTimer?.cancel();
     _playProgress.value = 0;
-    setState(() {
-      _playingPath = null;
-      final ds = deleted.toSet();
-      final ng = <DuplicateGroup>[];
-      for (final gg in groups) {
-        final rem = gg.songs.where((s) => !ds.contains(s.path)).toList();
-        if (rem.length >= 2) {
-          ng.add(
-            DuplicateGroup(
-              key: gg.key,
-              songs: QualityService.sortByQualityDesc(rem),
-              displayTitle: gg.displayTitle,
-              reason: gg.reason,
-            ),
-          );
-        }
-        selections[gg.key]?.removeAll(ds);
-      }
-      groups = ng;
-      status = '已移至回收站 ${deleted.length} 个，剩余 ${groups.length} 组';
-    });
+    setState(() => _playingPath = null);
+    coordinator.applyDeletion(deleted.toSet(), deleted.length);
     final exportPath = await TrashService.exportList(trashRecords);
     if (!mounted) return;
     final deletedSet = deleted.toSet();
@@ -1019,12 +687,8 @@ class _HomeScreenState extends State<HomeScreen> {
         if (multiSelectMode) {
           _exitMultiSelect();
         } else if (groups.isNotEmpty) {
-          setState(() {
-            groups = [];
-            selections.clear();
-            multiSelectMode = false;
-            status = '准备就绪';
-          });
+          setState(() => multiSelectMode = false);
+          coordinator.clearResults();
         }
       },
       child: Scaffold(
@@ -1112,8 +776,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1157,10 +823,9 @@ class _HomeScreenState extends State<HomeScreen> {
               context,
               MaterialPageRoute(
                 builder: (_) => SettingsScreen(
-                      dirGroups: groups,
-                      totalBytes: allSongs.fold<int>(
-                          0, (a, s) => a + s.sizeBytes),
-                    ),
+                  dirGroups: groups,
+                  totalBytes: allSongs.fold<int>(0, (a, s) => a + s.sizeBytes),
+                ),
               ),
             ),
           ),
@@ -1218,13 +883,17 @@ class _HomeScreenState extends State<HomeScreen> {
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
         child: Row(
           children: [
-            MinimalChip(label: '智能选中', selected: true, onTap: _smartSelect),
+            MinimalChip(
+              label: '智能选中',
+              selected: true,
+              onTap: coordinator.smartSelect,
+            ),
             const SizedBox(width: 8),
             MinimalChip(
               label: '清空',
               selected: false,
               enabled: totalSelected > 0,
-              onTap: _clearSelections,
+              onTap: coordinator.clearSelections,
             ),
             const SizedBox(width: 8),
             MinimalChip(
@@ -1329,7 +998,7 @@ class _HomeScreenState extends State<HomeScreen> {
               tooltip: '重新扫描',
               size: 46,
               iconSize: 22,
-              onPressed: _scan,
+              onPressed: coordinator.scan,
             ),
             const SizedBox(width: 12),
             if (totalSelected > 0)
@@ -1387,7 +1056,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 28),
             GestureDetector(
-              onTap: _scan,
+              onTap: coordinator.scan,
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 28,
@@ -1444,27 +1113,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 group: g,
                 selectedPaths: sel,
                 onToggle: (s, v) => _toggle(s, g.key, v),
-                onSelectWorst: () => setState(
-                  () => selections[g.key] = QualityService.autoSelectByRule(
-                    g.songs,
-                    keepBest: keepBestNotifier.value,
-                    rule: keepRuleNotifier.value,
-                    preferredDir: keepDirNotifier.value,
-                  ),
-                ),
-                onInvert: () => setState(() {
-                  final all = g.songs.map((e) => e.path).toSet();
-                  selections[g.key] = all.difference(sel);
-                }),
+                onSelectWorst: () => coordinator.selectWorst(g),
+                onInvert: () => coordinator.invertSelection(g),
                 onIgnore: () => _ignoreGroup(g),
                 onShowDetails: (s) => _showDetailsSheet(s),
                 playingPath: _playingPath,
                 playProgress: _playProgress,
                 onPreview: _togglePreview,
                 onCompare: () => _showCompareSheet(g),
-                freeBytes: _freeOf(g),
-                hasCover: hasCoverMap,
-                hasLyrics: hasLyricsMap,
+                freeBytes: coordinator.freeBytesOf(g),
+                hasCover: coordinator.hasCoverMap,
+                hasLyrics: coordinator.hasLyricsMap,
                 multiSelectMode: multiSelectMode,
                 onEnterMultiSelect: _enterMultiSelect,
               );

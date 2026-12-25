@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/models/song_file.dart';
-import 'package:song_dedup/services/isolate_pool.dart';
+import 'package:song_dedup/services/hash_worker_pool.dart';
 import 'package:song_dedup/services/similarity_service.dart';
 
 SongFile mk({

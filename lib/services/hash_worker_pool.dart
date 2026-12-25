@@ -27,7 +27,7 @@ String _hashFile(String path, int sizeBytes, String ext) {
     } finally {
       raf.closeSync();
     }
-  } catch (e) { AppLog.warn('isolate_pool error', e);
+  } catch (e) { AppLog.warn('hash_worker_pool error', e);
     return '';
   }
 }

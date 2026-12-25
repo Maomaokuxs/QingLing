@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:song_dedup/main.dart';
+import 'package:song_dedup/services/settings_service.dart';
 import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/spectral_analysis_service.dart';
@@ -14,12 +14,12 @@ void main() {
 
   // 开关名 → (notifier, prefs 键, 非默认值)
   final switches = <String, (dynamic, String, bool)>{
-    '指纹匹配': (fingerprintEnabledNotifier, 'fingerprint_enabled', false),
-    '组内版本细分': (crossLingualEnabledNotifier, 'crosslingual_enabled', true),
-    '短音频': (includeShortSongsNotifier, 'include_short_songs', true),
-    '假无损': (spectralEnabledNotifier, 'spectral_enabled', true),
-    '自动扫描': (autoScanNotifier, 'auto_scan', true),
-    '启动查更新': (updateCheckOnStartupNotifier, 'update_check_on_startup', false),
+    '指纹匹配': (SettingsService.fingerprintEnabledNotifier, 'fingerprint_enabled', false),
+    '组内版本细分': (SettingsService.crossLingualEnabledNotifier, 'crosslingual_enabled', true),
+    '短音频': (SettingsService.includeShortSongsNotifier, 'include_short_songs', true),
+    '假无损': (SettingsService.spectralEnabledNotifier, 'spectral_enabled', true),
+    '自动扫描': (SettingsService.autoScanNotifier, 'auto_scan', true),
+    '启动查更新': (SettingsService.updateCheckOnStartupNotifier, 'update_check_on_startup', false),
   };
 
   setUp(() {
@@ -29,7 +29,7 @@ void main() {
   for (final e in switches.entries) {
     test('${e.key}：拨动落盘、重载保留', () async {
       final (notifier, key, nonDefault) = e.value;
-      await reloadSettings(); // 挂监听并回到默认值
+      await SettingsService.reload(); // 挂监听并回到默认值
       expect(notifier.value, isNot(nonDefault), reason: '起点应为默认值');
 
       notifier.value = nonDefault;
@@ -42,7 +42,7 @@ void main() {
       notifier.value = !nonDefault;
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await prefs.setBool(key, nonDefault); // 还原落盘值（上一行监听会改写）
-      await reloadSettings();
+      await SettingsService.reload();
       expect(notifier.value, nonDefault, reason: '重载后保留');
     });
   }

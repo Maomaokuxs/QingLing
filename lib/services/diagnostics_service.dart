@@ -5,7 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app_log.dart';
 import 'app_version.dart';
 import 'cache_service.dart';
-import 'data_dir_service.dart';
+import 'data_dir.dart';
 import 'share_service.dart';
 
 /// 诊断导出：单个文本文件，含版本、系统、日志尾部、最近扫描摘要、
