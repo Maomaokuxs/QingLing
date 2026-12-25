@@ -42,6 +42,12 @@ class IgnoreService {
     await _save();
   }
 
+  /// 备份恢复：整表覆盖忽略分组。
+  static Future<void> replaceAll(Set<String> next) async {
+    ignored.value = next;
+    await _save();
+  }
+
   static Future<void> clear() async {
     ignored.value = {};
     await _save();
