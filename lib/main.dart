@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/home_screen.dart';
+import 'services/cache_service.dart';
+import 'services/data_dir_service.dart';
 import 'services/ignore_service.dart';
 import 'services/trash_service.dart';
 
@@ -164,6 +166,11 @@ void main() async {
   await _loadSettings();
   await IgnoreService.load();
   _cleanOrphanCaches();
+  // 统一存放：旧缓存清掉重建；旧回收站迁移到数据目录（失败保留旧位置）
+  CacheService.cleanLegacyCaches();
+  await DataDir.load();
+  await DataDir.migrateLegacyTrash();
+  await DataDir.ensureStructure();
   // 清扫回收站孤儿文件（历史恢复 bug 留下的无记录副本），不阻塞启动
   TrashService.sweepOrphans();
   // 回收站过期自动清理（不阻塞启动）
@@ -176,8 +183,37 @@ void main() async {
   runApp(const SongDedupApp());
 }
 
-class SongDedupApp extends StatelessWidget {
+class SongDedupApp extends StatefulWidget {
   const SongDedupApp({super.key});
+
+  @override
+  State<SongDedupApp> createState() => _SongDedupAppState();
+}
+
+class _SongDedupAppState extends State<SongDedupApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 回前台重试旧回收站迁移：首次启动时若因未授权/旧目录不可见
+    // 失败，用户在系统设置里授完权切回来即可完成，不必杀进程重启。
+    // 迁移内部有并发闸且旧目录为空时只是一次 list。
+    if (state == AppLifecycleState.resumed) {
+      DataDir.migrateLegacyTrash()
+          .then((_) => DataDir.ensureStructure());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

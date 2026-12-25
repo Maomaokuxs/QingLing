@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../main.dart';
 import '../models/song_file.dart';
+import 'data_dir_service.dart';
 
 class AudioScanner {
   static const _channel = MethodChannel('song_dedup/scanner');
@@ -35,6 +36,10 @@ class AudioScanner {
         }
       }
     }
+
+    // 权限已授予：重试旧回收站迁移（首次启动未授权时可能延后，
+    // 授权后不必等下次启动）。旧目录为空时只是一次 list。
+    await DataDir.migrateLegacyTrash();
 
     // 原生进度回调：querySongsFromFs 在后台线程处理文件时定期上报。
     if (onMediaProgress != null) {

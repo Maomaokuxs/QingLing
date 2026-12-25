@@ -959,7 +959,7 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('已移至回收站'),
         content: Text(
           '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
-          '${exportPath != null ? '\n清单已导出到 Download/清聆_回收站。' : ''}'
+          '${exportPath != null ? '\n清单已导出到 $exportPath。' : ''}'
           '\n删除备份已保存，可在导出清单中查看并恢复。',
         ),
         actions: [

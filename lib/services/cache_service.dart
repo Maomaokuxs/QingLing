@@ -10,6 +10,26 @@ import 'package:path_provider/path_provider.dart';
 /// - 清除缓存只会让下次扫描变慢（增量变全量），结果完全不受影响。
 /// - 算法改动后需手动清除：旧缓存的分组结果按旧算法算出，不会自动更新。
 class CacheService {
+  /// 五个扫描缓存统一存放目录：内部文档目录 cache/ 子目录。
+  /// 旧位置（文档目录根）的缓存不迁移，启动时清理、重扫重建。
+  static Future<Directory> cacheDir() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}/cache');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// 清理旧位置残留缓存（文档目录根下五个缓存文件）。
+  static Future<void> cleanLegacyCaches() async {
+    try {
+      final base = await getApplicationDocumentsDirectory();
+      for (final n in _names) {
+        final f = File('${base.path}/$n');
+        if (await f.exists()) await f.delete();
+      }
+    } catch (_) {}
+  }
+
   static const _names = [
     'scan_cache.json', // 扫描结果（增量扫描依据）
     'fingerprint_cache.json', // 文件指纹（Tier 4）
@@ -21,7 +41,7 @@ class CacheService {
   static Future<int> sizeBytes() async {
     var total = 0;
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await cacheDir();
       for (final n in _names) {
         final f = File('${dir.path}/$n');
         if (await f.exists()) total += await f.length();
@@ -35,7 +55,7 @@ class CacheService {
   static Future<int> clearAll() async {
     var freed = 0;
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await cacheDir();
       for (final n in _names) {
         final f = File('${dir.path}/$n');
         if (await f.exists()) {

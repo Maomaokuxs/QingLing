@@ -1,6 +1,7 @@
 import '../models/duplicate_group.dart';
 import '../services/app_version.dart';
 import '../services/cache_service.dart';
+import '../services/data_dir_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -95,6 +96,7 @@ class SettingsScreen extends StatelessWidget {
                           ),
                         ),
                       ),
+                      const _DataDirTile(),
                       _Row(
                         title: '目录统计',
                         subtitle: '按目录查看重复文件的分布与占用空间',
@@ -868,4 +870,128 @@ Future<void> _showScanDirDialog(BuildContext context) async {
       ),
     ),
   );
+}
+
+/// 数据目录行：回收站/备份/清单的存放根目录，可自定义。
+class _DataDirTile extends StatefulWidget {
+  const _DataDirTile();
+
+  @override
+  State<_DataDirTile> createState() => _DataDirTileState();
+}
+
+class _DataDirTileState extends State<_DataDirTile> {
+  String? _path;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    await DataDir.load();
+    if (mounted) setState(() => _path = DataDir.displayPath);
+  }
+
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  /// 切换前问是否搬移现有文件；返回 null=取消，true=搬移，false=只切换。
+  Future<bool?> _askMove(String targetDesc) {
+    return showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('切换数据目录'),
+        content: Text(
+          '新位置：$targetDesc\n\n'
+          '要把现有回收站、备份、清单一起搬过去吗？'
+          '搬移会逐个复制并校验，全部成功才删旧文件。'
+          '只切换则旧文件留在原地，新文件存到新位置。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('只切换'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('搬移并切换'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _doSwitch({String? uri, String? path}) async {
+    final targetDesc = uri == null ? DataDir.defaultDisplayPath : (path ?? '自定义目录');
+    final move = await _askMove(targetDesc);
+    if (move == null || !mounted) return;
+    setState(() => _busy = true);
+    final ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
+    if (mounted) setState(() => _busy = false);
+    await _reload();
+    _snack(ok ? '数据目录已切换到 ${DataDir.displayPath}' : '切换失败，数据仍在原位置');
+  }
+
+  Future<void> _onTap() async {
+    if (_busy) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('数据目录'),
+        content: Text(
+          '当前：${DataDir.displayPath}\n\n'
+          '回收站、备份、清单都存放在这里，卸载应用不会删除。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+          if (DataDir.isCustom)
+            TextButton(
+              onPressed: () => Navigator.pop(c, 'default'),
+              child: const Text('恢复默认'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, 'pick'),
+            child: const Text('更换目录'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'default') {
+      await _doSwitch();
+    } else if (action == 'pick') {
+      final picked = await DataDir.pickDirectory();
+      if (picked == null || !mounted) return;
+      if (DataDir.isInMusicDir(picked.path)) {
+        _snack('不能选 Music 目录，回收站的歌会被重新扫进曲库');
+        return;
+      }
+      await _doSwitch(uri: picked.uri, path: picked.path);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _Row(
+      title: '数据目录',
+      subtitle: _busy
+          ? '正在搬移…'
+          : '回收站、备份、清单存放位置：${_path ?? '…'}，卸载不丢',
+      onTap: _onTap,
+    );
+  }
 }

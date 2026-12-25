@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
+import 'cache_service.dart';
 
 import 'spectral_analysis_service.dart';
 
@@ -17,7 +17,7 @@ class SpectralCache {
 
   static Future<SpectralCache> load() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return SpectralCache._({});
       final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
@@ -57,7 +57,7 @@ class SpectralCache {
 
   Future<void> save() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       final entries = <String, dynamic>{};
       for (final e in _map.entries) {

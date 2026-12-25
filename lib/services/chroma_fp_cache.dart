@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
+import 'cache_service.dart';
 
 /// Chroma 指纹缓存：path -> {mtime, chroma[36]}。
 /// mtime 取 MediaStore DATE_MODIFIED（秒），scoped storage 下直接 stat 不可靠。
@@ -15,7 +15,7 @@ class ChromaFpCache {
 
   static Future<ChromaFpCache> load() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return ChromaFpCache._({});
       final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
@@ -55,7 +55,7 @@ class ChromaFpCache {
 
   Future<void> save() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       final entries = <String, dynamic>{};
       for (final e in _map.entries) {
