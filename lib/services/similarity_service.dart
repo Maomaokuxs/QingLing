@@ -7,7 +7,7 @@ import '../models/song_file.dart';
 import 'chroma_fp_cache.dart';
 import 'chroma_fingerprint_service.dart';
 import 'fingerprint_cache.dart';
-import 'isolate_pool.dart';
+import 'hash_worker_pool.dart';
 import 'quality_service.dart';
 import 'spectral_analysis_service.dart';
 import 'spectral_cache.dart';

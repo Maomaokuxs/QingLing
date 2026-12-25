@@ -2,7 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'settings_service.dart';
 import '../models/song_file.dart';
-import 'data_dir_service.dart';
+import 'data_dir.dart';
 import 'app_log.dart';
 
 class AudioScanner {

@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'app_version.dart';
-import 'data_dir_service.dart';
+import 'data_dir.dart';
 import 'export_list_service.dart';
 import 'ignore_service.dart';
 import 'settings_service.dart';

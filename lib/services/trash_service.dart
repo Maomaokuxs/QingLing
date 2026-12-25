@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 
-import 'data_dir_service.dart';
+import 'data_dir.dart';
 import 'app_log.dart';
 
 /// 回收站服务：安全删除，支持撤销与导出清单。

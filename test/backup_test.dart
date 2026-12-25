@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:song_dedup/services/backup_service.dart';
-import 'package:song_dedup/services/data_dir_service.dart';
+import 'package:song_dedup/services/data_dir.dart';
 import 'package:song_dedup/services/export_list_service.dart';
 import 'package:song_dedup/services/ignore_service.dart';
 import 'package:song_dedup/services/settings_service.dart';

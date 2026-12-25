@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:song_dedup/services/data_dir_service.dart';
+import 'package:song_dedup/services/data_dir.dart';
 import 'package:song_dedup/services/export_list_service.dart';
 
 /// copyIn 永远失败的存储：模拟迁移中途失败。

@@ -60,7 +60,7 @@ class DataDir {
       if (_mode == 'custom' && (_uri == null || _uri!.isEmpty)) {
         _mode = 'default';
       }
-    } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
+    } catch (e) { AppLog.warn('data_dir ignored error', e); }
   }
 
   /// 当前数据目录的存储抽象。
@@ -101,7 +101,7 @@ class DataDir {
           .invokeMapMethod<String, dynamic>('pickDirectory');
       if (r == null) return null;
       return (uri: r['uri'] as String, path: r['path'] as String? ?? '');
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return null;
     }
   }
@@ -286,7 +286,7 @@ class DataDir {
       for (final f in files) {
         try {
           await f.delete();
-        } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
+        } catch (e) { AppLog.warn('data_dir ignored error', e); }
       }
       legacyTrashFallback = false;
       await prefs.setBool(_prefMigrated, true);
@@ -295,7 +295,7 @@ class DataDir {
       legacyTrashFallback = true;
       try {
         await prefs?.remove(_prefMigrated);
-      } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
+      } catch (e) { AppLog.warn('data_dir ignored error', e); }
       AppLog.info('[song_dedup] trash migration error: $e, retry later');
     }
   }
@@ -328,7 +328,7 @@ List<Map<String, dynamic>> parseTrashLog(String raw) {
     return list
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
-  } catch (e) { AppLog.warn('data_dir_service error', e);
+  } catch (e) { AppLog.warn('data_dir error', e);
     return [];
   }
 }
@@ -379,7 +379,7 @@ class LocalDataStore implements DataStore {
       await _dir(sub).create(recursive: true);
       await _file(sub, name).writeAsString(content);
       return true;
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return false;
     }
   }
@@ -390,7 +390,7 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (!await f.exists()) return null;
       return await f.readAsString();
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return null;
     }
   }
@@ -401,7 +401,7 @@ class LocalDataStore implements DataStore {
       await _dir(sub).create(recursive: true);
       await File(srcPath).copy(_file(sub, name).path);
       return true;
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return false;
     }
   }
@@ -413,7 +413,7 @@ class LocalDataStore implements DataStore {
       await dest.parent.create(recursive: true);
       await _file(sub, name).copy(destPath);
       return true;
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return false;
     }
   }
@@ -424,7 +424,7 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (await f.exists()) await f.delete();
       return true;
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return false;
     }
   }
@@ -438,7 +438,7 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (!await f.exists()) return null;
       return await f.length();
-    } catch (e) { AppLog.warn('data_dir_service error', e);
+    } catch (e) { AppLog.warn('data_dir error', e);
       return null;
     }
   }
@@ -454,7 +454,7 @@ class LocalDataStore implements DataStore {
           out.add(DataEntry(e.path.split('/').last, await e.length()));
         }
       }
-    } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
+    } catch (e) { AppLog.warn('data_dir ignored error', e); }
     return out;
   }
 }

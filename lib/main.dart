@@ -8,7 +8,7 @@ import 'screens/home_screen.dart';
 import 'services/app_log.dart';
 import 'services/app_version.dart';
 import 'services/cache_service.dart';
-import 'services/data_dir_service.dart';
+import 'services/data_dir.dart';
 import 'services/ignore_service.dart';
 import 'services/settings_service.dart';
 import 'services/trash_service.dart';

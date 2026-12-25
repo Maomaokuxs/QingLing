@@ -3,7 +3,7 @@ import '../services/app_version.dart';
 import '../services/diagnostics_service.dart';
 import '../services/backup_service.dart';
 import '../services/cache_service.dart';
-import '../services/data_dir_service.dart';
+import '../services/data_dir.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
