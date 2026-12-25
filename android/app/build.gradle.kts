@@ -1,7 +1,21 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// 正式签名配置只存本机 ~/.config/qingling/signing/key.properties，不进仓库。
+val keystoreProperties = Properties()
+val keystorePropertiesFile = File(
+    System.getProperty("user.home"),
+    ".config/qingling/signing/key.properties",
+)
+val releaseSigningAvailable = keystorePropertiesFile.exists()
+if (releaseSigningAvailable) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
 // 取消手动构建号：versionCode 由版本号自动推导。
@@ -31,11 +45,35 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            if (releaseSigningAvailable) {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
+        }
+    }
+}
+
+// 正式包缺签名配置时直接失败，绝不回退 debug 签名。
+tasks.configureEach {
+    if (name.contains("Release") &&
+        (name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("package"))
+    ) {
+        doFirst {
+            check(releaseSigningAvailable) {
+                "缺少正式签名配置：${keystorePropertiesFile.absolutePath}"
+            }
         }
     }
 }
