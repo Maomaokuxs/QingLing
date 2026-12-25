@@ -24,6 +24,7 @@ import '../widgets/group_card.dart';
 import '../widgets/minimal_ui.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
+import 'all_songs_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 
@@ -61,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _loadCachedSongs();
     _maybeAutoScan();
     _maybeCheckUpdateOnStartup();
     _player.onPlayerComplete.listen((_) {
@@ -304,6 +306,19 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       } catch (_) {}
     });
+  }
+
+  /// 启动时从扫描缓存恢复全部歌曲清单：未重新扫描也能进全部歌曲页看歌，
+  /// 不必等扫完。缓存失效/无缓存时保持空列表，入口仍常驻可见。
+  Future<void> _loadCachedSongs() async {
+    try {
+      final cache = await ScanCache.load(_scanScopeKey());
+      if (!mounted || cache == null || scanning || allSongs.isNotEmpty) return;
+      setState(() {
+        allSongs = cache.allFiles;
+        totalSongs = cache.totalSongs;
+      });
+    } catch (_) {}
   }
 
   Future<void> _maybeAutoScan() async {
@@ -675,7 +690,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _ignoreGroup(DuplicateGroup g) async {
-    await IgnoreService.ignore(g.key);
+    await IgnoreService.ignore(g.key, label: g.displayTitle);
     if (!mounted) return;
     setState(() {
       groups.removeWhere((x) => x.key == g.key);
@@ -1080,6 +1095,47 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const Spacer(),
+          // 全部歌曲入口带文字常驻：纯图标用户认不出，未扫描时也要看得见
+          Material(
+            color: secondaryFillColor(context),
+            borderRadius: BorderRadius.circular(999),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AllSongsScreen(
+                    songs: allSongs,
+                    onTapSong: _showDetailsSheet,
+                  ),
+                ),
+              ),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.library_music_rounded,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '全部歌曲',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
           MinimalIconButton(
             icon: Icons.recycling_rounded,
             tooltip: '回收站',

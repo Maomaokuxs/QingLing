@@ -5,13 +5,19 @@ import '../services/update_service.dart';
 /// 新版提示弹窗：版本号 + 更新说明，点「下载更新」后下载 APK 并调系统安装器。
 /// 供关于页手动检查与启动自动检查共用。
 Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
+  // 更新日志优先读 changelog.json（GitHub 失败切 Gitee 镜像），
+  // 拉不到回退 Release 说明。
+  var notes = info.notes;
+  final changelog = await UpdateService.fetchChangelogNotes(info.version);
+  if (changelog.isNotEmpty) notes = changelog;
+  if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => AlertDialog(
       title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
       content: SingleChildScrollView(
         child: Text(
-          info.notes.isEmpty ? '本次更新没有附带说明。' : info.notes,
+          notes.isEmpty ? '本次更新没有附带说明。' : notes,
           style: const TextStyle(fontSize: 13, height: 1.6),
         ),
       ),
@@ -64,12 +70,22 @@ Future<void> downloadAndInstallUpdate(
   var cancelled = false;
   Object? downloadError;
 
-  final downloadFuture = UpdateService.downloadApk(info.apkUrl, (
-    received,
-    total,
-  ) {
-    if (total > 0) progressNotifier.value = received / total;
-  }).then<String?>((path) => path).catchError((Object e) {
+  Future<String> tryDownload(String url) =>
+      UpdateService.downloadApk(url, (received, total) {
+        if (total > 0) progressNotifier.value = received / total;
+      });
+  // 主源下载失败自动切镜像源（GitHub 与 Gitee 互为镜像）再试一次。
+  final downloadFuture = () async {
+    try {
+      return await tryDownload(info.apkUrl);
+    } catch (e) {
+      if (info.mirrorApkUrl.isEmpty || info.mirrorApkUrl == info.apkUrl) {
+        rethrow;
+      }
+      progressNotifier.value = 0;
+      return tryDownload(info.mirrorApkUrl);
+    }
+  }().then<String?>((path) => path).catchError((Object e) {
     downloadError = e;
     return null;
   });

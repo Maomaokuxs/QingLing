@@ -95,6 +95,7 @@ class BackupService {
     for (final k in _stringListKeys) {
       settings[k] = prefs.getStringList(k) ?? defaultSettings[k];
     }
+    await IgnoreService.load();
     await DataDir.load();
     final lists = await ExportListService.loadAll();
     final trash = await TrashService.loadLog();
@@ -108,7 +109,11 @@ class BackupService {
       'exportedAt': DateTime.now().toIso8601String(),
       'appVersion': version,
       'settings': settings,
-      'ignoredGroups': prefs.getStringList('ignored_groups') ?? [],
+      'ignoredGroups': IgnoreService.ignored.value.toList(),
+      'ignoredGroupLabels': {
+        for (final e in IgnoreService.labels.value.entries)
+          if (IgnoreService.ignored.value.contains(e.key)) e.key: e.value,
+      },
       'dataDir': {
         'mode': DataDir.isCustom ? 'custom' : 'default',
         'path': DataDir.displayPath,
@@ -205,6 +210,14 @@ class BackupService {
         (ignored is! List || ignored.any((e) => e is! String))) {
       throw BackupException('备份文件结构不正确');
     }
+    final ignoredLabels = map['ignoredGroupLabels'];
+    if (ignoredLabels != null &&
+        (ignoredLabels is! Map ||
+            ignoredLabels.entries.any(
+              (e) => e.key is! String || e.value is! String,
+            ))) {
+      throw BackupException('备份文件结构不正确');
+    }
     for (final key in ['exportLists', 'trashRecords']) {
       final val = map[key];
       if (val != null && (val is! List || val.any((e) => e is! Map))) {
@@ -265,7 +278,12 @@ class BackupService {
     final ignored = ((map['ignoredGroups'] as List?) ?? [])
         .cast<String>()
         .toSet();
-    await IgnoreService.replaceAll(ignored);
+    final ignoredLabels = <String, String>{
+      for (final e in ((map['ignoredGroupLabels'] as Map?) ?? {}).entries)
+        if (e.key is String && e.value is String)
+          e.key as String: e.value as String,
+    };
+    await IgnoreService.replaceAll(ignored, nextLabels: ignoredLabels);
 
     final incomingLists = ((map['exportLists'] as List?) ?? [])
         .map((e) => ExportList.fromJson(Map<String, dynamic>.from(e as Map)))

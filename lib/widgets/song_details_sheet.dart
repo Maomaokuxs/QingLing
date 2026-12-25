@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -56,6 +58,8 @@ class _SongDetailsSheet extends StatefulWidget {
 
 class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   ({int sampleRate, int channels})? _details;
+  bool _copiedTip = false;
+  Timer? _copiedTimer;
 
   @override
   void initState() {
@@ -66,6 +70,24 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   Future<void> _loadDetails() async {
     final d = await AudioDetailsService.getDetails(widget.song.id, widget.song.path);
     if (mounted) setState(() => _details = d);
+  }
+
+  /// 复制成功提示显示在详情弹层内部：SnackBar 在弹层底下会被挡住，
+  /// 用户只感到震动看不到文字。
+  Future<void> _copyPath(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copiedTip = true);
+    _copiedTimer?.cancel();
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copiedTip = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
   }
 
   @override
@@ -119,6 +141,21 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
               ],
             ),
           ),
+          if (_copiedTip)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              color: scheme.inverseSurface,
+              child: Text(
+                '路径已复制',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onInverseSurface,
+                ),
+              ),
+            ),
           // 固定底部按钮栏：不随内容滚动，任何时候可见。
           Container(
             padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
@@ -149,13 +186,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                     dark: false,
                     icon: Icons.copy_rounded,
                     label: '复制路径',
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      await Clipboard.setData(ClipboardData(text: s.path));
-                      messenger.showSnackBar(
-                        const SnackBar(content: Text('路径已复制')),
-                      );
-                    },
+                    onPressed: () => _copyPath(s.path),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -284,13 +315,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
           Expanded(
             child: GestureDetector(
               onLongPress: copyable
-                  ? () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      await Clipboard.setData(ClipboardData(text: value));
-                      messenger.showSnackBar(
-                        const SnackBar(content: Text('路径已复制')),
-                      );
-                    }
+                  ? () => _copyPath(value)
                   : null,
               child: Text(
                 value,

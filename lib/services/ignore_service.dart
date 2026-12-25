@@ -1,19 +1,41 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 忽略分组：用户标记"这组不是重复"，持久化后以后扫描直接跳过。
 /// key 取 DuplicateGroup.key（归一化标题/指纹等），跨扫描稳定。
+/// label 只用于设置页逐条辨认，不参与分组判定；旧记录没有 label 时
+/// 从 key 中解析标题/歌手，解析不出再显示键摘要。
 class IgnoreService {
   static const _prefsKey = 'ignored_groups';
+  static const _labelsPrefsKey = 'ignored_group_labels';
   static const _maxEntries = 5000;
 
   static final ValueNotifier<Set<String>> ignored = ValueNotifier({});
+  static final ValueNotifier<Map<String, String>> labels = ValueNotifier({});
 
   static Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       ignored.value = (prefs.getStringList(_prefsKey) ?? []).toSet();
+      labels.value = _decodeLabels(prefs.getString(_labelsPrefsKey));
     } catch (_) {}
+  }
+
+  static Map<String, String> _decodeLabels(String? raw) {
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final e in decoded.entries)
+          if (e.key is String && e.value is String && e.value.trim().isNotEmpty)
+            e.key as String: (e.value as String).trim(),
+      };
+    } catch (_) {
+      return {};
+    }
   }
 
   static Future<void> _save() async {
@@ -22,34 +44,119 @@ class IgnoreService {
       var list = ignored.value.toList();
       if (list.length > _maxEntries) {
         list = list.sublist(list.length - _maxEntries);
+        ignored.value = list.toSet();
       }
+      final kept = list.toSet();
+      labels.value = {
+        for (final e in labels.value.entries)
+          if (kept.contains(e.key)) e.key: e.value,
+      };
       await prefs.setStringList(_prefsKey, list);
+      await prefs.setString(_labelsPrefsKey, jsonEncode(labels.value));
     } catch (_) {}
   }
 
   static bool isIgnored(String key) => ignored.value.contains(key);
 
-  static Future<void> ignore(String key) async {
-    if (ignored.value.contains(key)) return;
+  static Future<void> ignore(String key, {String? label}) async {
+    final cleanLabel = label?.trim();
+    if (ignored.value.contains(key) &&
+        (cleanLabel == null ||
+            cleanLabel.isEmpty ||
+            labels.value[key] == cleanLabel)) {
+      return;
+    }
     ignored.value = {...ignored.value, key};
+    if (cleanLabel != null && cleanLabel.isNotEmpty) {
+      labels.value = {...labels.value, key: cleanLabel};
+    }
     await _save();
   }
 
   static Future<void> unignore(String key) async {
     if (!ignored.value.contains(key)) return;
-    final next = {...ignored.value}..remove(key);
-    ignored.value = next;
+    ignored.value = {...ignored.value}..remove(key);
+    labels.value = {...labels.value}..remove(key);
     await _save();
   }
 
-  /// 备份恢复：整表覆盖忽略分组。
-  static Future<void> replaceAll(Set<String> next) async {
+  /// 备份恢复：整表覆盖忽略分组。旧备份没有 label 时传空表，
+  /// 界面会从 key 解析显示名。
+  static Future<void> replaceAll(
+    Set<String> next, {
+    Map<String, String> nextLabels = const {},
+  }) async {
     ignored.value = next;
+    labels.value = {
+      for (final e in nextLabels.entries)
+        if (next.contains(e.key) && e.value.trim().isNotEmpty)
+          e.key: e.value.trim(),
+    };
     await _save();
   }
 
   static Future<void> clear() async {
     ignored.value = {};
+    labels.value = {};
     await _save();
+  }
+
+  /// 设置页逐条显示名。优先用忽略时保存的组名；旧记录从 key 解析。
+  static String labelFor(String key) {
+    final saved = labels.value[key]?.trim();
+    if (saved != null && saved.isNotEmpty) return saved;
+    return readableKey(key);
+  }
+
+  /// 把分组 key 转成可读摘要。
+  ///
+  /// 常见格式：
+  /// - `标题::歌手::时长桶`
+  /// - `dur::标题::歌手::时长桶`
+  /// - `fuzzy::标题::歌手`
+  /// - `hash::文件哈希`
+  /// - 上述格式再带 `::metaN` / `::verN` 不同版本后缀
+  static String readableKey(String key) {
+    var value = key.trim();
+    if (value.isEmpty) return '未命名分组';
+
+    var suffix = '';
+    final versionMatch = RegExp(r'::(meta|ver)\d+$').firstMatch(value);
+    if (versionMatch != null) {
+      suffix = '（不同版本）';
+      value = value.substring(0, versionMatch.start);
+    }
+
+    if (value.startsWith('hash::')) {
+      final hash = value.substring('hash::'.length).trim();
+      final shortHash = hash.length > 8 ? hash.substring(0, 8) : hash;
+      return shortHash.isEmpty
+          ? '文件内容一致的分组$suffix'
+          : '文件内容一致的分组（$shortHash…）$suffix';
+    }
+
+    for (final prefix in ['dur::', 'fuzzy::']) {
+      if (value.startsWith(prefix)) {
+        value = value.substring(prefix.length);
+        break;
+      }
+    }
+
+    final parts = value
+        .split('::')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '未命名分组$suffix';
+
+    // 最后一截纯数字是时长桶，不是歌手。
+    if (parts.length > 1 && int.tryParse(parts.last) != null) {
+      parts.removeLast();
+    }
+    if (parts.isEmpty) return '未命名分组$suffix';
+    if (parts.length == 1) return '${parts.first}$suffix';
+
+    // key 内顺序是标题::歌手，界面按歌曲列表习惯显示歌手 - 标题。
+    return '${parts[1]} - ${parts[0]}$suffix';
   }
 }
