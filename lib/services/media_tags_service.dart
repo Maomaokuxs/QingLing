@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
+import 'cache_service.dart';
 
 /// 封面/歌词检测服务：native 查内嵌封面 + 同名 .lrc，结果按 path+size+mtime 缓存。
 class MediaTagsService {
@@ -35,7 +35,7 @@ class MediaTagsCache {
 
   static Future<MediaTagsCache> load() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return MediaTagsCache({});
       final m =
@@ -69,7 +69,7 @@ class MediaTagsCache {
 
   Future<void> _save() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       await f.writeAsString(json.encode(_map));
     } catch (_) {}

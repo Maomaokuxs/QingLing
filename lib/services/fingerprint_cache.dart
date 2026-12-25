@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
+import 'cache_service.dart';
 
 /// 指纹缓存：path -> {mtime, fp}。
 ///
@@ -19,7 +19,7 @@ class FingerprintCache {
   static Future<FingerprintCache> load() async {
     final c = FingerprintCache._();
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (await f.exists()) {
         final raw = jsonDecode(await f.readAsString());
@@ -62,7 +62,7 @@ class FingerprintCache {
       if (list.length > _maxEntries) {
         list = list.sublist(list.length - _maxEntries);
       }
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       await f.writeAsString(jsonEncode({
         for (final e in list) e.key: {'mtime': e.value.mtime, 'fp': e.value.fp},

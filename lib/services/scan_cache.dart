@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
+import 'cache_service.dart';
 
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
@@ -30,7 +30,7 @@ class ScanCache {
     required List<SongFile> allSongs,
   }) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       await f.writeAsString(jsonEncode({
         'savedAt': DateTime.now().toIso8601String(),
@@ -63,7 +63,7 @@ class ScanCache {
   /// 走全量扫描。
   static Future<ScanCacheData?> load(String scopeKey) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return null;
       final raw = jsonDecode(await f.readAsString());
