@@ -8,14 +8,13 @@ import 'ignore_service.dart';
 import 'settings_service.dart';
 import 'trash_service.dart';
 import 'app_log.dart';
+import 'service_error.dart';
 
 /// 标准备份：单 JSON 文件，含设置、忽略分组、导出清单、回收站记录。
 /// 不含回收站音频、扫描缓存、扫描历史。
-class BackupException implements Exception {
-  final String message;
-  BackupException(this.message);
-  @override
-  String toString() => message;
+/// 备份错误：只带错误码，文案由界面层映射。
+class BackupException extends ServiceError {
+  const BackupException(super.code);
 }
 
 class BackupImportResult {
@@ -23,13 +22,13 @@ class BackupImportResult {
   final int ignoredCount;
   final int exportListsAdded;
   final int trashRecordsAdded;
-  final String? note;
+  final ({String backupPath, String currentPath})? dataDirNote;
   BackupImportResult({
     required this.settingsApplied,
     required this.ignoredCount,
     required this.exportListsAdded,
     required this.trashRecordsAdded,
-    this.note,
+    this.dataDirNote,
   });
 }
 
@@ -84,9 +83,9 @@ class BackupService {
       name,
       jsonEncode(data),
     );
-    if (!ok) throw BackupException('写入备份文件失败');
+    if (!ok) throw const BackupException(ServiceErrorCode.backupWriteFailed);
     final back = await DataDir.store.readText(DataDir.backupSub, name);
-    if (back == null) throw BackupException('备份文件写入后校验失败');
+    if (back == null) throw const BackupException(ServiceErrorCode.backupVerifyFailed);
     parseBackup(back);
     return '${DataDir.displayPath}/${DataDir.backupSub}/$name';
   }
@@ -103,7 +102,7 @@ class BackupService {
 
   static Future<String> readBackup(String name) async {
     final raw = await DataDir.store.readText(DataDir.backupSub, name);
-    if (raw == null) throw BackupException('备份文件读取失败');
+    if (raw == null) throw const BackupException(ServiceErrorCode.backupReadFailed);
     return raw;
   }
 
@@ -111,7 +110,7 @@ class BackupService {
     try {
       return await File(path).readAsString();
     } catch (e) { AppLog.warn('backup_service error', e);
-      throw BackupException('备份文件读取失败');
+      throw const BackupException(ServiceErrorCode.backupReadFailed);
     }
   }
 
@@ -121,25 +120,25 @@ class BackupService {
     try {
       decoded = jsonDecode(raw);
     } catch (e) { AppLog.warn('backup_service error', e);
-      throw BackupException('不是有效的备份文件');
+      throw const BackupException(ServiceErrorCode.backupInvalid);
     }
-    if (decoded is! Map) throw BackupException('不是有效的备份文件');
+    if (decoded is! Map) throw const BackupException(ServiceErrorCode.backupInvalid);
     final map = Map<String, dynamic>.from(decoded);
-    if (map['app'] != 'qingling') throw BackupException('不是清聆的备份文件');
+    if (map['app'] != 'qingling') throw const BackupException(ServiceErrorCode.backupNotQingLing);
     final v = map['formatVersion'];
-    if (v is! int) throw BackupException('备份文件缺少格式版本号');
+    if (v is! int) throw const BackupException(ServiceErrorCode.backupMissingFormatVersion);
     if (v > formatVersion) {
-      throw BackupException('备份文件版本过高，请先升级清聆');
+      throw const BackupException(ServiceErrorCode.backupVersionTooHigh);
     }
     final settings = map['settings'];
-    if (settings is! Map) throw BackupException('备份文件结构不正确');
+    if (settings is! Map) throw const BackupException(ServiceErrorCode.backupMalformed);
     if (!SettingsService.validateSettings(settings)) {
-      throw BackupException('备份文件结构不正确');
+      throw const BackupException(ServiceErrorCode.backupMalformed);
     }
     final ignored = map['ignoredGroups'];
     if (ignored != null &&
         (ignored is! List || ignored.any((e) => e is! String))) {
-      throw BackupException('备份文件结构不正确');
+      throw const BackupException(ServiceErrorCode.backupMalformed);
     }
     final ignoredLabels = map['ignoredGroupLabels'];
     if (ignoredLabels != null &&
@@ -147,12 +146,12 @@ class BackupService {
             ignoredLabels.entries.any(
               (e) => e.key is! String || e.value is! String,
             ))) {
-      throw BackupException('备份文件结构不正确');
+      throw const BackupException(ServiceErrorCode.backupMalformed);
     }
     for (final key in ['exportLists', 'trashRecords']) {
       final val = map[key];
       if (val != null && (val is! List || val.any((e) => e is! Map))) {
-        throw BackupException('备份文件结构不正确');
+        throw const BackupException(ServiceErrorCode.backupMalformed);
       }
     }
     // 清单与回收站记录逐条试解析，坏一条整份拒绝
@@ -164,7 +163,7 @@ class BackupService {
         TrashRecord.fromJson(Map<String, dynamic>.from(e as Map));
       }
     } catch (e) { AppLog.warn('backup_service error', e);
-      throw BackupException('备份文件结构不正确');
+      throw const BackupException(ServiceErrorCode.backupMalformed);
     }
     return map;
   }
@@ -204,13 +203,13 @@ class BackupService {
         .toList();
     final trashAdded = await TrashService.mergeRecords(incomingTrash);
 
-    String? note;
+    ({String backupPath, String currentPath})? dataDirNote;
     final dataDir = map['dataDir'];
     await DataDir.load();
     if (dataDir is Map && dataDir['path'] is String) {
       final path = dataDir['path'] as String;
       if (path != DataDir.displayPath) {
-        note = '备份中的数据目录为 $path，当前保持 ${DataDir.displayPath} 不变';
+        dataDirNote = (backupPath: path, currentPath: DataDir.displayPath);
       }
     }
     return BackupImportResult(
@@ -218,7 +217,7 @@ class BackupService {
       ignoredCount: ignored.length,
       exportListsAdded: newLists.length,
       trashRecordsAdded: trashAdded,
-      note: note,
+      dataDirNote: dataDirNote,
     );
   }
 }

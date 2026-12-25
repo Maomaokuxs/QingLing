@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/screens/about_screen.dart';
+import 'package:song_dedup/services/service_error.dart';
 import 'package:song_dedup/services/update_service.dart';
 
 /// 关于页两行加载状态独立：点哪行转圈只出现在哪行，互不串扰。
@@ -68,10 +69,11 @@ void main() {
     expect(spinnerIn('重新下载安装'), findsOneWidget);
     expect(spinnerIn('检查更新'), findsNothing);
 
-    completer.complete(const LatestInfoResult(error: '测试结束'));
+    completer.complete(const LatestInfoResult(
+        error: ServiceError(ServiceErrorCode.updateMalformedData)));
     await tester.pump();
     expect(spinnerIn('重新下载安装'), findsNothing);
-    expect(find.text('测试结束'), findsOneWidget);
+    expect(find.text('返回数据异常'), findsOneWidget);
   });
 
   testWidgets('点检查更新：转圈只在检查更新行', (tester) async {
@@ -80,7 +82,8 @@ void main() {
       MaterialApp(
         home: AboutScreen(
           checkUpdate: () => completer.future,
-          latestInfo: () async => const LatestInfoResult(error: '不应调用'),
+          latestInfo: () async => const LatestInfoResult(
+              error: ServiceError(ServiceErrorCode.updateMalformedData)),
         ),
       ),
     );

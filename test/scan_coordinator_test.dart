@@ -94,7 +94,7 @@ void main() {
     coordinator.onScanError = (e) => reported = e;
     await coordinator.scan();
     expect(coordinator.scanning, isFalse);
-    expect(coordinator.status, startsWith('扫描失败:'));
+    expect(coordinator.lastScanError, isNotNull);
     expect(reported, isNotNull);
     coordinator.dispose();
   });

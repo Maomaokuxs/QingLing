@@ -21,6 +21,7 @@ import 'settings_screen.dart';
 import 'trash_screen.dart';
 import '../services/app_log.dart';
 import '../services/native_channels.dart';
+import '../widgets/service_error_text.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -32,7 +33,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 扫描编排与扫描状态全在协调器，界面只显示与转发点击。
   final coordinator = ScanCoordinator();
   bool get scanning => coordinator.scanning;
-  String get status => coordinator.status;
+  String get status => coordinator.lastScanError == null
+      ? coordinator.status
+      : '扫描失败: ${errorDisplayText(coordinator.lastScanError!)}';
   double get scanProgress => coordinator.scanProgress;
   String get scanPhase => coordinator.scanPhase;
   List<DuplicateGroup> get groups => coordinator.groups;
@@ -62,7 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('扫描失败: $e')));
+      ).showSnackBar(SnackBar(content: Text('扫描失败: ${errorDisplayText(e)}')));
     };
     coordinator.loadCachedSongs();
     coordinator.maybeAutoScan();

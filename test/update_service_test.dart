@@ -2,7 +2,9 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:song_dedup/services/service_error.dart';
 import 'package:song_dedup/services/update_service.dart';
+import 'package:song_dedup/widgets/service_error_text.dart';
 
 /// 更新检查回归测试：版本号比较与 release JSON 解析（纯函数，不联网）。
 void main() {
@@ -171,26 +173,59 @@ void main() {
     });
   });
 
-  group('失败分类文案', () {
+  group('失败分类错误码', () {
     test('限流/404/服务器错误分开', () {
-      expect(UpdateService.classifyHttpFailure(status: 403), contains('限流'));
-      expect(UpdateService.classifyHttpFailure(status: 429), contains('限流'));
-      expect(UpdateService.classifyHttpFailure(status: 404), contains('没有这个文件'));
-      expect(UpdateService.classifyHttpFailure(status: 500), contains('500'));
+      expect(UpdateService.classifyHttpFailure(status: 403).code,
+          ServiceErrorCode.httpRateLimited);
+      expect(UpdateService.classifyHttpFailure(status: 429).code,
+          ServiceErrorCode.httpRateLimited);
+      expect(UpdateService.classifyHttpFailure(status: 404).code,
+          ServiceErrorCode.httpNotFound);
+      final e500 = UpdateService.classifyHttpFailure(status: 500);
+      expect(e500.code, ServiceErrorCode.updateServerStatus);
+      expect(e500.statusCode, 500);
+      expect(serviceErrorText(e500), '服务器返回 500');
     });
     test('网络异常分开', () {
-      expect(UpdateService.classifyHttpFailure(exceptionMessage: 'UnknownHostException: api.github.com'), contains('域名解析失败'));
-      expect(UpdateService.classifyHttpFailure(exceptionMessage: 'SocketTimeoutException: timed out'), contains('超时'));
-      expect(UpdateService.classifyHttpFailure(exceptionMessage: 'ConnectException: Failed to connect'), contains('连接失败'));
+      expect(
+          UpdateService.classifyHttpFailure(
+                  exceptionMessage: 'UnknownHostException: api.github.com')
+              .code,
+          ServiceErrorCode.httpDnsFailure);
+      expect(
+          UpdateService.classifyHttpFailure(
+                  exceptionMessage: 'SocketTimeoutException: timed out')
+              .code,
+          ServiceErrorCode.httpTimeout);
+      expect(
+          UpdateService.classifyHttpFailure(
+                  exceptionMessage: 'ConnectException: Failed to connect')
+              .code,
+          ServiceErrorCode.httpConnectFailure);
     });
-    test('下载异常文案', () {
-      expect(UpdateService.describeDownloadError(PlatformException(code: 'HTTP_ERROR', message: '下载失败：HTTP 404')), contains('没有这个文件'));
-      expect(UpdateService.describeDownloadError(Exception('x')), contains('检查网络'));
+    test('下载异常分类', () {
+      expect(
+          UpdateService.describeDownloadError(PlatformException(
+                  code: 'HTTP_ERROR', message: '下载失败：HTTP 404'))
+              .code,
+          ServiceErrorCode.httpNotFound);
+      expect(UpdateService.describeDownloadError(Exception('x')).code,
+          ServiceErrorCode.downloadCheckNetwork);
+      expect(
+          UpdateService.describeDownloadError(const ServiceError(
+                  ServiceErrorCode.downloadEmptyResult))
+              .code,
+          ServiceErrorCode.downloadCheckNetwork);
     });
     test('校验结果三态', () {
       expect(const Sha256FetchResult.missing().missing, isTrue);
       expect(const Sha256FetchResult(value: 'abc').value, 'abc');
-      expect(const Sha256FetchResult(error: '超时').error, '超时');
+      expect(
+          const Sha256FetchResult(
+                  error: ServiceError(ServiceErrorCode.httpTimeout))
+              .error
+              ?.code,
+          ServiceErrorCode.httpTimeout);
     });
   });
 }

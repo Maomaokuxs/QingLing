@@ -4,6 +4,7 @@ import '../models/song_file.dart';
 import 'data_dir.dart';
 import 'app_log.dart';
 import 'native_channels.dart';
+import 'service_error.dart';
 
 class AudioScanner {
 
@@ -36,7 +37,7 @@ class AudioScanner {
       if (!status.isGranted) {
         var s2 = await Permission.storage.request();
         if (!s2.isGranted && !status.isGranted) {
-          throw Exception('未授予音频读取权限，请在系统设置中允许"音乐与音频"权限');
+          throw const ServiceError(ServiceErrorCode.audioPermissionDenied);
         }
       }
     }
