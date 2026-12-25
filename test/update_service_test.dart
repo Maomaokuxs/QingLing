@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/services/update_service.dart';
 
@@ -125,6 +128,69 @@ void main() {
     test('空串与非法地址返回空串', () {
       expect(UpdateService.tagFromLocation(''), '');
       expect(UpdateService.tagFromLocation('not a url ://'), '');
+    });
+  });
+
+  group('decideUpdate 热修复判定', () {
+    test('新版本', () {
+      expect(UpdateService.decideUpdate(releaseVersion:'0.2.3',currentVersion:'0.2.2',releaseBuild:'abc',currentBuild:'def'), UpdateDecision.newVersion);
+    });
+    test('同版本构建不同 → 热修复', () {
+      expect(UpdateService.decideUpdate(releaseVersion:'0.2.2',currentVersion:'0.2.2',releaseBuild:'abc1234',currentBuild:'def5678'), UpdateDecision.hotfix);
+    });
+    test('同版本同构建 → 最新；构建未知/dev 不报热修复', () {
+      expect(UpdateService.decideUpdate(releaseVersion:'0.2.2',currentVersion:'0.2.2',releaseBuild:'abc',currentBuild:'abc'), UpdateDecision.upToDate);
+      expect(UpdateService.decideUpdate(releaseVersion:'0.2.2',currentVersion:'0.2.2'), UpdateDecision.upToDate);
+      expect(UpdateService.decideUpdate(releaseVersion:'0.2.2',currentVersion:'0.2.2',releaseBuild:'abc',currentBuild:'dev'), UpdateDecision.upToDate);
+    });
+  });
+
+  group('SHA-256 校验', () {
+    test('parseSha256File 取哈希', () {
+      final h='a'*64;
+      expect(UpdateService.parseSha256File('$h  QingLing-0.2.2-arm64.apk'), h);
+      expect(UpdateService.parseSha256File('no hash'), isNull);
+    });
+    test('verifyApkSha256 通过/失败', () async {
+      final f=File('${Directory.systemTemp.path}/ql_sha_test.bin');
+      await f.writeAsBytes([1,2,3,4]);
+      final h=sha256.convert([1,2,3,4]).toString();
+      expect(await UpdateService.verifyApkSha256(f.path,h), isTrue);
+      expect(await UpdateService.verifyApkSha256(f.path,'b'*64), isFalse);
+      expect(await UpdateService.verifyApkSha256(f.path,''), isFalse);
+      await f.delete();
+    });
+    test('release 解析校验与 update.json 地址', () {
+      final info=UpdateInfo.fromReleaseJson({'tag_name':'v0.2.2','name':'x','body':'','assets':[
+        {'name':'QingLing-0.2.2-arm64.apk','browser_download_url':'https://e/a.apk','size':1},
+        {'name':'QingLing-0.2.2-arm64.apk.sha256','browser_download_url':'https://e/a.apk.sha256','size':1},
+        {'name':'update.json','browser_download_url':'https://e/update.json','size':1},
+      ]});
+      expect(info!.sha256Url,'https://e/a.apk.sha256');
+      expect(info.updateJsonUrl,'https://e/update.json');
+    });
+  });
+
+  group('失败分类文案', () {
+    test('限流/404/服务器错误分开', () {
+      expect(UpdateService.classifyHttpFailure(status: 403), contains('限流'));
+      expect(UpdateService.classifyHttpFailure(status: 429), contains('限流'));
+      expect(UpdateService.classifyHttpFailure(status: 404), contains('没有这个文件'));
+      expect(UpdateService.classifyHttpFailure(status: 500), contains('500'));
+    });
+    test('网络异常分开', () {
+      expect(UpdateService.classifyHttpFailure(exceptionMessage: 'UnknownHostException: api.github.com'), contains('域名解析失败'));
+      expect(UpdateService.classifyHttpFailure(exceptionMessage: 'SocketTimeoutException: timed out'), contains('超时'));
+      expect(UpdateService.classifyHttpFailure(exceptionMessage: 'ConnectException: Failed to connect'), contains('连接失败'));
+    });
+    test('下载异常文案', () {
+      expect(UpdateService.describeDownloadError(PlatformException(code: 'HTTP_ERROR', message: '下载失败：HTTP 404')), contains('没有这个文件'));
+      expect(UpdateService.describeDownloadError(Exception('x')), contains('检查网络'));
+    });
+    test('校验结果三态', () {
+      expect(const Sha256FetchResult.missing().missing, isTrue);
+      expect(const Sha256FetchResult(value: 'abc').value, 'abc');
+      expect(const Sha256FetchResult(error: '超时').error, '超时');
     });
   });
 }
