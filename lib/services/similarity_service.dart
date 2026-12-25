@@ -1,7 +1,6 @@
 import 'dart:isolate';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
@@ -12,6 +11,7 @@ import 'isolate_pool.dart';
 import 'quality_service.dart';
 import 'spectral_analysis_service.dart';
 import 'spectral_cache.dart';
+import 'app_log.dart';
 
 /// 每首歌预计算一次的相似度键。
 /// 原逻辑在 O(n²) 内层对每对歌曲反复做 toLowerCase/归一化/分词，
@@ -707,7 +707,7 @@ class SimilarityService {
           ),
         );
       }
-      debugPrint('[song_dedup] file-hash groups=${result.length}');
+      AppLog.info('[song_dedup] file-hash groups=${result.length}');
       return result;
     } finally {
       await pool.stop();
@@ -726,7 +726,7 @@ class SimilarityService {
     // 保留全部 Unicode 字母数字（中文/韩文/日文假名/字母）
     try {
       x = x.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
-    } catch (_) {
+    } catch (e) { AppLog.warn('similarity_service error', e);
       // 兼容旧引擎：显式保留 中文/韩文/日文 区间
       x = x.replaceAll(
         RegExp(
@@ -1286,7 +1286,7 @@ class SimilarityService {
       // 只保留 >= 2 的簇，单首簇丢弃
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
-        debugPrint('[song_dedup] metadata subdivided "${g.displayTitle}": '
+        AppLog.info('[song_dedup] metadata subdivided "${g.displayTitle}": '
             'all singletons, group dropped');
         continue;
       }
@@ -1305,7 +1305,7 @@ class SimilarityService {
           noAutoSelect: true,
         ));
       }
-      debugPrint('[song_dedup] metadata subdivided "${g.displayTitle}": '
+      AppLog.info('[song_dedup] metadata subdivided "${g.displayTitle}": '
           '${clusters.map((c) => c.length).toList()}');
     }
     return out;
@@ -1346,7 +1346,7 @@ class SimilarityService {
       try {
         fp = await ChromaFingerprintService.getChroma(s.id, s.path).timeout(
             const Duration(seconds: 60), onTimeout: () => null);
-      } catch (_) {
+      } catch (e) { AppLog.warn('similarity_service error', e);
         fp = null;
       }
       if (fp != null) {
@@ -1374,7 +1374,7 @@ class SimilarityService {
       // 只保留 >= 2 的簇，单首簇丢弃；全是单首簇时整组丢弃
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
-        debugPrint('[song_dedup] chroma subdivided "${g.displayTitle}": '
+        AppLog.info('[song_dedup] chroma subdivided "${g.displayTitle}": '
             'all singletons, group dropped');
         continue;
       }
@@ -1393,7 +1393,7 @@ class SimilarityService {
           noAutoSelect: true,
         ));
       }
-      debugPrint('[song_dedup] chroma subdivided "${g.displayTitle}": '
+      AppLog.info('[song_dedup] chroma subdivided "${g.displayTitle}": '
           '${clusters.map((c) => c.length).toList()}');
     }
     return out;

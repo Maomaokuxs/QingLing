@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../main.dart';
 import '../models/song_file.dart';
 import 'data_dir_service.dart';
+import 'app_log.dart';
 
 class AudioScanner {
   static const _channel = MethodChannel('song_dedup/scanner');
@@ -82,7 +83,7 @@ class AudioScanner {
         'cached': cached,
         'expectedTotal': cachedSongs?.length ?? 0,
       });
-    } catch (_) {
+    } catch (e) { AppLog.warn('audio_scanner error', e);
       // 回退：MediaStore 查询
       raw = await _channel.invokeMethod('querySongs');
     } finally {

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'cache_service.dart';
+import 'app_log.dart';
 
 /// 封面/歌词检测服务：native 查内嵌封面 + 同名 .lrc，结果按 path+size+mtime 缓存。
 class MediaTagsService {
@@ -20,7 +21,7 @@ class MediaTagsService {
         'hasCover': m['hasCover'] == true,
         'hasLyrics': m['hasLyrics'] == true,
       };
-    } catch (_) {
+    } catch (e) { AppLog.warn('media_tags_service error', e);
       return null;
     }
   }
@@ -42,7 +43,7 @@ class MediaTagsCache {
           Map<String, dynamic>.from(json.decode(await f.readAsString()));
       return MediaTagsCache(
           m.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map))));
-    } catch (_) {
+    } catch (e) { AppLog.warn('media_tags_service error', e);
       return MediaTagsCache({});
     }
   }
@@ -68,10 +69,12 @@ class MediaTagsCache {
   }
 
   Future<void> _save() async {
+    final trimmed = CacheService.trimMap(_map);
+    if (trimmed.length != _map.length) { _map..clear()..addAll(trimmed); }
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       await f.writeAsString(json.encode(_map));
-    } catch (_) {}
+    } catch (e) { AppLog.warn('media_tags_service ignored error', e); }
   }
 }

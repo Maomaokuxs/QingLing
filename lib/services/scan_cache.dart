@@ -6,6 +6,7 @@ import 'cache_service.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import 'similarity_service.dart';
+import 'app_log.dart';
 
 /// 扫描结果持久化：groups + 全部文件清单 + 用户勾选 + 扫描范围指纹。
 ///
@@ -47,7 +48,8 @@ class ScanCache {
         // 直接用缓存里的 SongFile，不用再读一遍元数据。
         'allFiles': [for (final s in allSongs) s.toJson()],
       }));
-    } catch (_) {
+      await CacheService.enforceTotalLimit();
+    } catch (e) { AppLog.warn('scan_cache error', e);
       // 缓存失败不影响主流程
     }
   }
@@ -81,7 +83,7 @@ class ScanCache {
         if (m['title'] is! String || m['durationMs'] is! num) return null;
         try {
           allFiles.add(SongFile.fromJson(m));
-        } catch (_) {
+        } catch (e) { AppLog.warn('scan_cache error', e);
           return null;
         }
       }
@@ -90,7 +92,7 @@ class ScanCache {
         try {
           groups.add(DuplicateGroup.fromJson(
               Map<String, dynamic>.from(gj as Map)));
-        } catch (_) {}
+        } catch (e) { AppLog.warn('scan_cache ignored error', e); }
       }
       final selections = <String, Set<String>>{};
       final selRaw = raw['selections'];
@@ -107,7 +109,7 @@ class ScanCache {
             DateTime.tryParse(raw['savedAt'] as String? ?? '') ?? DateTime.now(),
         allFiles: allFiles,
       );
-    } catch (_) {
+    } catch (e) { AppLog.warn('scan_cache error', e);
       return null;
     }
   }

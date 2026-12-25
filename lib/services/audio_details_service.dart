@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'app_log.dart';
 
 /// 音频技术元数据（native：song_dedup/scanner 通道）。
 class AudioDetailsService {
@@ -16,7 +17,7 @@ class AudioDetailsService {
         sampleRate: (m['sampleRate'] as int?) ?? 0,
         channels: (m['channels'] as int?) ?? 0,
       );
-    } catch (_) {
+    } catch (e) { AppLog.warn('audio_details_service error', e);
       return (sampleRate: 0, channels: 0);
     }
   }

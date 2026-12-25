@@ -8,6 +8,7 @@ import 'data_dir_service.dart';
 import 'export_list_service.dart';
 import 'ignore_service.dart';
 import 'trash_service.dart';
+import 'app_log.dart';
 
 /// 标准备份：单 JSON 文件，含设置、忽略分组、导出清单、回收站记录。
 /// 不含回收站音频、扫描缓存、扫描历史。
@@ -102,7 +103,7 @@ class BackupService {
     String version = '';
     try {
       version = await AppVersion.get();
-    } catch (_) {}
+    } catch (e) { AppLog.warn('backup_service ignored error', e); }
     return {
       'app': 'qingling',
       'formatVersion': formatVersion,
@@ -160,7 +161,7 @@ class BackupService {
   static Future<String> readBackupFile(String path) async {
     try {
       return await File(path).readAsString();
-    } catch (_) {
+    } catch (e) { AppLog.warn('backup_service error', e);
       throw BackupException('备份文件读取失败');
     }
   }
@@ -170,7 +171,7 @@ class BackupService {
     final Object? decoded;
     try {
       decoded = jsonDecode(raw);
-    } catch (_) {
+    } catch (e) { AppLog.warn('backup_service error', e);
       throw BackupException('不是有效的备份文件');
     }
     if (decoded is! Map) throw BackupException('不是有效的备份文件');
@@ -232,7 +233,7 @@ class BackupService {
       for (final e in (map['trashRecords'] as List? ?? [])) {
         TrashRecord.fromJson(Map<String, dynamic>.from(e as Map));
       }
-    } catch (_) {
+    } catch (e) { AppLog.warn('backup_service error', e);
       throw BackupException('备份文件结构不正确');
     }
     return map;

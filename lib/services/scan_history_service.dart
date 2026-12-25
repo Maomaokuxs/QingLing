@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
+import 'app_log.dart';
 
 /// 扫描历史：每次扫描完成后把结果写成纯文本报告，放到应用外部
 /// 目录 `scan_history/` 下，供调试核验（adb 可直接读取，无需 root）。
@@ -106,7 +107,7 @@ class ScanHistoryService {
             .writeAsString(paths.join('\n'));
       }
       await _prune(dir);
-    } catch (_) {
+    } catch (e) { AppLog.warn('scan_history_service error', e);
       // 历史记录失败不影响扫描主流程，静默忽略
     }
   }
@@ -139,6 +140,6 @@ class ScanHistoryService {
       for (final f in files.skip(_maxKept)) {
         await f.delete();
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('scan_history_service ignored error', e); }
   }
 }

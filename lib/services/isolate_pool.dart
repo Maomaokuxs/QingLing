@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'app_log.dart';
 
 /// 计算单个文件的内容指纹（worker isolate 内执行，必须是顶层函数）
 /// 只用文件内容（前 32KB）+ 文件大小 + 扩展名。
@@ -26,7 +27,7 @@ String _hashFile(String path, int sizeBytes, String ext) {
     } finally {
       raf.closeSync();
     }
-  } catch (_) {
+  } catch (e) { AppLog.warn('isolate_pool error', e);
     return '';
   }
 }

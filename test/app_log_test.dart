@@ -1,0 +1,77 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:song_dedup/services/app_log.dart';
+import 'package:song_dedup/services/cache_service.dart';
+import 'package:song_dedup/services/diagnostics_service.dart';
+
+void main() {
+  late Directory dir;
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('qingling_log_test');
+    AppLog.initWithDir(dir, limit: 2048);
+  });
+  tearDown(() async {
+    if (await dir.exists()) await dir.delete(recursive: true);
+  });
+
+  test('日志分级落盘', () {
+    AppLog.info('hello');
+    AppLog.warn('careful', 'oops');
+    AppLog.error('bad', 'err');
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    expect(text, contains('[INFO] hello'));
+    expect(text, contains('[WARN] careful: oops'));
+    expect(text, contains('[ERROR] bad: err'));
+  });
+
+  test('日志滚动不超上限且保留最新', () {
+    for (var i = 0; i < 200; i++) {
+      AppLog.info('line-$i ${'x' * 40}');
+    }
+    final f = File('${dir.path}/app.log');
+    expect(f.lengthSync(), lessThanOrEqualTo(2048));
+    expect(f.readAsStringSync(), contains('line-199'));
+  });
+
+  test('崩溃落盘含版本时间堆栈', () {
+    AppLog.recordCrash('0.2.2', StateError('boom'), StackTrace.current);
+    final text = AppLog.crashText();
+    expect(text, contains('版本：0.2.2'));
+    expect(text, contains('boom'));
+    expect(text, contains('堆栈'));
+  });
+
+  test('诊断文本不含歌曲路径', () {
+    const history = '清聆扫描记录\n'
+        '扫描时间：2026-12-25 19:00:00\n'
+        '扫描范围：/storage/emulated/0/Music\n'
+        '歌曲总数：3187\n'
+        '重复组数：25\n'
+        '[组 1] 某首歌\n'
+        '  保留：某首歌（歌手，320kbps）\n'
+        '    路径：/storage/emulated/0/Music/secret.mp3\n';
+    final summary = DiagnosticsService.summarizeScanHistory(history);
+    final text = DiagnosticsService.buildText(
+      version: '0.2.2',
+      buildId: 'abc1234',
+      system: 'Android 16',
+      logTail: AppLog.tail(),
+      crashText: AppLog.crashText(),
+      scanSummary: summary,
+      cacheSizes: const {'scan_cache.json': 1024},
+    );
+    expect(text, contains('歌曲总数：3187'));
+    expect(text, contains('应用版本：0.2.2'));
+    expect(text, isNot(contains('/storage/')));
+    expect(text, isNot(contains('secret.mp3')));
+    expect(text, isNot(contains('某首歌')));
+  });
+
+  test('缓存映射裁剪淘汰最旧', () {
+    final map = {for (var i = 0; i < 10; i++) 'k$i': i};
+    final trimmed = CacheService.trimMap(map, 3);
+    expect(trimmed.keys.toList(), ['k7', 'k8', 'k9']);
+    expect(CacheService.trimMap(map, 20).length, 10);
+  });
+}

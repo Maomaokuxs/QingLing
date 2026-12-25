@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'app_log.dart';
 
 class DeleteService {
   static const _channel = MethodChannel('song_dedup/delete');
@@ -32,7 +33,7 @@ class DeleteService {
           await f.delete();
           deleted.add(p);
         }
-      } catch (_) {}
+      } catch (e) { AppLog.warn('delete_service ignored error', e); }
     }
     return deleted;
   }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'cache_service.dart';
+import 'app_log.dart';
 
 /// 指纹缓存：path -> {mtime, fp}。
 ///
@@ -9,7 +10,7 @@ import 'cache_service.dart';
 /// 一定有效，直接复用，避免每次扫描重算几千个文件的哈希。
 class FingerprintCache {
   static const _fileName = 'fingerprint_cache.json';
-  static const _maxEntries = 20000;
+  static const _maxEntries = CacheService.maxEntriesPerCache;
 
   final Map<String, _Entry> _entries = {};
   bool _dirty = false;
@@ -34,7 +35,7 @@ class FingerprintCache {
           });
         }
       }
-    } catch (_) {
+    } catch (e) { AppLog.warn('fingerprint_cache error', e);
       // 缓存损坏就丢弃重建，不影响主流程
     }
     return c;
@@ -68,7 +69,7 @@ class FingerprintCache {
         for (final e in list) e.key: {'mtime': e.value.mtime, 'fp': e.value.fp},
       }));
       _dirty = false;
-    } catch (_) {
+    } catch (e) { AppLog.warn('fingerprint_cache error', e);
       // ignore
     }
   }

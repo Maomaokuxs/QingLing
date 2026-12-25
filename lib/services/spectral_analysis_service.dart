@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'app_log.dart';
 
 /// 频谱截止分析：假无损检测。
 ///
@@ -31,7 +32,7 @@ class SpectralAnalysisService {
       final sampleRate = (m['sampleRate'] as num).toInt();
       if (cutoff <= 0 || sampleRate <= 0) return null;
       return SpectralResult(cutoffHz: cutoff, sampleRate: sampleRate);
-    } catch (_) {
+    } catch (e) { AppLog.warn('spectral_analysis_service error', e);
       return null;
     }
   }

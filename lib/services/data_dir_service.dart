@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'app_log.dart';
 
 /// 数据目录统一存放结构（2026-12-25 定案）：
 ///
@@ -60,7 +60,7 @@ class DataDir {
       if (_mode == 'custom' && (_uri == null || _uri!.isEmpty)) {
         _mode = 'default';
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
   }
 
   /// 当前数据目录的存储抽象。
@@ -75,7 +75,7 @@ class DataDir {
     try {
       await store.ensureStructure();
     } catch (e) {
-      debugPrint('[song_dedup] data dir ensure failed: $e');
+      AppLog.info('[song_dedup] data dir ensure failed: $e');
     }
   }
 
@@ -101,7 +101,7 @@ class DataDir {
           .invokeMapMethod<String, dynamic>('pickDirectory');
       if (r == null) return null;
       return (uri: r['uri'] as String, path: r['path'] as String? ?? '');
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return null;
     }
   }
@@ -154,7 +154,7 @@ class DataDir {
       legacyTrashFallback = false;
       return true;
     } catch (e) {
-      debugPrint('[song_dedup] data dir switch failed: $e');
+      AppLog.info('[song_dedup] data dir switch failed: $e');
       return false;
     }
   }
@@ -219,7 +219,7 @@ class DataDir {
         // 可读（真实升级时旧目录是应用自己建的、本就可读）即迁移合并。
         legacyTrashFallback = false;
         await prefs.remove(_prefMigrated);
-        debugPrint('[song_dedup] trash migration cannot list legacy '
+        AppLog.info('[song_dedup] trash migration cannot list legacy '
             '${legacy.path}: $e, keep legacy and retry later');
         return;
       }
@@ -228,7 +228,7 @@ class DataDir {
         await prefs.setBool(_prefMigrated, true);
         return;
       }
-      debugPrint('[song_dedup] trash migration: ${files.length} legacy '
+      AppLog.info('[song_dedup] trash migration: ${files.length} legacy '
           'file(s) in ${legacy.path}');
       if (storeOverride == null) await ensureStructure();
       final s = storeOverride ?? store;
@@ -243,7 +243,7 @@ class DataDir {
         if (!ok || await s.sizeOf(trashSub, name) != size) {
           legacyTrashFallback = true;
           await prefs.remove(_prefMigrated);
-          debugPrint('[song_dedup] trash migration failed at $name, '
+          AppLog.info('[song_dedup] trash migration failed at $name, '
               'keep legacy and retry later');
           return;
         }
@@ -277,7 +277,7 @@ class DataDir {
         if (!ok || back == null || parseTrashLog(back).length < merged.length) {
           legacyTrashFallback = true;
           await prefs.remove(_prefMigrated);
-          debugPrint('[song_dedup] trash migration log write unverified, '
+          AppLog.info('[song_dedup] trash migration log write unverified, '
               'keep legacy and retry later');
           return;
         }
@@ -286,17 +286,17 @@ class DataDir {
       for (final f in files) {
         try {
           await f.delete();
-        } catch (_) {}
+        } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
       }
       legacyTrashFallback = false;
       await prefs.setBool(_prefMigrated, true);
-      debugPrint('[song_dedup] trash migrated to data dir');
+      AppLog.info('[song_dedup] trash migrated to data dir');
     } catch (e) {
       legacyTrashFallback = true;
       try {
         await prefs?.remove(_prefMigrated);
-      } catch (_) {}
-      debugPrint('[song_dedup] trash migration error: $e, retry later');
+      } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
+      AppLog.info('[song_dedup] trash migration error: $e, retry later');
     }
   }
 
@@ -328,7 +328,7 @@ List<Map<String, dynamic>> parseTrashLog(String raw) {
     return list
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
-  } catch (_) {
+  } catch (e) { AppLog.warn('data_dir_service error', e);
     return [];
   }
 }
@@ -379,7 +379,7 @@ class LocalDataStore implements DataStore {
       await _dir(sub).create(recursive: true);
       await _file(sub, name).writeAsString(content);
       return true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return false;
     }
   }
@@ -390,7 +390,7 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (!await f.exists()) return null;
       return await f.readAsString();
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return null;
     }
   }
@@ -401,7 +401,7 @@ class LocalDataStore implements DataStore {
       await _dir(sub).create(recursive: true);
       await File(srcPath).copy(_file(sub, name).path);
       return true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return false;
     }
   }
@@ -413,7 +413,7 @@ class LocalDataStore implements DataStore {
       await dest.parent.create(recursive: true);
       await _file(sub, name).copy(destPath);
       return true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return false;
     }
   }
@@ -424,7 +424,7 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (await f.exists()) await f.delete();
       return true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return false;
     }
   }
@@ -438,7 +438,7 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (!await f.exists()) return null;
       return await f.length();
-    } catch (_) {
+    } catch (e) { AppLog.warn('data_dir_service error', e);
       return null;
     }
   }
@@ -454,7 +454,7 @@ class LocalDataStore implements DataStore {
           out.add(DataEntry(e.path.split('/').last, await e.length()));
         }
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('data_dir_service ignored error', e); }
     return out;
   }
 }
@@ -470,7 +470,7 @@ class ChannelDataStore implements DataStore {
     try {
       return await _ch.invokeMethod<T>(method, {'root': rootDesc, ...?args});
     } catch (e) {
-      debugPrint('[song_dedup] datadir $method failed: $e');
+      AppLog.info('[song_dedup] datadir $method failed: $e');
       return null;
     }
   }

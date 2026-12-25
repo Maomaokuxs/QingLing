@@ -27,6 +27,7 @@ import '../widgets/update_prompt.dart';
 import 'all_songs_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
+import '../services/app_log.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -304,7 +305,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (result.status == UpdateStatus.available && result.info != null) {
           showUpdatePrompt(context, result.info!);
         }
-      } catch (_) {}
+      } catch (e) { AppLog.warn('home_screen ignored error', e); }
     });
   }
 
@@ -318,7 +319,7 @@ class _HomeScreenState extends State<HomeScreen> {
         allSongs = cache.allFiles;
         totalSongs = cache.totalSongs;
       });
-    } catch (_) {}
+    } catch (e) { AppLog.warn('home_screen ignored error', e); }
   }
 
   Future<void> _maybeAutoScan() async {
@@ -333,7 +334,7 @@ class _HomeScreenState extends State<HomeScreen> {
         await Future.delayed(const Duration(seconds: 2));
         if (mounted && !scanning) _scan();
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('home_screen ignored error', e); }
   }
 
   Future<void> _recordScanTime() async {
@@ -343,7 +344,7 @@ class _HomeScreenState extends State<HomeScreen> {
         'last_scan_time',
         DateTime.now().millisecondsSinceEpoch,
       );
-    } catch (_) {}
+    } catch (e) { AppLog.warn('home_screen ignored error', e); }
   }
 
   /// 节流更新扫描进度：变化超过 1% 或阶段变化时才 setState
@@ -520,12 +521,12 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       // 扫描后后台批量检测封面/歌词
       _batchMediaTagsCheck();
-      debugPrint(
+      AppLog.info(
         '[song_dedup] scan done: ${g.length} groups, total=$totalSongs',
       );
       _recordScanTime();
       for (final grp in g.take(5)) {
-        debugPrint(
+        AppLog.info(
           '[song_dedup] group reason=${grp.reason} '
           'songs=${grp.songs.map((s) => '${s.displayName}@${s.bitrateKbps}kbps').toList()}',
         );

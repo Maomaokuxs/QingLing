@@ -4,6 +4,7 @@ import 'dart:io';
 import 'cache_service.dart';
 
 import 'spectral_analysis_service.dart';
+import 'app_log.dart';
 
 /// 频谱截止缓存：path -> {mtime, cutoffHz, sampleRate}。
 /// mtime 取 MediaStore DATE_MODIFIED（秒），scoped storage 下直接 stat 不可靠。
@@ -32,10 +33,10 @@ class SpectralCache {
             cutoffHz: (m['cutoffHz'] as num).toDouble(),
             sampleRate: (m['sampleRate'] as num).toInt(),
           );
-        } catch (_) {}
+        } catch (e) { AppLog.warn('spectral_cache ignored error', e); }
       }
       return SpectralCache._(map);
-    } catch (_) {
+    } catch (e) { AppLog.warn('spectral_cache error', e);
       return SpectralCache._({});
     }
   }
@@ -56,6 +57,8 @@ class SpectralCache {
   }
 
   Future<void> save() async {
+    final trimmed = CacheService.trimMap(_map);
+    if (trimmed.length != _map.length) { _map..clear()..addAll(trimmed); }
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
@@ -68,7 +71,7 @@ class SpectralCache {
         };
       }
       await f.writeAsString(jsonEncode({'version': _version, 'entries': entries}));
-    } catch (_) {}
+    } catch (e) { AppLog.warn('spectral_cache ignored error', e); }
   }
 }
 

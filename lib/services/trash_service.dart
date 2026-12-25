@@ -1,8 +1,8 @@
 import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'data_dir_service.dart';
+import 'app_log.dart';
 
 /// 回收站服务：安全删除，支持撤销与导出清单。
 ///
@@ -117,7 +117,7 @@ class TrashService {
           time: DateTime.now(),
           batchId: batchId,
         ));
-      } catch (_) {}
+      } catch (e) { AppLog.warn('trash_service ignored error', e); }
     }
     if (records.isNotEmpty) {
       final existing = await _readLogRaw(store, sub);
@@ -151,7 +151,7 @@ class TrashService {
     try {
       await const MethodChannel('song_dedup/scanner')
           .invokeMethod('scanFile', {'path': r.originalPath});
-    } catch (_) {}
+    } catch (e) { AppLog.warn('trash_service ignored error', e); }
     await store.delete(sub, r.trashName);
     return true;
   }
@@ -189,7 +189,7 @@ class TrashService {
           restored++;
           restoredNames.add(r.trashName);
         }
-      } catch (_) {}
+      } catch (e) { AppLog.warn('trash_service ignored error', e); }
     }
     list.removeWhere((e) =>
         restoredNames.contains((e['trashPath'] as String).split('/').last));
@@ -213,10 +213,10 @@ class TrashService {
         }
       }
       if (freed > 0) {
-        debugPrint('[song_dedup] trash orphans swept: $freed bytes');
+        AppLog.info('[song_dedup] trash orphans swept: $freed bytes');
       }
       return freed;
-    } catch (_) {
+    } catch (e) { AppLog.warn('trash_service error', e);
       return 0;
     }
   }
@@ -240,7 +240,7 @@ class TrashService {
       final ok = await store.writeText(DataDir.listSub, name, buf.toString());
       if (!ok) return null;
       return '${DataDir.displayPath}/${DataDir.listSub}/$name';
-    } catch (_) {
+    } catch (e) { AppLog.warn('trash_service error', e);
       return null;
     }
   }
@@ -288,7 +288,7 @@ class TrashService {
           (e) => (e['trashPath'] as String).split('/').last == r.trashName);
       await _writeLogRaw(store, sub, list);
       return true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('trash_service error', e);
       return false;
     }
   }
@@ -303,7 +303,7 @@ class TrashService {
           (e) => (e['trashPath'] as String).split('/').last == r.trashName);
       await _writeLogRaw(store, sub, list);
       return true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('trash_service error', e);
       return false;
     }
   }
@@ -319,7 +319,7 @@ class TrashService {
       try {
         final t = DateTime.parse(e['time'] as String);
         if (now.difference(t) > maxAge) expired.add(e);
-      } catch (_) {}
+      } catch (e) { AppLog.warn('trash_service ignored error', e); }
     }
     for (final e in expired) {
       await store.delete(sub, (e['trashPath'] as String).split('/').last);

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'app_log.dart';
 
 /// LRC 歌词文件模型
 class LrcFile {
@@ -49,7 +50,7 @@ class LrcScanner {
           'fileContentHash', {'id': f.id, 'path': f.path}).timeout(
           const Duration(seconds: 15));
       return r as String? ?? '';
-    } catch (_) {
+    } catch (e) { AppLog.warn('lrc_scanner error', e);
       return '';
     }
   }
@@ -87,7 +88,7 @@ class LrcScanner {
         'paths': files.map((f) => f.path).toList(),
       });
       return r == true;
-    } catch (_) {
+    } catch (e) { AppLog.warn('lrc_scanner error', e);
       return false;
     }
   }

@@ -1,5 +1,6 @@
 import '../models/duplicate_group.dart';
 import '../services/app_version.dart';
+import '../services/diagnostics_service.dart';
 import '../services/backup_service.dart';
 import '../services/cache_service.dart';
 import '../services/data_dir_service.dart';
@@ -13,6 +14,7 @@ import 'export_lists_screen.dart';
 import 'lrc_dedup_screen.dart';
 import '../widgets/minimal_ui.dart';
 import '../services/ignore_service.dart';
+import '../services/app_log.dart';
 
 class SettingsScreen extends StatelessWidget {
   /// 目录统计 / 导出清单改为独立页面：主屏传当前分组，
@@ -96,6 +98,23 @@ class SettingsScreen extends StatelessWidget {
                             ),
                           ),
                         ),
+                      ),
+                      _Row(
+                        title: '导出诊断',
+                        subtitle: '导出日志与扫描摘要为文本文件，可分享反馈问题',
+                        onTap: () async {
+                          final path =
+                              await DiagnosticsService.exportAndShare();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(path == null
+                                    ? '诊断导出失败'
+                                    : '诊断已导出到 $path'),
+                              ),
+                            );
+                          }
+                        },
                       ),
                       const _DataDirTile(),
                       const _BackupTile(),
@@ -1093,7 +1112,7 @@ class _BackupTileState extends State<_BackupTile> {
       _snack('备份已保存到 $path');
     } on BackupException catch (e) {
       _snack(e.message);
-    } catch (_) {
+    } catch (e) { AppLog.warn('settings_screen error', e);
       _snack('备份失败');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1142,7 +1161,7 @@ class _BackupTileState extends State<_BackupTile> {
           '${r.note == null ? '' : '。${r.note}'}');
     } on BackupException catch (e) {
       _snack(e.message);
-    } catch (_) {
+    } catch (e) { AppLog.warn('settings_screen error', e);
       _snack('恢复失败，当前数据未修改');
     } finally {
       if (mounted) setState(() => _busy = false);
