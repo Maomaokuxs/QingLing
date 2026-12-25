@@ -6,6 +6,7 @@ import '../services/update_service.dart';
 import '../widgets/minimal_ui.dart';
 import '../widgets/update_prompt.dart';
 import '../services/app_log.dart';
+import '../widgets/service_error_text.dart';
 
 /// 关于页：应用图标（真实应用图标 asset）+ 版本 + 简介 + 三行入口。
 /// 图标必须用 assets/app_icon.png（即 android mipmap-xxxhdpi 的粗波浪图），
@@ -73,7 +74,9 @@ class _AboutScreenState extends State<AboutScreen> {
       case UpdateStatus.error:
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('检查失败：${result.message}')));
+        ).showSnackBar(SnackBar(
+            content: Text(
+                '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}')));
       case UpdateStatus.available:
         showUpdatePrompt(context, result.info!);
     }
@@ -88,7 +91,9 @@ class _AboutScreenState extends State<AboutScreen> {
     if (result.info == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result.error.isEmpty ? '获取最新版本失败，请检查网络' : result.error),
+          content: Text(result.error == null
+              ? '获取最新版本失败，请检查网络'
+              : serviceErrorText(result.error!)),
         ),
       );
       return;

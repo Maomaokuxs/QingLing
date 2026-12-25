@@ -15,6 +15,7 @@ import 'lrc_dedup_screen.dart';
 import '../widgets/minimal_ui.dart';
 import '../services/ignore_service.dart';
 import '../services/app_log.dart';
+import '../widgets/service_error_text.dart';
 
 class SettingsScreen extends StatelessWidget {
   /// 目录统计 / 导出清单改为独立页面：主屏传当前分组，
@@ -1111,7 +1112,7 @@ class _BackupTileState extends State<_BackupTile> {
       final path = await BackupService.exportBackup();
       _snack('备份已保存到 $path');
     } on BackupException catch (e) {
-      _snack(e.message);
+      _snack(serviceErrorText(e));
     } catch (e) { AppLog.warn('settings_screen error', e);
       _snack('备份失败');
     } finally {
@@ -1124,7 +1125,7 @@ class _BackupTileState extends State<_BackupTile> {
     try {
       data = BackupService.parseBackup(raw);
     } on BackupException catch (e) {
-      _snack(e.message);
+      _snack(serviceErrorText(e));
       return;
     }
     if (!mounted) return;
@@ -1158,9 +1159,9 @@ class _BackupTileState extends State<_BackupTile> {
       await SettingsService.reload();
       _snack('恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
           '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
-          '${r.note == null ? '' : '。${r.note}'}');
+          '${r.dataDirNote == null ? '' : '。备份中的数据目录为 ${r.dataDirNote!.backupPath}，当前保持 ${r.dataDirNote!.currentPath} 不变'}');
     } on BackupException catch (e) {
-      _snack(e.message);
+      _snack(serviceErrorText(e));
     } catch (e) { AppLog.warn('settings_screen error', e);
       _snack('恢复失败，当前数据未修改');
     } finally {
@@ -1193,7 +1194,7 @@ class _BackupTileState extends State<_BackupTile> {
       final raw = await BackupService.readBackup(picked);
       await _confirmImport(raw, picked);
     } on BackupException catch (e) {
-      _snack(e.message);
+      _snack(serviceErrorText(e));
     }
   }
 
@@ -1208,7 +1209,7 @@ class _BackupTileState extends State<_BackupTile> {
       final raw = await BackupService.readBackupFile(path);
       await _confirmImport(raw, path.split('/').last);
     } on BackupException catch (e) {
-      _snack(e.message);
+      _snack(serviceErrorText(e));
     }
   }
 

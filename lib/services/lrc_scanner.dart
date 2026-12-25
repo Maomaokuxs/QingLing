@@ -1,5 +1,5 @@
-import 'package:flutter/services.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// LRC 歌词文件模型
 class LrcFile {
@@ -27,11 +27,10 @@ class LrcFile {
 
 /// LRC 歌词扫描与去重
 class LrcScanner {
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// 查询所有 .lrc 文件
   static Future<List<LrcFile>> scanAll() async {
-    final List<dynamic> raw = await _ch.invokeMethod('queryLrcFiles');
+    final List<dynamic> raw = await ScanChannel.channel.invokeMethod('queryLrcFiles');
     return raw.map((item) {
       final m = Map<String, dynamic>.from(item as Map);
       return LrcFile(
@@ -46,7 +45,7 @@ class LrcScanner {
   /// 计算文件内容 SHA-256
   static Future<String> contentHash(LrcFile f) async {
     try {
-      final r = await _ch.invokeMethod(
+      final r = await ScanChannel.channel.invokeMethod(
           'fileContentHash', {'id': f.id, 'path': f.path}).timeout(
           const Duration(seconds: 15));
       return r as String? ?? '';
@@ -83,7 +82,7 @@ class LrcScanner {
   /// 删除 LRC 文件（走系统删除确认）
   static Future<bool> deleteFiles(List<LrcFile> files) async {
     try {
-      final r = await _ch.invokeMethod('deleteLrcFiles', {
+      final r = await DeleteChannel.channel.invokeMethod('deleteLrcFiles', {
         'ids': files.map((f) => f.id).toList(),
         'paths': files.map((f) => f.path).toList(),
       });

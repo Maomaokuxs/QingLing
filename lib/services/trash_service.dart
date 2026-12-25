@@ -1,8 +1,8 @@
 import 'dart:io';
-import 'package:flutter/services.dart';
 
 import 'data_dir.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// 回收站服务：安全删除，支持撤销与导出清单。
 ///
@@ -149,7 +149,7 @@ class TrashService {
     final ok = await store.copyOut(sub, r.trashName, r.originalPath);
     if (!ok) return false;
     try {
-      await const MethodChannel('song_dedup/scanner')
+      await ScanChannel.channel
           .invokeMethod('scanFile', {'path': r.originalPath});
     } catch (e) { AppLog.warn('trash_service ignored error', e); }
     await store.delete(sub, r.trashName);

@@ -35,6 +35,10 @@ class ScanCoordinator extends ChangeNotifier {
 
   bool scanning = false;
   String status = '准备就绪';
+
+  /// 最近一次扫描失败的异常（服务层错误只带错误码）；
+  /// 失败文案由界面层按码映射，协调器不拼文案。
+  Object? lastScanError;
   double scanProgress = 0;
   String scanPhase = '';
   List<DuplicateGroup> groups = [];
@@ -241,6 +245,7 @@ class ScanCoordinator extends ChangeNotifier {
   void clearResults() {
     groups = [];
     selections.clear();
+    lastScanError = null;
     status = '准备就绪';
     notifyListeners();
   }
@@ -251,6 +256,7 @@ class ScanCoordinator extends ChangeNotifier {
     final stageMs = <String, int>{};
     var newOrChanged = -1;
     scanning = true;
+    lastScanError = null;
     status = '正在扫描媒体库...';
     scanProgress = 0;
     scanPhase = '扫描媒体库';
@@ -411,7 +417,7 @@ class ScanCoordinator extends ChangeNotifier {
         );
       }
     } catch (e) {
-      status = '扫描失败: $e';
+      lastScanError = e;
       notifyListeners();
       onScanError?.call(e);
     } finally {

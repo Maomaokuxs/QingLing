@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/update_service.dart';
+import 'service_error_text.dart';
 
 /// 新版提示弹窗：版本号 + 更新说明，点「下载更新」后下载 APK 并调系统安装器。
 /// 供关于页手动检查与启动自动检查共用。
@@ -58,7 +59,9 @@ Future<void> downloadAndInstallUpdate(
   }
   if (sha.value == null) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('获取校验文件失败：${sha.error}')),
+      SnackBar(
+          content: Text(
+              '获取校验文件失败：${sha.error == null ? '' : serviceErrorText(sha.error!)}')),
     );
     return;
   }
@@ -144,7 +147,7 @@ Future<void> downloadAndInstallUpdate(
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '下载失败：${UpdateService.describeDownloadError(downloadError)}',
+            '下载失败：${serviceErrorText(UpdateService.describeDownloadError(downloadError))}',
           ),
         ),
       );

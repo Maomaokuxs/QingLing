@@ -1,9 +1,8 @@
-import 'package:flutter/services.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
-/// 音频技术元数据（native：song_dedup/scanner 通道）。
+/// 音频技术元数据（native：ScanChannel 通道）。
 class AudioDetailsService {
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// 采样率/声道。MediaExtractor 直接读封装头，不解码，很快。
   static Future<({int sampleRate, int channels})> getDetails(
@@ -11,7 +10,7 @@ class AudioDetailsService {
     String path,
   ) async {
     try {
-      final r = await _ch.invokeMethod('audioDetails', {'id': id, 'path': path});
+      final r = await ScanChannel.channel.invokeMethod('audioDetails', {'id': id, 'path': path});
       final m = Map<String, dynamic>.from(r as Map);
       return (
         sampleRate: (m['sampleRate'] as int?) ?? 0,

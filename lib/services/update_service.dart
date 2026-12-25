@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app_version.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
+import 'service_error.dart';
 
 /// 一条可用更新：对应 GitHub 上最新 release 里的 APK 资源。
 class UpdateInfo {
@@ -133,10 +135,10 @@ class UpdateCheckResult {
   final UpdateStatus status;
   final UpdateInfo? info;
 
-  /// 仅 error 时有内容。
-  final String message;
+  /// 仅 error 时有内容，只带错误码，文案由界面层映射。
+  final ServiceError? error;
 
-  const UpdateCheckResult(this.status, {this.info, this.message = ''});
+  const UpdateCheckResult(this.status, {this.info, this.error});
 }
 
 /// 更新检查：查 GitHub 最新 release，与当前版本比对。
@@ -147,7 +149,6 @@ class UpdateCheckResult {
 class UpdateService {
   static const _latestUrl =
       'https://api.github.com/repos/Maomaokuxs/QingLing/releases/latest';
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// Gitee 镜像仓库：只放 update.json/changelog.json 与 Release 附件。
   static const giteeRawBase =
@@ -229,7 +230,7 @@ class UpdateService {
     String url, {
     bool followRedirects = true,
   }) async {
-    final res = await _ch.invokeMethod<Map<dynamic, dynamic>>(
+    final res = await UpdateChannel.channel.invokeMethod<Map<dynamic, dynamic>>(
       'httpGet',
       {'url': url, 'followRedirects': followRedirects},
     );
@@ -244,7 +245,8 @@ class UpdateService {
     try {
       current = await AppVersion.get();
     } catch (e) { AppLog.warn('update_service error', e);
-      return const UpdateCheckResult(UpdateStatus.error, message: '无法读取当前版本');
+      return const UpdateCheckResult(UpdateStatus.error,
+          error: ServiceError(ServiceErrorCode.updateCurrentVersionUnreadable));
     }
     try {
       final apiResult = await _checkViaApi(current);
@@ -296,12 +298,14 @@ class UpdateService {
     if (status != 200) {
       return UpdateCheckResult(
         UpdateStatus.error,
-        message: '服务器返回 $status',
+        error: ServiceError(ServiceErrorCode.updateServerStatus,
+            statusCode: status),
       );
     }
     final raw = jsonDecode(body);
     if (raw is! Map<String, dynamic>) {
-      return const UpdateCheckResult(UpdateStatus.error, message: '返回数据异常');
+      return const UpdateCheckResult(UpdateStatus.error,
+          error: ServiceError(ServiceErrorCode.updateMalformedData));
     }
     final info = UpdateInfo.fromReleaseJson(raw);
     if (info == null) {
@@ -340,7 +344,7 @@ class UpdateService {
   /// API 失败（限流 403、网络异常等）时走网页重定向兜底；
   /// 两条路都失败返回带原因的结果，不吞错误。
   static Future<LatestInfoResult> latestInfo() async {
-    String apiError;
+    ServiceError apiError;
     try {
       final res = await _nativeGet(_latestUrl);
       final status = res['status'] as int? ?? 0;
@@ -350,19 +354,20 @@ class UpdateService {
           final info = UpdateInfo.fromReleaseJson(raw);
           if (info != null) return LatestInfoResult(info: await _enrich(info));
         }
-        apiError = '返回数据异常';
+        apiError = const ServiceError(ServiceErrorCode.updateMalformedData);
       } else if (status == 404) {
-        return const LatestInfoResult(error: '暂无可用更新');
+        return const LatestInfoResult(
+            error: ServiceError(ServiceErrorCode.updateNoReleases));
       } else {
         apiError = classifyHttpFailure(status: status);
       }
     } on PlatformException catch (e) {
       apiError = classifyHttpFailure(exceptionMessage: e.message);
     } catch (e) { AppLog.warn('update_service error', e);
-      apiError = '返回数据异常';
+      apiError = const ServiceError(ServiceErrorCode.updateMalformedData);
     }
     // 网页兜底：不依赖 API 限流额度。
-    String webError = apiError;
+    ServiceError webError = apiError;
     try {
       final info = await _infoViaWeb();
       if (info != null) return LatestInfoResult(info: info);
@@ -374,7 +379,9 @@ class UpdateService {
       final info = await _infoViaGitee();
       if (info != null) return LatestInfoResult(info: info);
     } catch (e) { AppLog.warn('update_service ignored error', e); }
-    return LatestInfoResult(error: '获取最新版本失败：$webError');
+    return LatestInfoResult(
+        error: ServiceError(ServiceErrorCode.updateLatestFetchFailed,
+            cause: webError));
   }
 
   /// 网页兜底取最新 release 信息：302 Location 取 tag，按命名规则拼资产地址，
@@ -406,27 +413,33 @@ class UpdateService {
     return _enrich(info);
   }
 
-  /// HTTP 失败分类文案：区分限流、服务器错误与网络不通。
-  static String classifyHttpFailure({int? status, String? exceptionMessage}) {
+  /// HTTP 失败分类：区分限流、服务器错误与网络不通，只回错误码。
+  static ServiceError classifyHttpFailure(
+      {int? status, String? exceptionMessage}) {
     if (status != null) {
-      if (status == 403 || status == 429) return '请求太频繁被限流，请稍后再试';
-      if (status == 404) return '服务器上没有这个文件';
-      return '服务器返回 $status';
+      if (status == 403 || status == 429) {
+        return const ServiceError(ServiceErrorCode.httpRateLimited);
+      }
+      if (status == 404) {
+        return const ServiceError(ServiceErrorCode.httpNotFound);
+      }
+      return ServiceError(ServiceErrorCode.updateServerStatus,
+          statusCode: status);
     }
     final m = exceptionMessage ?? '';
     if (m.contains('UnknownHost') || m.contains('Unable to resolve')) {
-      return '网络不通，域名解析失败，请检查网络或代理';
+      return const ServiceError(ServiceErrorCode.httpDnsFailure);
     }
     if (m.contains('Timeout') || m.contains('timed out')) {
-      return '连接超时，请检查网络或代理';
+      return const ServiceError(ServiceErrorCode.httpTimeout);
     }
     if (m.contains('ConnectException') || m.contains('Failed to connect')) {
-      return '连接失败，请检查网络或代理';
+      return const ServiceError(ServiceErrorCode.httpConnectFailure);
     }
     if (m.contains('SSL') || m.contains('Certificate')) {
-      return '安全连接失败，请检查网络或代理';
+      return const ServiceError(ServiceErrorCode.httpTlsFailure);
     }
-    return '网络请求失败，请检查网络或代理';
+    return const ServiceError(ServiceErrorCode.httpNetworkFailure);
   }
 
   /// 取期望校验值：优先 update.json 已带，其次拉 .sha256 文件。
@@ -498,13 +511,13 @@ class UpdateService {
     } on PlatformException catch (e) {
       return UpdateCheckResult(
         UpdateStatus.error,
-        message: classifyHttpFailure(exceptionMessage: e.message),
+        error: classifyHttpFailure(exceptionMessage: e.message),
       );
     }
     if (info == null) {
       return const UpdateCheckResult(
         UpdateStatus.error,
-        message: '获取最新版本失败，请稍后再试',
+        error: ServiceError(ServiceErrorCode.updateFetchFailedRetryLater),
       );
     }
     final decision = decideUpdate(
@@ -589,7 +602,6 @@ class UpdateService {
   /// 走原生 HttpURLConnection（与检查更新同理，Dart HttpClient 解析不到）。
   /// [onProgress] 回调（已收字节，总字节；总字节未知时为 -1）。
   /// 取消用 [cancelDownload]，不再传 HttpClient。
-  static const _updateCh = MethodChannel('song_dedup/update');
 
   static Future<String> downloadApk(
     String url,
@@ -597,7 +609,7 @@ class UpdateService {
   ) async {
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/qingling-update.apk');
-    _updateCh.setMethodCallHandler((call) async {
+    UpdateChannel.channel.setMethodCallHandler((call) async {
       if (call.method == 'downloadProgress') {
         final args = call.arguments as Map<dynamic, dynamic>;
         final received = (args['received'] as num?)?.toInt() ?? 0;
@@ -606,19 +618,22 @@ class UpdateService {
       }
     });
     try {
-      final path = await _updateCh.invokeMethod<String>(
+      final path = await UpdateChannel.channel.invokeMethod<String>(
         'downloadFile',
         {'url': url, 'destPath': file.path},
       );
-      if (path == null || path.isEmpty) throw Exception('下载失败');
+      if (path == null || path.isEmpty) {
+        throw const ServiceError(ServiceErrorCode.downloadEmptyResult);
+      }
       return path;
     } finally {
-      _updateCh.setMethodCallHandler(null);
+      UpdateChannel.channel.setMethodCallHandler(null);
     }
   }
 
-  /// 下载异常转可懂文案（取消单独处理，不走这里）。
-  static String describeDownloadError(Object? e) {
+  /// 下载异常分类（取消单独处理，不走这里），只回错误码。
+  /// 下载结果为空与无法分类的异常同归检查网络提示（与原展示一致）。
+  static ServiceError describeDownloadError(Object? e) {
     if (e is PlatformException) {
       final m = e.message ?? '';
       final http = RegExp(r'HTTP (\d+)').firstMatch(m);
@@ -627,13 +642,13 @@ class UpdateService {
       }
       return classifyHttpFailure(exceptionMessage: m);
     }
-    return '请检查网络或代理后重试';
+    return const ServiceError(ServiceErrorCode.downloadCheckNetwork);
   }
 
   /// 取消正在进行的原生下载。
   static Future<void> cancelDownload() async {
     try {
-      await _updateCh.invokeMethod<bool>('cancelDownload');
+      await UpdateChannel.channel.invokeMethod<bool>('cancelDownload');
     } catch (e) { AppLog.warn('update_service ignored error', e); }
   }
 
@@ -641,7 +656,7 @@ class UpdateService {
   /// 首次安装需用户在系统提示里允许「安装未知应用」。
   static Future<bool> installApk(String path) async {
     try {
-      final ok = await _ch.invokeMethod<bool>('installApk', {'path': path});
+      final ok = await UpdateChannel.channel.invokeMethod<bool>('installApk', {'path': path});
       return ok ?? false;
     } catch (e) { AppLog.warn('update_service error', e);
       return false;
@@ -653,20 +668,20 @@ class UpdateService {
 /// latestInfo 结果：info 与 error 二选一。
 class LatestInfoResult {
   final UpdateInfo? info;
-  final String error;
-  const LatestInfoResult({this.info, this.error = ''});
+  final ServiceError? error;
+  const LatestInfoResult({this.info, this.error});
 }
 
 /// fetchExpectedSha256 结果：value / missing / error 三选一。
 class Sha256FetchResult {
   final String? value;
   final bool missing;
-  final String error;
-  const Sha256FetchResult({this.value, this.error = ''}) : missing = false;
+  final ServiceError? error;
+  const Sha256FetchResult({this.value, this.error}) : missing = false;
   const Sha256FetchResult.missing()
       : value = null,
         missing = true,
-        error = '';
+        error = null;
 }
 
 enum UpdateDecision { newVersion, hotfix, upToDate }

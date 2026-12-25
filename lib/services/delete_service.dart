@@ -1,16 +1,16 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 class DeleteService {
-  static const _channel = MethodChannel('song_dedup/delete');
 
   /// 删除文件，优先走 MediaStore（Android 10+ 需用户确认，插件会自动拉起系统弹框）
   /// 返回成功删除的路径列表
   static Future<List<String>> deleteFiles(List<String> paths, List<int> ids) async {
     // 优先尝试原生 MediaStore 删除
     try {
-      final result = await _channel.invokeMethod<List<dynamic>>('deleteSongs', {
+      final result = await DeleteChannel.channel.invokeMethod<List<dynamic>>('deleteSongs', {
         'ids': ids,
         'paths': paths,
       });

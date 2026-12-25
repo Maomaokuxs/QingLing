@@ -1,15 +1,14 @@
-import 'package:flutter/services.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// Chroma 声学指纹：3 段 × 12 维音高类别向量（native 计算，L2 归一化）。
 /// 只用于同名组内的细分（区分同一录音 vs 不同版本），不做全库比对。
 class ChromaFingerprintService {
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// 计算 chroma 指纹，失败返回 null。成功时为 36 个 double。
   static Future<List<double>?> getChroma(int id, String path) async {
     try {
-      final r = await _ch
+      final r = await ScanChannel.channel
           .invokeMethod('chromaFingerprint', {'id': id, 'path': path}).timeout(
               const Duration(seconds: 45));
       final m = Map<String, dynamic>.from(r as Map);

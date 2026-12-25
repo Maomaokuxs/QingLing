@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// 数据目录统一存放结构（2026-12-25 定案）：
 ///
@@ -97,7 +97,7 @@ class DataDir {
   /// 只选不切换，切换（含搬移确认）由 [switchTo] 执行。
   static Future<({String uri, String path})?> pickDirectory() async {
     try {
-      final r = await const MethodChannel('song_dedup/datadir')
+      final r = await SystemChannel.channel
           .invokeMapMethod<String, dynamic>('pickDirectory');
       if (r == null) return null;
       return (uri: r['uri'] as String, path: r['path'] as String? ?? '');
@@ -127,7 +127,7 @@ class DataDir {
       final newStore = ChannelDataStore(newDesc);
       await newStore.ensureStructure();
       if (moveExisting) {
-        final ok = await const MethodChannel('song_dedup/datadir')
+        final ok = await SystemChannel.channel
             .invokeMethod<bool>('moveBetween', {
           'from': oldDesc,
           'to': newDesc,
@@ -464,11 +464,10 @@ class ChannelDataStore implements DataStore {
   final Map<String, dynamic> rootDesc;
   ChannelDataStore(this.rootDesc);
 
-  static const _ch = MethodChannel('song_dedup/datadir');
 
   Future<T?> _call<T>(String method, [Map<String, dynamic>? args]) async {
     try {
-      return await _ch.invokeMethod<T>(method, {'root': rootDesc, ...?args});
+      return await SystemChannel.channel.invokeMethod<T>(method, {'root': rootDesc, ...?args});
     } catch (e) {
       AppLog.info('[song_dedup] datadir $method failed: $e');
       return null;

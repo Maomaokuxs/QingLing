@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/settings_service.dart';
 import '../models/duplicate_group.dart';
@@ -21,6 +20,8 @@ import 'all_songs_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 import '../services/app_log.dart';
+import '../services/native_channels.dart';
+import '../widgets/service_error_text.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -32,7 +33,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 扫描编排与扫描状态全在协调器，界面只显示与转发点击。
   final coordinator = ScanCoordinator();
   bool get scanning => coordinator.scanning;
-  String get status => coordinator.status;
+  String get status => coordinator.lastScanError == null
+      ? coordinator.status
+      : '扫描失败: ${errorDisplayText(coordinator.lastScanError!)}';
   double get scanProgress => coordinator.scanProgress;
   String get scanPhase => coordinator.scanPhase;
   List<DuplicateGroup> get groups => coordinator.groups;
@@ -49,8 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // 试听
   final AudioPlayer _player = AudioPlayer();
   final ValueNotifier<double> _playProgress = ValueNotifier(0);
-  // 调试通道：自动化测试用广播触发扫描，不影响正常使用
-  static const _debugChannel = MethodChannel('song_dedup/debug');
+  // 调试触发扫描走 SystemChannel 的 startScan 回调（自动化测试用广播）。
   String? _playingPath;
   Timer? _previewTimer;
 
@@ -63,7 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('扫描失败: $e')));
+      ).showSnackBar(SnackBar(content: Text('扫描失败: ${errorDisplayText(e)}')));
     };
     coordinator.loadCachedSongs();
     coordinator.maybeAutoScan();
@@ -78,7 +80,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (p > 1) p = 1;
       _playProgress.value = p;
     });
-    _debugChannel.setMethodCallHandler((call) async {
+    SystemChannel.channel.setMethodCallHandler((call) async {
       if (call.method == 'startScan' && !scanning && mounted) {
         await coordinator.scan();
       }
