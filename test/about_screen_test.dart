@@ -34,6 +34,14 @@ void main() {
     matching: find.byType(CircularProgressIndicator),
   );
 
+  testWidgets('版本号只显示版本号，不带构建短码', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: AboutScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('版本 0.2.2'), findsOneWidget);
+    expect(find.textContaining('('), findsNothing);
+  });
+
   testWidgets('点重新下载安装：转圈只在重新下载行', (tester) async {
     final completer = Completer<LatestInfoResult>();
     await tester.pumpWidget(
@@ -88,5 +96,39 @@ void main() {
     await tester.pump();
     expect(spinnerIn('检查更新'), findsNothing);
     expect(find.text('已是最新版本'), findsOneWidget);
+  });
+
+  testWidgets('点问题反馈：打开 GitHub Issues 链接', (tester) async {
+    String? opened;
+    await tester.pumpWidget(
+      MaterialApp(home: AboutScreen(openUrl: (url) async => opened = url)),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('问题反馈'));
+    await tester.pump();
+
+    expect(opened, 'https://github.com/Maomaokuxs/QingLing/issues');
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('问题反馈打不开浏览器：给手动前往提示', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AboutScreen(
+          openUrl: (url) async => throw Exception('no browser'),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('问题反馈'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      find.text('打不开浏览器，请手动前往 github.com/Maomaokuxs/QingLing/issues'),
+      findsOneWidget,
+    );
   });
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/app_version.dart';
+import '../services/lyrico_service.dart';
 import '../services/update_service.dart';
 import '../widgets/minimal_ui.dart';
 import '../widgets/update_prompt.dart';
@@ -10,11 +11,20 @@ import '../widgets/update_prompt.dart';
 /// 不手画 SVG，保证跟桌面图标完全一致。
 /// 版本号运行时读包信息（AppVersion），与 pubspec.yaml 同步，不手写。
 class AboutScreen extends StatefulWidget {
-  /// 测试注入：不传走真实更新服务。
+  /// 问题反馈地址（GitHub Issues）。
+  static const issuesUrl = 'https://github.com/Maomaokuxs/QingLing/issues';
+
+  /// 测试注入：不传走真实更新服务与原生打开链接。
   final Future<UpdateCheckResult> Function()? checkUpdate;
   final Future<LatestInfoResult> Function()? latestInfo;
+  final Future<void> Function(String url)? openUrl;
 
-  const AboutScreen({super.key, this.checkUpdate, this.latestInfo});
+  const AboutScreen({
+    super.key,
+    this.checkUpdate,
+    this.latestInfo,
+    this.openUrl,
+  });
 
   @override
   State<AboutScreen> createState() => _AboutScreenState();
@@ -83,6 +93,20 @@ class _AboutScreenState extends State<AboutScreen> {
       return;
     }
     await downloadAndInstallUpdate(context, result.info!);
+  }
+
+  /// 问题反馈：直接用浏览器打开 GitHub Issues，打不开时给提示。
+  Future<void> _openFeedback() async {
+    try {
+      await (widget.openUrl ?? LyricoService.openUrl)(AboutScreen.issuesUrl);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('打不开浏览器，请手动前往 github.com/Maomaokuxs/QingLing/issues'),
+        ),
+      );
+    }
   }
 
   @override
@@ -198,16 +222,7 @@ class _AboutScreenState extends State<AboutScreen> {
                           ),
                         ),
                       ),
-                      _AboutRow(
-                        title: '问题反馈',
-                        onTap: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('请通过 GitHub Issues 反馈'),
-                            ),
-                          );
-                        },
-                      ),
+                      _AboutRow(title: '问题反馈', onTap: _openFeedback),
                     ],
                   ),
                   const SizedBox(height: 24),
