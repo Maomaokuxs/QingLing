@@ -20,16 +20,19 @@ enum ExportSongStatus {
 }
 
 /// 判定一首记录里的歌的当前状态。[trashByPath] 为原路径 -> 回收站记录
-/// （同一原路径多条时取最新一条）；[exists] 为文件存在性判定，
-/// 便于测试注入。
+/// （同一原路径多条时取最新一条）；[exists] 判定原路径文件是否存在，
+/// [trashExists] 判定回收站副本是否存在（数据目录内按文件名），便于测试注入。
 ExportSongStatus songStatus(
   SongFile s,
   Map<String, TrashRecord> trashByPath,
-  bool Function(String path) exists,
-) {
+  bool Function(String path) exists, {
+  bool Function(TrashRecord r)? trashExists,
+}) {
   if (exists(s.path)) return ExportSongStatus.inLibrary;
   final r = trashByPath[s.path];
-  if (r != null && exists(r.trashPath)) return ExportSongStatus.inTrash;
+  if (r != null && (trashExists?.call(r) ?? exists(r.trashPath))) {
+    return ExportSongStatus.inTrash;
+  }
   return ExportSongStatus.gone;
 }
 
@@ -66,9 +69,15 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     for (final r in trash) {
       trashByPath[r.originalPath] = r;
     }
+    final trashNames = await TrashService.existingTrashNames();
     final m = <String, ExportSongStatus>{};
     for (final s in widget.list.songs) {
-      m[s.path] = songStatus(s, trashByPath, (p) => File(p).existsSync());
+      m[s.path] = songStatus(
+        s,
+        trashByPath,
+        (p) => File(p).existsSync(),
+        trashExists: (r) => trashNames.contains(r.trashName),
+      );
     }
     if (mounted) {
       setState(() {

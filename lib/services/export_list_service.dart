@@ -136,8 +136,16 @@ class ExportListService {
       final f = await _file();
       if (!await f.exists()) return [];
       final raw = jsonDecode(await f.readAsString());
-      if (raw is! List) return [];
-      final lists = raw
+      // 新格式 {version:1, lists:[...]}；旧格式纯数组兼容读取
+      final List rawList;
+      if (raw is List) {
+        rawList = raw;
+      } else if (raw is Map && raw['lists'] is List) {
+        rawList = raw['lists'] as List;
+      } else {
+        return [];
+      }
+      final lists = rawList
           .map((e) {
             try {
               return ExportList.fromJson(Map<String, dynamic>.from(e as Map));
@@ -164,7 +172,10 @@ class ExportListService {
   static Future<void> _write(List<ExportList> lists) async {
     try {
       final f = await _file();
-      await f.writeAsString(jsonEncode(lists.map((e) => e.toJson()).toList()));
+      await f.writeAsString(jsonEncode({
+        'version': 1,
+        'lists': lists.map((e) => e.toJson()).toList(),
+      }));
     } catch (_) {}
   }
 }
