@@ -1,5 +1,6 @@
 import '../models/duplicate_group.dart';
 import '../services/app_version.dart';
+import '../services/diagnostics_service.dart';
 import '../services/backup_service.dart';
 import '../services/cache_service.dart';
 import '../services/data_dir_service.dart';
@@ -97,6 +98,23 @@ class SettingsScreen extends StatelessWidget {
                             ),
                           ),
                         ),
+                      ),
+                      _Row(
+                        title: '导出诊断',
+                        subtitle: '导出日志与扫描摘要为文本文件，可分享反馈问题',
+                        onTap: () async {
+                          final path =
+                              await DiagnosticsService.exportAndShare();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(path == null
+                                    ? '诊断导出失败'
+                                    : '诊断已导出到 $path'),
+                              ),
+                            );
+                          }
+                        },
                       ),
                       const _DataDirTile(),
                       const _BackupTile(),

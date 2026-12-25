@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/services/app_log.dart';
+import 'package:song_dedup/services/diagnostics_service.dart';
 
 void main() {
   late Directory dir;
@@ -38,6 +39,32 @@ void main() {
     expect(text, contains('版本：0.2.2'));
     expect(text, contains('boom'));
     expect(text, contains('堆栈'));
+  });
+
+  test('诊断文本不含歌曲路径', () {
+    const history = '清聆扫描记录\n'
+        '扫描时间：2026-12-25 19:00:00\n'
+        '扫描范围：/storage/emulated/0/Music\n'
+        '歌曲总数：3187\n'
+        '重复组数：25\n'
+        '[组 1] 某首歌\n'
+        '  保留：某首歌（歌手，320kbps）\n'
+        '    路径：/storage/emulated/0/Music/secret.mp3\n';
+    final summary = DiagnosticsService.summarizeScanHistory(history);
+    final text = DiagnosticsService.buildText(
+      version: '0.2.2',
+      buildId: 'abc1234',
+      system: 'Android 16',
+      logTail: AppLog.tail(),
+      crashText: AppLog.crashText(),
+      scanSummary: summary,
+      cacheSizes: const {'scan_cache.json': 1024},
+    );
+    expect(text, contains('歌曲总数：3187'));
+    expect(text, contains('应用版本：0.2.2'));
+    expect(text, isNot(contains('/storage/')));
+    expect(text, isNot(contains('secret.mp3')));
+    expect(text, isNot(contains('某首歌')));
   });
 
 }

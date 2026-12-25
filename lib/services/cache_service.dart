@@ -40,6 +40,21 @@ class CacheService {
     'media_tags_cache.json', // 封面/歌词检测
   ];
 
+  /// 各缓存文件占用（诊断导出用，只给大小不给内容）。
+  static Future<Map<String, int>> sizesByName() async {
+    final out = <String, int>{};
+    try {
+      final dir = await cacheDir();
+      for (final n in _names) {
+        final f = File('${dir.path}/$n');
+        out[n] = await f.exists() ? await f.length() : 0;
+      }
+    } catch (e) {
+      AppLog.warn('cache sizes failed', e);
+    }
+    return out;
+  }
+
   static Future<int> sizeBytes() async {
     var total = 0;
     try {
