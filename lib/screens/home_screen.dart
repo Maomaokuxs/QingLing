@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../main.dart';
+import '../services/settings_service.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/media_tags_service.dart';
@@ -296,7 +296,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 启动时检查更新（开关默认开）：首帧后静默查一次，有新版才弹提示，
   /// 已是最新 / 无 release / 检查失败都不打扰。
   void _maybeCheckUpdateOnStartup() {
-    if (!updateCheckOnStartupNotifier.value) return;
+    if (!SettingsService.updateCheckOnStartupNotifier.value) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
@@ -323,11 +323,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _maybeAutoScan() async {
-    if (!autoScanNotifier.value) return;
+    if (!SettingsService.autoScanNotifier.value) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final last = prefs.getInt('last_scan_time') ?? 0;
-      final days = autoScanDaysNotifier.value;
+      final days = SettingsService.autoScanDaysNotifier.value;
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - last > days * 24 * 3600 * 1000) {
         // 等 UI 就绪再扫
@@ -361,11 +361,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 扫描范围指纹：范围、短音频开关或假无损开关变化则缓存失效，走全量扫描。
   String _scanScopeKey() {
-    final base = scanAllDirsNotifier.value
+    final base = SettingsService.scanAllDirsNotifier.value
         ? 'all'
-        : 'dirs:${(List<String>.from(scanDirsNotifier.value)..sort()).join(',')}';
-    var key = includeShortSongsNotifier.value ? '$base+short' : base;
-    if (spectralEnabledNotifier.value) key = '$key+spectral';
+        : 'dirs:${(List<String>.from(SettingsService.scanDirsNotifier.value)..sort()).join(',')}';
+    var key = SettingsService.includeShortSongsNotifier.value ? '$base+short' : base;
+    if (SettingsService.spectralEnabledNotifier.value) key = '$key+spectral';
     return key;
   }
 
@@ -397,7 +397,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // walk=遍历目录（约占媒体扫描九成时间）映射到 0-50%，
       // meta=读元数据映射到 50-60%。
       final all = await scanner.scanAll(
-        includeShort: includeShortSongsNotifier.value,
+        includeShort: SettingsService.includeShortSongsNotifier.value,
         cachedSongs: cachedSongs,
         onMediaProgress: (stage, fraction, processed, total) {
           final overall = stage == 'walk'
@@ -420,9 +420,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (cache == null) {
         allGroups = await SimilarityService.groupSimilarSongsWithFingerprint(
           all,
-          enableFingerprint: fingerprintEnabledNotifier.value,
-          enableCrossLingual: crossLingualEnabledNotifier.value,
-          enableSpectral: spectralEnabledNotifier.value,
+          enableFingerprint: SettingsService.fingerprintEnabledNotifier.value,
+          enableCrossLingual: SettingsService.crossLingualEnabledNotifier.value,
+          enableSpectral: SettingsService.spectralEnabledNotifier.value,
           onProgress: (done, total) {
             _updateScanProgress(
                 0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '文件指纹分析');
@@ -455,9 +455,9 @@ class _HomeScreenState extends State<HomeScreen> {
             newSongs: diff.changed,
             oldSongs: diff.unchanged,
             oldGroups: oldGroups,
-            enableFingerprint: fingerprintEnabledNotifier.value,
-            enableCrossLingual: crossLingualEnabledNotifier.value,
-            enableSpectral: spectralEnabledNotifier.value,
+            enableFingerprint: SettingsService.fingerprintEnabledNotifier.value,
+            enableCrossLingual: SettingsService.crossLingualEnabledNotifier.value,
+            enableSpectral: SettingsService.spectralEnabledNotifier.value,
             onProgress: (done, total) {
               _updateScanProgress(
                   0.6 + 0.4 * (done / (total == 0 ? 1 : total)), '文件指纹分析');
@@ -479,7 +479,7 @@ class _HomeScreenState extends State<HomeScreen> {
           // 跳过用户标记"不是重复"的分组
           .where((grp) => !IgnoreService.isIgnored(grp.key))
           .toList();
-      final keepN = keepBestNotifier.value;
+      final keepN = SettingsService.keepBestNotifier.value;
       sw = Stopwatch()..start();
       for (final grp in g) {
         // 同名不同版本组不自动勾选，用户手动决定
@@ -488,8 +488,8 @@ class _HomeScreenState extends State<HomeScreen> {
             : QualityService.autoSelectByRule(
                 grp.songs,
                 keepBest: keepN,
-                rule: keepRuleNotifier.value,
-                preferredDir: keepDirNotifier.value,
+                rule: SettingsService.keepRuleNotifier.value,
+                preferredDir: SettingsService.keepDirNotifier.value,
               );
       }
       stageMs['autoSelectMs'] = sw.elapsedMilliseconds;
@@ -512,7 +512,7 @@ class _HomeScreenState extends State<HomeScreen> {
         scopeKey: scopeKey,
         stageMs: stageMs,
         newOrChanged: newOrChanged,
-        includeShort: includeShortSongsNotifier.value,
+        includeShort: SettingsService.includeShortSongsNotifier.value,
         allSongs: allSongs,
       );
       setState(() {
@@ -671,15 +671,15 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 智能选中：按保留规则自动勾选（原顶部按钮逻辑，原样保留）
   void _smartSelect() {
     setState(() {
-      final keepN = keepBestNotifier.value;
+      final keepN = SettingsService.keepBestNotifier.value;
       for (final g in groups) {
         selections[g.key] = g.noAutoSelect
             ? <String>{}
             : QualityService.autoSelectByRule(
                 g.songs,
                 keepBest: keepN,
-                rule: keepRuleNotifier.value,
-                preferredDir: keepDirNotifier.value,
+                rule: SettingsService.keepRuleNotifier.value,
+                preferredDir: SettingsService.keepDirNotifier.value,
               );
       }
     });
@@ -793,7 +793,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _keepRuleLabel() {
-    return switch (keepRuleNotifier.value) {
+    return switch (SettingsService.keepRuleNotifier.value) {
       'lossless' => '优先保留无损',
       'dir' => '优先保留指定目录',
       _ => '音质优先',
@@ -848,7 +848,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                '文件将移至回收站，可在 30 天内撤销恢复。每组保留规则：${_keepRuleLabel()}，每组保留 ${keepBestNotifier.value} 个。',
+                '文件将移至回收站，可在 30 天内撤销恢复。每组保留规则：${_keepRuleLabel()}，每组保留 ${SettingsService.keepBestNotifier.value} 个。',
                 style: TextStyle(
                   fontSize: 12,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1447,9 +1447,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 onSelectWorst: () => setState(
                   () => selections[g.key] = QualityService.autoSelectByRule(
                     g.songs,
-                    keepBest: keepBestNotifier.value,
-                    rule: keepRuleNotifier.value,
-                    preferredDir: keepDirNotifier.value,
+                    keepBest: SettingsService.keepBestNotifier.value,
+                    rule: SettingsService.keepRuleNotifier.value,
+                    preferredDir: SettingsService.keepDirNotifier.value,
                   ),
                 ),
                 onInvert: () => setState(() {

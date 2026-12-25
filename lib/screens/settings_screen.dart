@@ -7,7 +7,7 @@ import '../services/data_dir_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../main.dart';
+import '../services/settings_service.dart';
 import 'about_screen.dart';
 import 'dir_stats_screen.dart';
 import 'export_lists_screen.dart';
@@ -59,7 +59,7 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   _SectionHeader(title: '扫描设置'),
                   ValueListenableBuilder<bool>(
-                    valueListenable: autoScanNotifier,
+                    valueListenable: SettingsService.autoScanNotifier,
                     builder: (context, autoOn, _) => _MinimalCard(
                       children: [
                         _scanDirRow(context),
@@ -179,9 +179,9 @@ class SettingsScreen extends StatelessWidget {
   /// 扫描范围
   Widget _scanDirRow(BuildContext context) {
     return ValueListenableBuilder<bool>(
-      valueListenable: scanAllDirsNotifier,
+      valueListenable: SettingsService.scanAllDirsNotifier,
       builder: (context, all, _) => ValueListenableBuilder<List<String>>(
-        valueListenable: scanDirsNotifier,
+        valueListenable: SettingsService.scanDirsNotifier,
         builder: (context, dirs, _) => _Row(
           title: '扫描范围',
           subtitle: all
@@ -200,14 +200,14 @@ class SettingsScreen extends StatelessWidget {
   /// 每组保留最佳：1/2/3
   Widget _keepBestRow() {
     return ValueListenableBuilder<int>(
-      valueListenable: keepBestNotifier,
+      valueListenable: SettingsService.keepBestNotifier,
       builder: (context, keepN, _) => _Row(
         title: '每组保留最佳',
         subtitle: '自动勾选时，每组保留 $keepN 个音质最好的版本',
         trailing: MinimalSegmented<int>(
           options: const {1: '1', 2: '2', 3: '3'},
           value: keepN,
-          onChanged: (v) => keepBestNotifier.value = v,
+          onChanged: (v) => SettingsService.keepBestNotifier.value = v,
         ),
       ),
     );
@@ -216,9 +216,9 @@ class SettingsScreen extends StatelessWidget {
   /// 保留规则下拉
   Widget _keepRuleRow(BuildContext context) {
     return ValueListenableBuilder<String>(
-      valueListenable: keepRuleNotifier,
+      valueListenable: SettingsService.keepRuleNotifier,
       builder: (context, rule, _) => ValueListenableBuilder<String>(
-        valueListenable: keepDirNotifier,
+        valueListenable: SettingsService.keepDirNotifier,
         builder: (context, dir, _) => _Row(
           title: '保留规则',
           subtitle: rule == 'quality'
@@ -234,17 +234,17 @@ class SettingsScreen extends StatelessWidget {
               'dir': '优先目录',
             },
             onChanged: (r) async {
-              keepRuleNotifier.value = r;
+              SettingsService.keepRuleNotifier.value = r;
               if (r == 'dir') {
                 final d = await FilePicker.platform.getDirectoryPath();
-                if (d != null) keepDirNotifier.value = d;
+                if (d != null) SettingsService.keepDirNotifier.value = d;
               }
             },
           ),
           onTap: rule == 'dir'
               ? () async {
                   final d = await FilePicker.platform.getDirectoryPath();
-                  if (d != null) keepDirNotifier.value = d;
+                  if (d != null) SettingsService.keepDirNotifier.value = d;
                 }
               : null,
         ),
@@ -276,13 +276,13 @@ class SettingsScreen extends StatelessWidget {
   /// 自动扫描开关
   Widget _autoScanRow(bool enabled) {
     return ValueListenableBuilder<int>(
-      valueListenable: autoScanDaysNotifier,
+      valueListenable: SettingsService.autoScanDaysNotifier,
       builder: (context, days, _) => _Row(
         title: '自动扫描',
         subtitle: enabled ? '已开启：启动时若超过 $days 天未扫描则自动扫描' : '已关闭：仅手动扫描',
         trailing: MinimalSwitch(
           value: enabled,
-          onChanged: (v) => autoScanNotifier.value = v,
+          onChanged: (v) => SettingsService.autoScanNotifier.value = v,
         ),
       ),
     );
@@ -291,13 +291,13 @@ class SettingsScreen extends StatelessWidget {
   /// 扫描间隔（仅自动扫描开启时显示）
   Widget _autoScanDaysRow() {
     return ValueListenableBuilder<int>(
-      valueListenable: autoScanDaysNotifier,
+      valueListenable: SettingsService.autoScanDaysNotifier,
       builder: (context, days, _) => _Row(
         title: '扫描间隔',
         trailing: MinimalSegmented<int>(
           options: const {7: '7天', 14: '14天', 30: '30天'},
           value: days,
-          onChanged: (v) => autoScanDaysNotifier.value = v,
+          onChanged: (v) => SettingsService.autoScanDaysNotifier.value = v,
         ),
       ),
     );
@@ -306,13 +306,13 @@ class SettingsScreen extends StatelessWidget {
   /// 文件指纹开关
   Widget _fingerprintRow() {
     return ValueListenableBuilder<bool>(
-      valueListenable: fingerprintEnabledNotifier,
+      valueListenable: SettingsService.fingerprintEnabledNotifier,
       builder: (context, enabled, _) => _Row(
         title: '文件指纹匹配',
         subtitle: enabled ? '已开启：识别文件名不同但内容相同的副本，扫描稍慢' : '已关闭：跳过文件内容比对，扫描更快',
         trailing: MinimalSwitch(
           value: enabled,
-          onChanged: (v) => fingerprintEnabledNotifier.value = v,
+          onChanged: (v) => SettingsService.fingerprintEnabledNotifier.value = v,
         ),
       ),
     );
@@ -321,7 +321,7 @@ class SettingsScreen extends StatelessWidget {
   /// 组内版本细分开关
   Widget _crossLingualRow() {
     return ValueListenableBuilder<bool>(
-      valueListenable: crossLingualEnabledNotifier,
+      valueListenable: SettingsService.crossLingualEnabledNotifier,
       builder: (context, enabled, _) => _Row(
         title: '组内版本细分',
         subtitle: enabled
@@ -329,7 +329,7 @@ class SettingsScreen extends StatelessWidget {
             : '已关闭：跳过组内声学比对，扫描更快',
         trailing: MinimalSwitch(
           value: enabled,
-          onChanged: (v) => crossLingualEnabledNotifier.value = v,
+          onChanged: (v) => SettingsService.crossLingualEnabledNotifier.value = v,
         ),
       ),
     );
@@ -338,7 +338,7 @@ class SettingsScreen extends StatelessWidget {
   /// 扫描短音频开关：短于 30 秒的音频（游戏 BGM、片段等）是否进扫描
   Widget _shortSongsRow() {
     return ValueListenableBuilder<bool>(
-      valueListenable: includeShortSongsNotifier,
+      valueListenable: SettingsService.includeShortSongsNotifier,
       builder: (context, enabled, _) => _Row(
         title: '扫描 30 秒以下短音频',
         subtitle: enabled
@@ -346,7 +346,7 @@ class SettingsScreen extends StatelessWidget {
             : '已关闭：短于 30 秒的音频不扫描',
         trailing: MinimalSwitch(
           value: enabled,
-          onChanged: (v) => includeShortSongsNotifier.value = v,
+          onChanged: (v) => SettingsService.includeShortSongsNotifier.value = v,
         ),
       ),
     );
@@ -356,7 +356,7 @@ class SettingsScreen extends StatelessWidget {
   /// 截止明显低于奈奎斯特的判疑似假无损，扫描变慢（首扫组内文件多算）。
   Widget _spectralRow() {
     return ValueListenableBuilder<bool>(
-      valueListenable: spectralEnabledNotifier,
+      valueListenable: SettingsService.spectralEnabledNotifier,
       builder: (context, enabled, _) => _Row(
         title: '假无损检测',
         subtitle: enabled
@@ -364,7 +364,7 @@ class SettingsScreen extends StatelessWidget {
             : '已关闭：跳过频谱分析，无损文件按标称音质排序',
         trailing: MinimalSwitch(
           value: enabled,
-          onChanged: (v) => spectralEnabledNotifier.value = v,
+          onChanged: (v) => SettingsService.spectralEnabledNotifier.value = v,
         ),
       ),
     );
@@ -374,7 +374,7 @@ class SettingsScreen extends StatelessWidget {
   /// release，有新版弹更新提示；关闭则启动时不检查、不提示，仍可在关于页手动查。
   Widget _updateCheckRow() {
     return ValueListenableBuilder<bool>(
-      valueListenable: updateCheckOnStartupNotifier,
+      valueListenable: SettingsService.updateCheckOnStartupNotifier,
       builder: (context, enabled, _) => _Row(
         title: '启动时检查更新',
         subtitle: enabled
@@ -382,7 +382,7 @@ class SettingsScreen extends StatelessWidget {
             : '已关闭：启动时不检查更新，可在关于页手动检查',
         trailing: MinimalSwitch(
           value: enabled,
-          onChanged: (v) => updateCheckOnStartupNotifier.value = v,
+          onChanged: (v) => SettingsService.updateCheckOnStartupNotifier.value = v,
         ),
       ),
     );
@@ -391,14 +391,14 @@ class SettingsScreen extends StatelessWidget {
   /// 回收站自动清理
   Widget _trashRetentionRow() {
     return ValueListenableBuilder<int>(
-      valueListenable: trashRetentionDaysNotifier,
+      valueListenable: SettingsService.trashRetentionDaysNotifier,
       builder: (context, days, _) => _Row(
         title: '回收站自动清理',
         subtitle: days == 0 ? '永不自动清理，手动清空回收站' : '超过 $days 天的回收站记录自动删除',
         trailing: _M3Dropdown<int>(
           value: days,
           options: const {0: '永不', 7: '7天', 14: '14天', 30: '30天'},
-          onChanged: (v) => trashRetentionDaysNotifier.value = v,
+          onChanged: (v) => SettingsService.trashRetentionDaysNotifier.value = v,
         ),
       ),
     );
@@ -407,7 +407,7 @@ class SettingsScreen extends StatelessWidget {
   /// 昼夜模式：下拉选择（跟随系统/浅色/深色）
   Widget _themeModeRow() {
     return ValueListenableBuilder<ThemeMode>(
-      valueListenable: themeModeNotifier,
+      valueListenable: SettingsService.themeModeNotifier,
       builder: (context, mode, _) => _Row(
         title: '昼夜模式',
         subtitle: '跟随系统 / 浅色 / 深色',
@@ -418,7 +418,7 @@ class SettingsScreen extends StatelessWidget {
             ThemeMode.light: '浅色',
             ThemeMode.dark: '深色',
           },
-          onChanged: (v) => themeModeNotifier.value = v,
+          onChanged: (v) => SettingsService.themeModeNotifier.value = v,
         ),
       ),
     );
@@ -870,8 +870,8 @@ Future<void> _showScanDirDialog(BuildContext context) async {
     '/storage/emulated/0/Download',
     '/storage/emulated/0/Documents',
   ];
-  var scanAll = scanAllDirsNotifier.value;
-  final selected = <String>{}..addAll(scanDirsNotifier.value);
+  var scanAll = SettingsService.scanAllDirsNotifier.value;
+  final selected = <String>{}..addAll(SettingsService.scanDirsNotifier.value);
 
   await showDialog(
     context: context,
@@ -951,8 +951,8 @@ Future<void> _showScanDirDialog(BuildContext context) async {
           ),
           FilledButton(
             onPressed: () {
-              scanAllDirsNotifier.value = scanAll;
-              scanDirsNotifier.value = scanAll ? [] : selected.toList();
+              SettingsService.scanAllDirsNotifier.value = scanAll;
+              SettingsService.scanDirsNotifier.value = scanAll ? [] : selected.toList();
               Navigator.pop(ctx);
             },
             child: const Text('确定'),
@@ -1155,7 +1155,7 @@ class _BackupTileState extends State<_BackupTile> {
     setState(() => _busy = true);
     try {
       final r = await BackupService.importBackup(data);
-      await reloadSettings();
+      await SettingsService.reload();
       _snack('恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
           '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
           '${r.note == null ? '' : '。${r.note}'}');

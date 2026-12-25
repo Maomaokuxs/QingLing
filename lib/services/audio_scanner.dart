@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
-import '../main.dart';
+import 'settings_service.dart';
 import '../models/song_file.dart';
 import 'data_dir_service.dart';
 import 'app_log.dart';
@@ -67,9 +67,9 @@ class AudioScanner {
     // 就一定能扫到。失败时回退到 MediaStore 查询。
     late final List<dynamic> raw;
     try {
-      final dirs = scanAllDirsNotifier.value
+      final dirs = SettingsService.scanAllDirsNotifier.value
           ? <String>[]
-          : List<String>.from(scanDirsNotifier.value);
+          : List<String>.from(SettingsService.scanDirsNotifier.value);
       // 缓存的 path → [dateModified, sizeBytes]，供原生跳过未变文件；
       // expectedTotal=上次扫描总数，供原生遍历时估算进度分母
       final cached = <String, List<int>>{};
@@ -145,8 +145,8 @@ class AudioScanner {
     }
     // 扫描范围过滤：全部目录 或 仅扫描勾选的目录（前缀匹配）。
     // 文件系统直扫已按目录过滤，这里是 MediaStore 回退路径的保障。
-    if (scanAllDirsNotifier.value) return result;
-    final dirs = scanDirsNotifier.value;
+    if (SettingsService.scanAllDirsNotifier.value) return result;
+    final dirs = SettingsService.scanDirsNotifier.value;
     return result.where((s) => dirs.any((d) => s.path.startsWith(d))).toList();
   }
 }

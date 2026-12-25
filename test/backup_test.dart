@@ -7,6 +7,7 @@ import 'package:song_dedup/services/backup_service.dart';
 import 'package:song_dedup/services/data_dir_service.dart';
 import 'package:song_dedup/services/export_list_service.dart';
 import 'package:song_dedup/services/ignore_service.dart';
+import 'package:song_dedup/services/settings_service.dart';
 import 'package:song_dedup/services/trash_service.dart';
 
 void main() {
@@ -191,7 +192,7 @@ void main() {
     final data = await BackupService.buildBackup();
     final settings = data['settings'] as Map;
     expect(settings.length, 14);
-    for (final e in BackupService.defaultSettings.entries) {
+    for (final e in SettingsService.defaultSettings.entries) {
       expect(settings.containsKey(e.key), isTrue, reason: e.key);
       expect(settings[e.key], e.value, reason: e.key);
     }

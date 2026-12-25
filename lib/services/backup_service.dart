@@ -1,12 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:shared_preferences/shared_preferences.dart';
-
 import 'app_version.dart';
 import 'data_dir_service.dart';
 import 'export_list_service.dart';
 import 'ignore_service.dart';
+import 'settings_service.dart';
 import 'trash_service.dart';
 import 'app_log.dart';
 
@@ -37,43 +36,6 @@ class BackupImportResult {
 class BackupService {
   static const formatVersion = 1;
 
-  static const _boolKeys = [
-    'fingerprint_enabled',
-    'crosslingual_enabled',
-    'include_short_songs',
-    'spectral_enabled',
-    'scan_all_dirs',
-    'auto_scan',
-    'update_check_on_startup',
-  ];
-  static const _intKeys = [
-    'keep_best',
-    'auto_scan_days',
-    'trash_retention_days',
-  ];
-  static const _stringKeys = ['theme_mode', 'keep_rule', 'keep_dir'];
-  static const _stringListKeys = ['scan_dirs'];
-
-  /// 全部设置键的默认值，与 main.dart 各 notifier 初值一致。
-  /// 设置只在用户改动时才落盘，导出必须把默认值也写出，
-  /// 否则恢复时无值可覆盖、开关变不回去。
-  static const defaultSettings = <String, dynamic>{
-    'fingerprint_enabled': true,
-    'crosslingual_enabled': false,
-    'include_short_songs': false,
-    'spectral_enabled': false,
-    'scan_all_dirs': true,
-    'auto_scan': false,
-    'update_check_on_startup': true,
-    'keep_best': 1,
-    'auto_scan_days': 7,
-    'trash_retention_days': 30,
-    'theme_mode': 'system',
-    'keep_rule': 'quality',
-    'keep_dir': '',
-    'scan_dirs': <String>[],
-  };
-
   static String fileNameFor(DateTime now) {
     String two(int v) => v.toString().padLeft(2, '0');
     return '清聆备份_${now.year}-${two(now.month)}-${two(now.day)}_'
@@ -82,20 +44,7 @@ class BackupService {
 
   /// 组装备份内容（不落盘），便于测试。
   static Future<Map<String, dynamic>> buildBackup() async {
-    final prefs = await SharedPreferences.getInstance();
-    final settings = <String, dynamic>{};
-    for (final k in _boolKeys) {
-      settings[k] = prefs.getBool(k) ?? defaultSettings[k];
-    }
-    for (final k in _intKeys) {
-      settings[k] = prefs.getInt(k) ?? defaultSettings[k];
-    }
-    for (final k in _stringKeys) {
-      settings[k] = prefs.getString(k) ?? defaultSettings[k];
-    }
-    for (final k in _stringListKeys) {
-      settings[k] = prefs.getStringList(k) ?? defaultSettings[k];
-    }
+    final settings = await SettingsService.exportSettings();
     await IgnoreService.load();
     await DataDir.load();
     final lists = await ExportListService.loadAll();
@@ -184,27 +133,8 @@ class BackupService {
     }
     final settings = map['settings'];
     if (settings is! Map) throw BackupException('备份文件结构不正确');
-    for (final k in _boolKeys) {
-      if (settings.containsKey(k) && settings[k] is! bool) {
-        throw BackupException('备份文件结构不正确');
-      }
-    }
-    for (final k in _intKeys) {
-      if (settings.containsKey(k) && settings[k] is! int) {
-        throw BackupException('备份文件结构不正确');
-      }
-    }
-    for (final k in _stringKeys) {
-      if (settings.containsKey(k) && settings[k] is! String) {
-        throw BackupException('备份文件结构不正确');
-      }
-    }
-    for (final k in _stringListKeys) {
-      final val = settings[k];
-      if (settings.containsKey(k) &&
-          (val is! List || val.any((e) => e is! String))) {
-        throw BackupException('备份文件结构不正确');
-      }
+    if (!SettingsService.validateSettings(settings)) {
+      throw BackupException('备份文件结构不正确');
     }
     final ignored = map['ignoredGroups'];
     if (ignored != null &&
@@ -243,39 +173,8 @@ class BackupService {
   static Future<BackupImportResult> importBackup(
     Map<String, dynamic> map,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
     final settings = Map<String, dynamic>.from(map['settings'] as Map);
-    var applied = 0;
-    // 全覆盖恢复：备份里缺失的键按默认值写回，
-    // 旧版导出的空 settings 导入后也能把开关恢复为默认。
-    for (final k in _boolKeys) {
-      final v = settings[k] is bool
-          ? settings[k] as bool
-          : defaultSettings[k] as bool;
-      await prefs.setBool(k, v);
-      applied++;
-    }
-    for (final k in _intKeys) {
-      final v = settings[k] is int
-          ? settings[k] as int
-          : defaultSettings[k] as int;
-      await prefs.setInt(k, v);
-      applied++;
-    }
-    for (final k in _stringKeys) {
-      final v = settings[k] is String
-          ? settings[k] as String
-          : defaultSettings[k] as String;
-      await prefs.setString(k, v);
-      applied++;
-    }
-    for (final k in _stringListKeys) {
-      final v = settings[k] is List
-          ? (settings[k] as List).cast<String>()
-          : (defaultSettings[k] as List).cast<String>();
-      await prefs.setStringList(k, v);
-      applied++;
-    }
+    final applied = await SettingsService.applySettings(settings);
     final ignored = ((map['ignoredGroups'] as List?) ?? [])
         .cast<String>()
         .toSet();
