@@ -435,54 +435,118 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /// 查询所有 .lrc 歌词文件（MediaStore.Files）
+    /// 查询所有 .lrc 歌词文件。
+    ///
+    /// 不能只查 MediaStore.Files：.lrc 的 mime 是 application/lrc、
+    /// media_type 为文档类，App 只有 READ_MEDIA_AUDIO，Android 13+
+    /// 分区存储下 Files 查询会把非音频类型整类过滤掉，查回来是空的
+    /// （shell 能查到、App 查不到，2026-12-25 K60 实证）。
+    /// 与歌曲扫描同理改文件系统直扫，再合并 MediaStore 查到的 id
+    /// （删除走系统确认需要 id）；直扫独有的文件 id=0，删除时再按
+    /// 路径补查 id。跑在后台线程。
     private fun queryLrcFiles(result: MethodChannel.Result) {
+        Thread {
+            try {
+                // 1. MediaStore 已索引的（旧系统/有权限时能查到，带 id）
+                val byPath = LinkedHashMap<String, MutableMap<String, Any>>()
+                try {
+                    val uri = MediaStore.Files.getContentUri("external")
+                    val projection = arrayOf(
+                        MediaStore.Files.FileColumns._ID,
+                        MediaStore.Files.FileColumns.DISPLAY_NAME,
+                        MediaStore.Files.FileColumns.SIZE,
+                        MediaStore.Files.FileColumns.DATA
+                    )
+                    contentResolver.query(
+                        uri, projection,
+                        "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?",
+                        arrayOf("%.lrc"), null
+                    )?.use { c ->
+                        val idCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                        val nameCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                        val sizeCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                        val dataCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
+                        while (c.moveToNext()) {
+                            val path = c.getString(dataCol) ?: continue
+                            if (path.isEmpty()) continue
+                            byPath[path] = mutableMapOf(
+                                "id" to c.getLong(idCol),
+                                "displayName" to (c.getString(nameCol) ?: ""),
+                                "size" to c.getLong(sizeCol),
+                                "path" to path
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                // 2. 文件系统直扫补齐（跳过隐藏/Android/.nomedia 目录，与歌曲扫描一致）
+                val found = mutableListOf<java.io.File>()
+                collectLrcFiles(java.io.File("/storage/emulated/0"), found, mutableSetOf())
+                for (f in found) {
+                    val path = f.absolutePath
+                    val existing = byPath[path]
+                    if (existing == null) {
+                        byPath[path] = mutableMapOf(
+                            "id" to 0L,
+                            "displayName" to f.name,
+                            "size" to f.length(),
+                            "path" to path
+                        )
+                    } else {
+                        // MediaStore 的 SIZE 可能不随文件修改更新，用实际大小覆盖
+                        existing["size"] = f.length()
+                    }
+                }
+                android.util.Log.d("QingLing", "queryLrcFiles: ${byPath.size} lrc files")
+                result.success(byPath.values.toList())
+            } catch (e: Exception) {
+                result.error("LRC_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    /// 递归收集 .lrc 文件，跳过规则与 collectAudioFiles 一致。
+    private fun collectLrcFiles(
+        dir: java.io.File,
+        out: MutableList<java.io.File>,
+        visited: MutableSet<String>
+    ) {
         try {
-            val uri = MediaStore.Files.getContentUri("external")
-            val projection = arrayOf(
-                MediaStore.Files.FileColumns._ID,
-                MediaStore.Files.FileColumns.DISPLAY_NAME,
-                MediaStore.Files.FileColumns.SIZE,
-                MediaStore.Files.FileColumns.DATA
-            )
-            val cursor = contentResolver.query(
-                uri, projection,
-                "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?",
-                arrayOf("%.lrc"), null
-            )
-            val list = mutableListOf<Map<String, Any>>()
-            cursor?.use {
-                val idCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
-                val nameCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
-                val sizeCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
-                val dataCol = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
-                while (it.moveToNext()) {
-                    val map = hashMapOf<String, Any>()
-                    map["id"] = it.getLong(idCol)
-                    map["displayName"] = it.getString(nameCol) ?: ""
-                    map["size"] = it.getLong(sizeCol)
-                    map["path"] = it.getString(dataCol) ?: ""
-                    list.add(map)
+            if (!dir.exists() || !dir.isDirectory) return
+            val canon = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
+            if (!visited.add(canon)) return
+            if (java.io.File(dir, ".nomedia").exists()) return
+            val list = dir.listFiles() ?: return
+            for (f in list) {
+                try {
+                    if (f.isDirectory) {
+                        val name = f.name
+                        if (name.startsWith(".")) continue
+                        if (name == "Android") continue
+                        collectLrcFiles(f, out, visited)
+                    } else if (f.isFile && f.name.lowercase().endsWith(".lrc")) {
+                        out.add(f)
+                    }
+                } catch (_: Exception) {
                 }
             }
-            result.success(list)
-        } catch (e: Exception) {
-            result.error("LRC_ERROR", e.message, null)
+        } catch (_: Exception) {
         }
     }
 
-    /// 文件内容 SHA-256（经 FD 读取，LRC 文件小，直接读全文件）
+    /// 文件内容 SHA-256。打开顺序：MediaStore.Files URI（lrc 在
+    /// Files 集合，不在 Audio 集合，旧实现按 Audio URI 打开必然失败）
+    /// → 直接读文件 → Audio URI 兜底（音频文件哈希共用此入口）。
     private fun fileContentHash(id: Long, path: String, result: MethodChannel.Result) {
         Thread {
             try {
-                val pfd = openAudioFdById(id) ?: openAudioFd(path)
-                    ?: throw IllegalArgumentException("cannot open")
                 val digest = MessageDigest.getInstance("SHA-256")
-                pfd.use {
-                    val input = android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                val input: java.io.InputStream = openLrcInput(id, path)
+                    ?: throw IllegalArgumentException("cannot open")
+                input.use {
                     val buf = ByteArray(8192)
                     var n: Int
-                    while (input.read(buf).also { n = it } != -1) {
+                    while (it.read(buf).also { r -> n = r } != -1) {
                         digest.update(buf, 0, n)
                     }
                 }
@@ -494,11 +558,56 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
+    private fun openLrcInput(id: Long, path: String): java.io.InputStream? {
+        // 1. Files 集合 URI（id 已知时）
+        if (id > 0) {
+            try {
+                val uri = ContentUris.withAppendedId(
+                    MediaStore.Files.getContentUri("external"), id)
+                contentResolver.openInputStream(uri)?.let { return it }
+            } catch (_: Exception) {
+            }
+        }
+        // 2. 直接读文件
+        try {
+            val f = java.io.File(path)
+            if (f.isFile) return java.io.FileInputStream(f)
+        } catch (_: Exception) {
+        }
+        // 3. Audio URI 兜底（音频哈希）
+        val pfd = openAudioFdById(id) ?: openAudioFd(path) ?: return null
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd)
+    }
+
+    /// 按路径查 .lrc 的 MediaStore.Files id，查不到返回 0。
+    private fun lrcIdForPath(path: String): Long {
+        if (path.isEmpty()) return 0
+        return try {
+            contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                arrayOf(MediaStore.Files.FileColumns._ID),
+                "${MediaStore.Files.FileColumns.DATA}=?",
+                arrayOf(path), null
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     /// 删除 LRC 文件（MediaStore.Files 集合，需系统确认）
     private fun deleteLrcFiles(ids: List<Long>, paths: List<String>, result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                val uris = ids.map { id ->
+                // 直扫独有的文件 id=0，删除前按路径补查 MediaStore id；
+                // 补查不到的跳过（无 id 无法走系统删除确认）
+                val resolvedIds = ids.mapIndexed { i, id ->
+                    if (id > 0) id else lrcIdForPath(paths.getOrNull(i) ?: "")
+                }.filter { it > 0 }
+                if (resolvedIds.isEmpty()) {
+                    result.error("DELETE_ERROR", "no media id", null)
+                    return
+                }
+                val uris = resolvedIds.map { id ->
                     Uri.withAppendedPath(MediaStore.Files.getContentUri("external"), id.toString())
                 }
                 val pendingIntent = MediaStore.createDeleteRequest(contentResolver, uris)
