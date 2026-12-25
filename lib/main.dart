@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/home_screen.dart';
 import 'services/app_log.dart';
+import 'services/app_version.dart';
 import 'services/cache_service.dart';
 import 'services/data_dir_service.dart';
 import 'services/ignore_service.dart';
@@ -172,6 +175,16 @@ Future<void> _cleanOrphanCaches() async {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppLog.init();
+  // 崩溃捕获：落盘含版本/时间/堆栈，下次启动不弹窗，只进诊断导出。
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    AppVersion.get().then((v) =>
+        AppLog.recordCrash(v, details.exception, details.stack ?? StackTrace.current));
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    AppVersion.get().then((v) => AppLog.recordCrash(v, error, stack));
+    return true;
+  };
   AppLog.info('app start');
   await _loadSettings();
   await IgnoreService.load();

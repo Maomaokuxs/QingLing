@@ -32,4 +32,12 @@ void main() {
     expect(f.readAsStringSync(), contains('line-199'));
   });
 
+  test('崩溃落盘含版本时间堆栈', () {
+    AppLog.recordCrash('0.2.2', StateError('boom'), StackTrace.current);
+    final text = AppLog.crashText();
+    expect(text, contains('版本：0.2.2'));
+    expect(text, contains('boom'));
+    expect(text, contains('堆栈'));
+  });
+
 }
