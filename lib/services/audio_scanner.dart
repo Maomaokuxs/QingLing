@@ -7,6 +7,10 @@ import 'data_dir_service.dart';
 class AudioScanner {
   static const _channel = MethodChannel('song_dedup/scanner');
 
+  /// 短音频纳入判定：无时长永不纳入；30 秒以下仅开关打开时纳入。
+  static bool shouldIncludeDuration(int durationMs, bool includeShort) =>
+      durationMs > 0 && (includeShort || durationMs >= 30000);
+
   /// [includeShort]：是否包含 30 秒以下的短音频（游戏 BGM、片段等）。
   /// 默认 false：短于 30 秒的不扫；扫描时弹框询问用户，选了才包含。
   ///
@@ -99,9 +103,8 @@ class AudioScanner {
         continue;
       }
       final int duration = (m['duration'] as int?) ?? 0;
-      if (duration <= 0) continue; // 无时长信息，无法分组
-      // 短于 30 秒默认不扫（铃声/提示音）；开关打开时也扫（游戏 BGM、片段等）
-      if (!includeShort && duration < 30000) continue;
+      // 无时长无法分组；短于 30 秒默认不扫，开关打开时也扫
+      if (!shouldIncludeDuration(duration, includeShort)) continue;
       final String displayName =
           (m['displayName'] as String?) ?? (m['title'] as String? ?? '');
       final String ext = displayName.contains('.')
