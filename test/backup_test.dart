@@ -26,6 +26,7 @@ void main() {
       'scan_dirs': ['/storage/emulated/0/Music'],
       'keep_dir': '/不存在的目录',
       'ignored_groups': ['group-a', 'group-b'],
+      'ignored_group_labels': jsonEncode({'group-a': '歌手甲 - 歌曲甲'}),
       'last_scan_time': 123,
     });
     await IgnoreService.load();
@@ -49,6 +50,7 @@ void main() {
     expect(settings['scan_dirs'], ['/storage/emulated/0/Music']);
     expect(settings.containsKey('last_scan_time'), isFalse);
     expect(data['ignoredGroups'], ['group-a', 'group-b']);
+    expect(data['ignoredGroupLabels'], {'group-a': '歌手甲 - 歌曲甲'});
     expect(data['exportLists'], isList);
     expect(data['trashRecords'], isList);
   });
@@ -76,6 +78,7 @@ void main() {
         'keep_dir': '/也不存在',
       },
       'ignoredGroups': ['only-one'],
+      'ignoredGroupLabels': {'only-one': '歌手乙 - 歌曲乙'},
       'exportLists': [],
       'trashRecords': [],
     });
@@ -87,6 +90,7 @@ void main() {
     expect(prefs.getInt('keep_best'), 3);
     expect(prefs.getStringList('scan_dirs'), ['/已经不存在/目录']);
     expect(IgnoreService.ignored.value, {'only-one'});
+    expect(IgnoreService.labelFor('only-one'), '歌手乙 - 歌曲乙');
   });
 
   test('清单与回收站记录合并去重', () async {

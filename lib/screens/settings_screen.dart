@@ -233,7 +233,7 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
-  /// 忽略的分组
+  /// 忽略的分组：点开逐条查看、单独恢复，也可全部清除。
   Widget _ignoredRow(BuildContext context) {
     return ValueListenableBuilder<Set<String>>(
       valueListenable: IgnoreService.ignored,
@@ -241,12 +241,15 @@ class SettingsScreen extends StatelessWidget {
         title: '忽略的分组',
         subtitle: ignored.isEmpty
             ? '无，被忽略的分组不再出现在扫描结果中'
-            : '${ignored.length} 组被忽略，不再出现在扫描结果中',
+            : '${ignored.length} 组被忽略，点击逐条恢复',
         trailing: _MinimalTextAction(
-          label: '清空',
+          label: '查看',
           enabled: ignored.isNotEmpty,
-          onTap: () => _confirmClearIgnored(context),
+          onTap: () => _showIgnoredGroupsDialog(context),
         ),
+        onTap: ignored.isEmpty
+            ? null
+            : () => _showIgnoredGroupsDialog(context),
       ),
     );
   }
@@ -745,12 +748,79 @@ class _CacheTileState extends State<_CacheTile> {
   }
 }
 
+/// 忽略分组逐条列表：每条单独恢复，底部保留全部清除。
+Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('忽略的分组'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ValueListenableBuilder<Set<String>>(
+          valueListenable: IgnoreService.ignored,
+          builder: (context, ignored, _) =>
+              ValueListenableBuilder<Map<String, String>>(
+                valueListenable: IgnoreService.labels,
+                builder: (context, labels, _) {
+                  if (ignored.isEmpty) {
+                    return const Text('没有被忽略的分组。');
+                  }
+                  final keys = ignored.toList()
+                    ..sort((a, b) {
+                      final byLabel = IgnoreService.labelFor(
+                        a,
+                      ).compareTo(IgnoreService.labelFor(b));
+                      return byLabel != 0 ? byLabel : a.compareTo(b);
+                    });
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 420),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: keys.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final key = keys[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(IgnoreService.labelFor(key)),
+                          subtitle: const Text('恢复后，重新扫描时会再次出现'),
+                          trailing: TextButton(
+                            onPressed: () => IgnoreService.unignore(key),
+                            child: const Text('恢复'),
+                          ),
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
+        ),
+      ),
+      actions: [
+        ValueListenableBuilder<Set<String>>(
+          valueListenable: IgnoreService.ignored,
+          builder: (context, ignored, _) => TextButton(
+            onPressed: ignored.isEmpty
+                ? null
+                : () => _confirmClearIgnored(dialogContext),
+            child: const Text('全部清除'),
+          ),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+}
+
 Future<void> _confirmClearIgnored(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => AlertDialog(
-      title: const Text('恢复被忽略的分组'),
-      content: const Text('清空后，这些分组在下次扫描时会重新出现。'),
+      title: const Text('全部清除忽略分组'),
+      content: const Text('全部清除后，这些分组在下次扫描时会重新出现。'),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(c, false),
@@ -758,7 +828,7 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
         ),
         FilledButton(
           onPressed: () => Navigator.pop(c, true),
-          child: const Text('清空'),
+          child: const Text('全部清除'),
         ),
       ],
     ),
@@ -768,7 +838,7 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
     if (context.mounted) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('已清空，请重新扫描')));
+      ).showSnackBar(const SnackBar(content: Text('已全部清除，请重新扫描')));
     }
   }
 }
