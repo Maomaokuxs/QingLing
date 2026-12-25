@@ -40,6 +40,12 @@ class UpdateInfo {
   /// 同版本热修复（版本号相同、构建编号不同）。
   final bool isHotfix;
 
+  /// 镜像源 APK 地址（GitHub 与 Gitee 互为镜像），空表示无镜像。
+  final String mirrorApkUrl;
+
+  /// 镜像源校验文件地址，空表示无镜像。
+  final String mirrorSha256Url;
+
   const UpdateInfo({
     required this.tag,
     required this.name,
@@ -51,6 +57,8 @@ class UpdateInfo {
     this.buildId = '',
     this.expectedSha256 = '',
     this.isHotfix = false,
+    this.mirrorApkUrl = '',
+    this.mirrorSha256Url = '',
   });
 
   UpdateInfo copyWith({String? buildId, String? expectedSha256, bool? isHotfix}) {
@@ -61,6 +69,8 @@ class UpdateInfo {
       buildId: buildId ?? this.buildId,
       expectedSha256: expectedSha256 ?? this.expectedSha256,
       isHotfix: isHotfix ?? this.isHotfix,
+      mirrorApkUrl: mirrorApkUrl,
+      mirrorSha256Url: mirrorSha256Url,
     );
   }
 
@@ -83,14 +93,19 @@ class UpdateInfo {
     if (apk == null) return null;
     final url = apk['browser_download_url'] as String? ?? '';
     if (url.isEmpty) return null;
+    final tag = j['tag_name'] as String? ?? '';
+    final version =
+        tag.startsWith('v') || tag.startsWith('V') ? tag.substring(1) : tag;
     return UpdateInfo(
-      tag: j['tag_name'] as String? ?? '',
+      tag: tag,
       name: j['name'] as String? ?? '',
       notes: j['body'] as String? ?? '',
       apkUrl: url,
       apkSizeBytes: (apk['size'] as num?)?.toInt() ?? -1,
       sha256Url: sha256Url,
       updateJsonUrl: updateJsonUrl,
+      mirrorApkUrl: UpdateService.giteeApkUrl(tag, version),
+      mirrorSha256Url: '${UpdateService.giteeApkUrl(tag, version)}.sha256',
     );
   }
 
@@ -133,9 +148,82 @@ class UpdateService {
       'https://api.github.com/repos/Maomaokuxs/QingLing/releases/latest';
   static const _ch = MethodChannel('song_dedup/scanner');
 
+  /// Gitee 镜像仓库：只放 update.json/changelog.json 与 Release 附件。
+  static const giteeRawBase =
+      'https://gitee.com/Maomaokuxs/QingLing/raw/main';
+  static const githubRawBase =
+      'https://raw.githubusercontent.com/Maomaokuxs/QingLing/main';
+
+  static String giteeApkUrl(String tag, String version) =>
+      'https://gitee.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk';
+
+  static String githubApkUrl(String tag, String version) =>
+      'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk';
+
+  /// 解析镜像 update.json：{version, build, sha256, apkSizeBytes}。
+  /// 下载地址按命名规则拼 GitHub 与 Gitee 两条，互为镜像。
+  static UpdateInfo? fromUpdateJson(Map<String, dynamic> j) {
+    final version = (j['version'] as String? ?? '').trim();
+    if (version.isEmpty) return null;
+    final tag = 'v$version';
+    return UpdateInfo(
+      tag: tag,
+      name: tag,
+      notes: '',
+      apkUrl: giteeApkUrl(tag, version),
+      apkSizeBytes: (j['apkSizeBytes'] as num?)?.toInt() ?? -1,
+      sha256Url: '${giteeApkUrl(tag, version)}.sha256',
+      buildId: j['build'] as String? ?? '',
+      expectedSha256: (j['sha256'] as String? ?? '').toLowerCase(),
+      mirrorApkUrl: githubApkUrl(tag, version),
+      mirrorSha256Url: '${githubApkUrl(tag, version)}.sha256',
+    );
+  }
+
+  /// 解析 changelog.json，返回指定版本的日志条目文本；没有返回 ''。
+  static String changelogNotesFor(String body, String version) {
+    try {
+      final j = jsonDecode(body);
+      if (j is! Map) return '';
+      final versions = j['versions'];
+      if (versions is! List) return '';
+      for (final v in versions) {
+        if (v is! Map) continue;
+        if ((v['version'] as String? ?? '') != version) continue;
+        final notes = v['notes'];
+        if (notes is! List) return '';
+        return notes.map((n) => '· $n').join('\n');
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  /// 拉更新日志：GitHub raw 失败切 Gitee 镜像。拉不到返回 ''。
+  static Future<String> fetchChangelogNotes(String version) async {
+    for (final base in [githubRawBase, giteeRawBase]) {
+      try {
+        final res = await _nativeGet('$base/changelog.json');
+        if ((res['status'] as int? ?? 0) != 200) continue;
+        final notes =
+            changelogNotesFor(res['body'] as String? ?? '', version);
+        if (notes.isNotEmpty) return notes;
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  /// Gitee 镜像查最新版本：拉镜像 update.json。失败返回 null。
+  static Future<UpdateInfo?> _infoViaGitee() async {
+    final res = await _nativeGet('$giteeRawBase/update.json');
+    if ((res['status'] as int? ?? 0) != 200) return null;
+    final j = jsonDecode(res['body'] as String? ?? '');
+    if (j is! Map<String, dynamic>) return null;
+    return fromUpdateJson(j);
+  }
+
   /// 经原生 HttpURLConnection GET（走 Android 系统解析，能感知 VPN/Clash，
   /// Dart 的 HttpClient 读不到系统 DNS 时解析失败）。
-  /// 返回 {status, location, body}；网络异常时抛 PlatformException。
+  /// 返回 status/location/body；网络异常时抛 PlatformException。
   static Future<Map<String, dynamic>> _nativeGet(
     String url, {
     bool followRedirects = true,
@@ -163,9 +251,35 @@ class UpdateService {
         return apiResult;
       }
       // API 报错（如 403 限流）时也改走网页兜底；网页没有 API 的限流。
-      return _checkViaWeb(current);
+      final web = await _checkViaWeb(current);
+      if (web.status != UpdateStatus.error) return web;
+      return _checkViaGitee(current, web);
     } on PlatformException {
-      return _checkViaWeb(current);
+      final web = await _checkViaWeb(current);
+      if (web.status != UpdateStatus.error) return web;
+      return _checkViaGitee(current, web);
+    }
+  }
+
+  /// GitHub 两条路都失败时走 Gitee 镜像；镜像也失败保留原错误。
+  static Future<UpdateCheckResult> _checkViaGitee(
+    String current,
+    UpdateCheckResult fallback,
+  ) async {
+    try {
+      final info = await _infoViaGitee();
+      if (info == null) return fallback;
+      final decision = decideUpdate(
+        releaseVersion: info.version, currentVersion: current,
+        releaseBuild: info.buildId, currentBuild: AppVersion.buildId,
+      );
+      if (decision != UpdateDecision.upToDate) {
+        return UpdateCheckResult(UpdateStatus.available,
+            info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix));
+      }
+      return UpdateCheckResult(UpdateStatus.upToDate, info: info);
+    } catch (_) {
+      return fallback;
     }
   }
 
@@ -247,15 +361,19 @@ class UpdateService {
       apiError = '返回数据异常';
     }
     // 网页兜底：不依赖 API 限流额度。
+    String webError = apiError;
     try {
       final info = await _infoViaWeb();
       if (info != null) return LatestInfoResult(info: info);
-      return LatestInfoResult(error: '获取最新版本失败：$apiError');
     } on PlatformException catch (e) {
-      return LatestInfoResult(
-        error: '获取最新版本失败：${classifyHttpFailure(exceptionMessage: e.message)}',
-      );
+      webError = classifyHttpFailure(exceptionMessage: e.message);
     }
+    // Gitee 镜像兜底：关代理、GitHub 不通时走镜像。
+    try {
+      final info = await _infoViaGitee();
+      if (info != null) return LatestInfoResult(info: info);
+    } catch (_) {}
+    return LatestInfoResult(error: '获取最新版本失败：$webError');
   }
 
   /// 网页兜底取最新 release 信息：302 Location 取 tag，按命名规则拼资产地址，
@@ -281,6 +399,8 @@ class UpdateService {
           'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk.sha256',
       updateJsonUrl:
           'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/update.json',
+      mirrorApkUrl: giteeApkUrl(tag, version),
+      mirrorSha256Url: '${giteeApkUrl(tag, version)}.sha256',
     );
     return _enrich(info);
   }
@@ -315,9 +435,25 @@ class UpdateService {
     if (info.expectedSha256.isNotEmpty) {
       return Sha256FetchResult(value: info.expectedSha256);
     }
-    if (info.sha256Url.isEmpty) return const Sha256FetchResult.missing();
+    if (info.sha256Url.isEmpty && info.mirrorSha256Url.isEmpty) {
+      return const Sha256FetchResult.missing();
+    }
+    final urls = [info.sha256Url, info.mirrorSha256Url]
+        .where((u) => u.isNotEmpty)
+        .toList();
+    Sha256FetchResult? lastError;
+    for (final url in urls) {
+      final r = await _fetchSha256From(url);
+      if (r.value != null) return r;
+      if (r.missing) continue;
+      lastError = r;
+    }
+    return lastError ?? const Sha256FetchResult.missing();
+  }
+
+  static Future<Sha256FetchResult> _fetchSha256From(String url) async {
     try {
-      final res = await _nativeGet(info.sha256Url);
+      final res = await _nativeGet(url);
       final status = res['status'] as int? ?? 0;
       if (status == 404) return const Sha256FetchResult.missing();
       if (status != 200) {
