@@ -48,6 +48,7 @@ class ScanCache {
         // 直接用缓存里的 SongFile，不用再读一遍元数据。
         'allFiles': [for (final s in allSongs) s.toJson()],
       }));
+      await CacheService.enforceTotalLimit();
     } catch (e) { AppLog.warn('scan_cache error', e);
       // 缓存失败不影响主流程
     }

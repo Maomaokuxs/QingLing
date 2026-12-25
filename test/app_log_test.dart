@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/services/app_log.dart';
+import 'package:song_dedup/services/cache_service.dart';
 import 'package:song_dedup/services/diagnostics_service.dart';
 
 void main() {
@@ -67,4 +68,10 @@ void main() {
     expect(text, isNot(contains('某首歌')));
   });
 
+  test('缓存映射裁剪淘汰最旧', () {
+    final map = {for (var i = 0; i < 10; i++) 'k$i': i};
+    final trimmed = CacheService.trimMap(map, 3);
+    expect(trimmed.keys.toList(), ['k7', 'k8', 'k9']);
+    expect(CacheService.trimMap(map, 20).length, 10);
+  });
 }

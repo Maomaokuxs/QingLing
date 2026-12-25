@@ -57,6 +57,8 @@ class SpectralCache {
   }
 
   Future<void> save() async {
+    final trimmed = CacheService.trimMap(_map);
+    if (trimmed.length != _map.length) { _map..clear()..addAll(trimmed); }
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');

@@ -12,6 +12,19 @@ import 'app_log.dart';
 /// - 清除缓存只会让下次扫描变慢（增量变全量），结果完全不受影响。
 /// - 算法改动后需手动清除：旧缓存的分组结果按旧算法算出，不会自动更新。
 class CacheService {
+  /// 单个映射类缓存条数上限（指纹/chroma/频谱/标签），超限淘汰最旧。
+  static const maxEntriesPerCache = 20000;
+
+  /// 五个扫描缓存总量上限，超限按修改时间淘汰最旧的缓存文件。
+  static const maxTotalBytes = 50 * 1024 * 1024;
+
+  /// 映射裁剪：只保留最后插入的 [max] 条（Map 保插入序）。
+  static Map<String, V> trimMap<V>(Map<String, V> map, [int max = maxEntriesPerCache]) {
+    if (map.length <= max) return map;
+    final keys = map.keys.toList();
+    return {for (final k in keys.sublist(keys.length - max)) k: map[k] as V};
+  }
+
   /// 五个扫描缓存统一存放目录：内部文档目录 cache/ 子目录。
   /// 旧位置（文档目录根）的缓存不迁移，启动时清理、重扫重建。
   static Future<Directory> cacheDir() async {
@@ -53,6 +66,31 @@ class CacheService {
       AppLog.warn('cache sizes failed', e);
     }
     return out;
+  }
+
+  /// 总量超限时按修改时间从旧到新删缓存文件，直到回到上限内。
+  /// 缓存可重建，删除只让下次扫描变慢，不影响结果。
+  static Future<void> enforceTotalLimit({int limit = maxTotalBytes}) async {
+    try {
+      final dir = await cacheDir();
+      final files = <File>[];
+      var total = 0;
+      for (final n in _names) {
+        final f = File('${dir.path}/$n');
+        if (await f.exists()) { files.add(f); total += await f.length(); }
+      }
+      if (total <= limit) return;
+      files.sort((a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()));
+      for (final f in files) {
+        if (total <= limit) break;
+        final len = await f.length();
+        await f.delete();
+        total -= len;
+        AppLog.warn('cache evicted over limit: ${f.path.split('/').last} $len bytes');
+      }
+    } catch (e) {
+      AppLog.warn('cache enforce limit failed', e);
+    }
   }
 
   static Future<int> sizeBytes() async {

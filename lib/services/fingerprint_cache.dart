@@ -10,7 +10,7 @@ import 'app_log.dart';
 /// 一定有效，直接复用，避免每次扫描重算几千个文件的哈希。
 class FingerprintCache {
   static const _fileName = 'fingerprint_cache.json';
-  static const _maxEntries = 20000;
+  static const _maxEntries = CacheService.maxEntriesPerCache;
 
   final Map<String, _Entry> _entries = {};
   bool _dirty = false;
