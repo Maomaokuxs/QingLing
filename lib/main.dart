@@ -40,24 +40,26 @@ final ValueNotifier<int> trashRetentionDaysNotifier = ValueNotifier(30);
 /// 启动时检查更新：默认开启。有新版时启动后弹更新提示；关闭则不检查、不提示。
 final ValueNotifier<bool> updateCheckOnStartupNotifier = ValueNotifier(true);
 
+bool _settingsListenersAttached = false;
+
+/// 备份恢复后重载设置状态，使导入的设置立即生效。
+Future<void> reloadSettings() => _loadSettings();
+
 Future<void> _loadSettings() async {
   final prefs = await SharedPreferences.getInstance();
-  final fp = prefs.getBool('fingerprint_enabled');
-  if (fp != null) fingerprintEnabledNotifier.value = fp;
-  final cl = prefs.getBool('crosslingual_enabled');
-  if (cl != null) crossLingualEnabledNotifier.value = cl;
+  fingerprintEnabledNotifier.value =
+      prefs.getBool('fingerprint_enabled') ?? true;
+  crossLingualEnabledNotifier.value =
+      prefs.getBool('crosslingual_enabled') ?? false;
   includeShortSongsNotifier.value =
       prefs.getBool('include_short_songs') ?? false;
   spectralEnabledNotifier.value =
       prefs.getBool('spectral_enabled') ?? false;
-  final tm = prefs.getString('theme_mode');
-  if (tm != null) {
-    themeModeNotifier.value = switch (tm) {
-      'light' => ThemeMode.light,
-      'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
-    };
-  }
+  themeModeNotifier.value = switch (prefs.getString('theme_mode')) {
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
   // 新 key 优先；没有则从老版本 key 迁移
   if (prefs.containsKey('scan_all_dirs')) {
     scanAllDirsNotifier.value = prefs.getBool('scan_all_dirs') ?? true;
@@ -78,22 +80,27 @@ Future<void> _loadSettings() async {
     if (oldDirs.isNotEmpty) {
       scanAllDirsNotifier.value = false;
       scanDirsNotifier.value = oldDirs;
+    } else {
+      scanAllDirsNotifier.value = true;
+      scanDirsNotifier.value = [];
     }
     await prefs.remove('scan_dirs');
     await prefs.remove('excluded_dirs');
   }
   final kb = prefs.getInt('keep_best');
-  if (kb != null && kb >= 1 && kb <= 3) keepBestNotifier.value = kb;
+  keepBestNotifier.value = (kb != null && kb >= 1 && kb <= 3) ? kb : 1;
   final kr = prefs.getString('keep_rule');
-  if (kr == 'lossless' || kr == 'dir') keepRuleNotifier.value = kr!;
+  keepRuleNotifier.value = (kr == 'lossless' || kr == 'dir') ? kr! : 'quality';
   keepDirNotifier.value = prefs.getString('keep_dir') ?? '';
   autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
   final asd = prefs.getInt('auto_scan_days');
-  if (asd == 7 || asd == 14 || asd == 30) autoScanDaysNotifier.value = asd!;
+  autoScanDaysNotifier.value = (asd == 7 || asd == 14 || asd == 30) ? asd! : 7;
   final tr = prefs.getInt('trash_retention_days');
-  if (tr != null && tr >= 0) trashRetentionDaysNotifier.value = tr;
+  trashRetentionDaysNotifier.value = (tr != null && tr >= 0) ? tr : 30;
   updateCheckOnStartupNotifier.value =
       prefs.getBool('update_check_on_startup') ?? true;
+  if (_settingsListenersAttached) return;
+  _settingsListenersAttached = true;
   fingerprintEnabledNotifier.addListener(() {
     SharedPreferences.getInstance().then((p) => p.setBool('fingerprint_enabled', fingerprintEnabledNotifier.value));
   });

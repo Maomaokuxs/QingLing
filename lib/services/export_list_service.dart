@@ -162,6 +162,9 @@ class ExportListService {
     }
   }
 
+  /// 备份恢复：整表写入清单记录。
+  static Future<void> writeAll(List<ExportList> lists) => _write(lists);
+
   /// 删除一条清单。
   static Future<void> delete(String id) async {
     final all = await loadAll();
@@ -172,6 +175,7 @@ class ExportListService {
   static Future<void> _write(List<ExportList> lists) async {
     try {
       final f = await _file();
+      await f.parent.create(recursive: true);
       await f.writeAsString(jsonEncode({
         'version': 1,
         'lists': lists.map((e) => e.toJson()).toList(),

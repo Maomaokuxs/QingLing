@@ -1,5 +1,6 @@
 import '../models/duplicate_group.dart';
 import '../services/app_version.dart';
+import '../services/backup_service.dart';
 import '../services/cache_service.dart';
 import '../services/data_dir_service.dart';
 import 'package:file_picker/file_picker.dart';
@@ -97,6 +98,7 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       const _DataDirTile(),
+                      const _BackupTile(),
                       _Row(
                         title: '目录统计',
                         subtitle: '按目录查看重复文件的分布与占用空间',
@@ -991,6 +993,182 @@ class _DataDirTileState extends State<_DataDirTile> {
       subtitle: _busy
           ? '正在搬移…'
           : '回收站、备份、清单存放位置：${_path ?? '…'}，卸载不丢',
+      onTap: _onTap,
+    );
+  }
+}
+
+/// 备份与恢复行：标准备份单 JSON，存数据目录/备份/。
+class _BackupTile extends StatefulWidget {
+  const _BackupTile();
+
+  @override
+  State<_BackupTile> createState() => _BackupTileState();
+}
+
+class _BackupTileState extends State<_BackupTile> {
+  bool _busy = false;
+
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> _export() async {
+    setState(() => _busy = true);
+    try {
+      final path = await BackupService.exportBackup();
+      _snack('备份已保存到 $path');
+    } on BackupException catch (e) {
+      _snack(e.message);
+    } catch (_) {
+      _snack('备份失败');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _confirmImport(String raw, String sourceName) async {
+    final Map<String, dynamic> data;
+    try {
+      data = BackupService.parseBackup(raw);
+    } on BackupException catch (e) {
+      _snack(e.message);
+      return;
+    }
+    if (!mounted) return;
+    final exportedAt = data['exportedAt'] as String? ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('恢复备份'),
+        content: Text(
+          '备份文件：$sourceName\n'
+          '${exportedAt.isEmpty ? '' : '导出时间：${exportedAt.replaceFirst('T', ' ').split('.').first}\n'}'
+          '\n恢复会覆盖当前设置与忽略分组；'
+          '导出清单与回收站记录会与现有记录合并。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('恢复'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final r = await BackupService.importBackup(data);
+      await reloadSettings();
+      _snack('恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
+          '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
+          '${r.note == null ? '' : '。${r.note}'}');
+    } on BackupException catch (e) {
+      _snack(e.message);
+    } catch (_) {
+      _snack('恢复失败，当前数据未修改');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _importFromList() async {
+    final names = await BackupService.listBackups();
+    if (!mounted) return;
+    if (names.isEmpty) {
+      _snack('备份目录里还没有备份文件');
+      return;
+    }
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('选择备份文件'),
+        children: [
+          for (final n in names)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(c, n),
+              child: Text(n),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      final raw = await BackupService.readBackup(picked);
+      await _confirmImport(raw, picked);
+    } on BackupException catch (e) {
+      _snack(e.message);
+    }
+  }
+
+  Future<void> _importFromFile() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    final path = result?.files.single.path;
+    if (path == null || !mounted) return;
+    try {
+      final raw = await BackupService.readBackupFile(path);
+      await _confirmImport(raw, path.split('/').last);
+    } on BackupException catch (e) {
+      _snack(e.message);
+    }
+  }
+
+  Future<void> _onTap() async {
+    if (_busy) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('备份与恢复'),
+        content: const Text(
+          '备份包含全部设置、忽略分组、导出清单与回收站记录，'
+          '存放在数据目录的备份子目录中。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, 'file'),
+            child: const Text('选择文件恢复'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, 'list'),
+            child: const Text('从备份恢复'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, 'export'),
+            child: const Text('导出备份'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'export':
+        await _export();
+      case 'list':
+        await _importFromList();
+      case 'file':
+        await _importFromFile();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _Row(
+      title: '备份与恢复',
+      subtitle: _busy ? '正在处理…' : '导出或恢复设置、忽略分组、清单与回收站记录',
       onTap: _onTap,
     );
   }

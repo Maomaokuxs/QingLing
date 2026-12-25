@@ -257,6 +257,28 @@ class TrashService {
     return list.map(TrashRecord.fromJson).toList();
   }
 
+  /// 备份恢复：合并回收站记录，按文件名+时间去重，返回新增条数。
+  /// 音频文件不在本机的记录也保留，界面已有缺失处理。
+  static Future<int> mergeRecords(List<TrashRecord> incoming) async {
+    if (incoming.isEmpty) return 0;
+    final (:store, :sub) = await _ctx();
+    await store.ensureStructure();
+    final existing = await _readLogRaw(store, sub);
+    String keyOf(Map<String, dynamic> r) =>
+        '${(r['trashPath'] as String).split('/').last}|${r['time']}';
+    final known = existing.map(keyOf).toSet();
+    var added = 0;
+    for (final r in incoming) {
+      final j = r.toJson();
+      if (known.add(keyOf(j))) {
+        existing.add(j);
+        added++;
+      }
+    }
+    if (added > 0) await _writeLogRaw(store, sub, existing);
+    return added;
+  }
+
   static Future<bool> restoreOne(TrashRecord r) async {
     try {
       final (:store, :sub) = await _ctx();
