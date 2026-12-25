@@ -38,6 +38,9 @@ class MainActivity : FlutterActivity() {
     private val deleteRequestCode = 1001
     // Lyrico 外部编辑的 requestCode 与待回传结果
     private val editRequestCode = 1002
+    // 数据目录选择器 requestCode 与待回传结果
+    private val pickDirRequestCode = 1003
+    private var pendingPickResult: MethodChannel.Result? = null
     private var pendingEditResult: MethodChannel.Result? = null
     // 文件系统直扫认的音频扩展名（与 Dart 层 audioExts 保持一致）
     private val fsAudioExts = setOf(
@@ -330,6 +333,89 @@ class MainActivity : FlutterActivity() {
 
         // Update channel: 原生下载 APK（走 HttpURLConnection，与 httpGet 同理）。
         updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/update")
+
+        // DataDir channel: 统一存放结构（回收站/备份/清单）读写。
+        // 默认根 Download/清聆 走 MediaStore，自定义根走 SAF，见 DataDir.kt。
+        // 文件操作可能拷大文件，全部放后台线程，结果回主线程。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/datadir")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "pickDirectory") {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                        )
+                    }
+                    try {
+                        startActivityForResult(intent, pickDirRequestCode)
+                        pendingPickResult = result
+                    } catch (e: Exception) {
+                        result.error("PICK_ERROR", e.message, null)
+                    }
+                    return@setMethodCallHandler
+                }
+                Thread {
+                    val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                    fun reply(value: Any?) = mainHandler.post { result.success(value) }
+                    try {
+                        @Suppress("UNCHECKED_CAST")
+                        val root = DataDir.parseRoot(
+                            call.argument<Map<String, Any?>>("root")
+                        )
+                        val sub = call.argument<String>("sub") ?: ""
+                        val name = call.argument<String>("name") ?: ""
+                        when (call.method) {
+                            "ensureStructure" -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val subs = call.argument<List<String>>("subs") ?: emptyList()
+                                reply(DataDir.ensureStructure(this, root, subs))
+                            }
+                            "writeText" -> reply(
+                                DataDir.writeText(
+                                    this, root, sub, name,
+                                    call.argument<String>("content") ?: ""
+                                )
+                            )
+                            "readText" -> reply(DataDir.readText(this, root, sub, name))
+                            "copyIn" -> reply(
+                                DataDir.copyIn(
+                                    this, root, sub, name,
+                                    call.argument<String>("srcPath") ?: ""
+                                )
+                            )
+                            "copyOut" -> reply(
+                                DataDir.copyOut(
+                                    this, root, sub, name,
+                                    call.argument<String>("destPath") ?: ""
+                                )
+                            )
+                            "delete" -> reply(DataDir.delete(this, root, sub, name))
+                            "exists" -> reply(DataDir.exists(this, root, sub, name))
+                            "sizeOf" -> reply(DataDir.sizeOf(this, root, sub, name))
+                            "list" -> reply(DataDir.list(this, root, sub))
+                            "moveBetween" -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val from = DataDir.parseRoot(
+                                    call.argument<Map<String, Any?>>("from")
+                                )
+                                @Suppress("UNCHECKED_CAST")
+                                val to = DataDir.parseRoot(
+                                    call.argument<Map<String, Any?>>("to")
+                                )
+                                @Suppress("UNCHECKED_CAST")
+                                val subs = call.argument<List<String>>("subs") ?: emptyList()
+                                reply(DataDir.moveBetween(this, from, to, subs))
+                            }
+                            else -> mainHandler.post { result.notImplemented() }
+                        }
+                    } catch (e: Exception) {
+                        mainHandler.post { result.error("DATADIR_ERROR", e.message, null) }
+                    }
+                }.start()
+            }
+
         updateChannel?.setMethodCallHandler { call, result ->
             if (call.method == "downloadFile") {
                 val url = call.argument<String>("url")
@@ -541,6 +627,8 @@ class MainActivity : FlutterActivity() {
             if (!dir.exists() || !dir.isDirectory) return
             val canon = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
             if (!visited.add(canon)) return
+            // 带 .nomedia 的目录不扫（数据目录回收站等，避免删掉的歌被扫回来）
+            if (java.io.File(dir, ".nomedia").exists()) return
             val list = dir.listFiles() ?: return
             for (f in list) {
                 try {
@@ -1486,6 +1574,27 @@ class MainActivity : FlutterActivity() {
                 pendingEditResult?.success(mapOf("saved" to false))
             }
             pendingEditResult = null
+        } else if (requestCode == pickDirRequestCode) {
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+                pendingPickResult?.success(
+                    mapOf(
+                        "uri" to uri.toString(),
+                        "path" to DataDir.displayPathForTree(uri)
+                    )
+                )
+            } else {
+                pendingPickResult?.success(null)
+            }
+            pendingPickResult = null
         }
     }
 }
