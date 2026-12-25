@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/settings_service.dart';
 import '../models/duplicate_group.dart';
@@ -21,6 +20,7 @@ import 'all_songs_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 import '../services/app_log.dart';
+import '../services/native_channels.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -49,8 +49,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // 试听
   final AudioPlayer _player = AudioPlayer();
   final ValueNotifier<double> _playProgress = ValueNotifier(0);
-  // 调试通道：自动化测试用广播触发扫描，不影响正常使用
-  static const _debugChannel = MethodChannel('song_dedup/debug');
+  // 调试触发扫描走 SystemChannel 的 startScan 回调（自动化测试用广播）。
   String? _playingPath;
   Timer? _previewTimer;
 
@@ -78,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (p > 1) p = 1;
       _playProgress.value = p;
     });
-    _debugChannel.setMethodCallHandler((call) async {
+    SystemChannel.channel.setMethodCallHandler((call) async {
       if (call.method == 'startScan' && !scanning && mounted) {
         await coordinator.scan();
       }

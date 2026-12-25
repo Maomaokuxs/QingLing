@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app_version.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// 一条可用更新：对应 GitHub 上最新 release 里的 APK 资源。
 class UpdateInfo {
@@ -147,7 +148,6 @@ class UpdateCheckResult {
 class UpdateService {
   static const _latestUrl =
       'https://api.github.com/repos/Maomaokuxs/QingLing/releases/latest';
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// Gitee 镜像仓库：只放 update.json/changelog.json 与 Release 附件。
   static const giteeRawBase =
@@ -229,7 +229,7 @@ class UpdateService {
     String url, {
     bool followRedirects = true,
   }) async {
-    final res = await _ch.invokeMethod<Map<dynamic, dynamic>>(
+    final res = await UpdateChannel.channel.invokeMethod<Map<dynamic, dynamic>>(
       'httpGet',
       {'url': url, 'followRedirects': followRedirects},
     );
@@ -589,7 +589,6 @@ class UpdateService {
   /// 走原生 HttpURLConnection（与检查更新同理，Dart HttpClient 解析不到）。
   /// [onProgress] 回调（已收字节，总字节；总字节未知时为 -1）。
   /// 取消用 [cancelDownload]，不再传 HttpClient。
-  static const _updateCh = MethodChannel('song_dedup/update');
 
   static Future<String> downloadApk(
     String url,
@@ -597,7 +596,7 @@ class UpdateService {
   ) async {
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/qingling-update.apk');
-    _updateCh.setMethodCallHandler((call) async {
+    UpdateChannel.channel.setMethodCallHandler((call) async {
       if (call.method == 'downloadProgress') {
         final args = call.arguments as Map<dynamic, dynamic>;
         final received = (args['received'] as num?)?.toInt() ?? 0;
@@ -606,14 +605,14 @@ class UpdateService {
       }
     });
     try {
-      final path = await _updateCh.invokeMethod<String>(
+      final path = await UpdateChannel.channel.invokeMethod<String>(
         'downloadFile',
         {'url': url, 'destPath': file.path},
       );
       if (path == null || path.isEmpty) throw Exception('下载失败');
       return path;
     } finally {
-      _updateCh.setMethodCallHandler(null);
+      UpdateChannel.channel.setMethodCallHandler(null);
     }
   }
 
@@ -633,7 +632,7 @@ class UpdateService {
   /// 取消正在进行的原生下载。
   static Future<void> cancelDownload() async {
     try {
-      await _updateCh.invokeMethod<bool>('cancelDownload');
+      await UpdateChannel.channel.invokeMethod<bool>('cancelDownload');
     } catch (e) { AppLog.warn('update_service ignored error', e); }
   }
 
@@ -641,7 +640,7 @@ class UpdateService {
   /// 首次安装需用户在系统提示里允许「安装未知应用」。
   static Future<bool> installApk(String path) async {
     try {
-      final ok = await _ch.invokeMethod<bool>('installApk', {'path': path});
+      final ok = await UpdateChannel.channel.invokeMethod<bool>('installApk', {'path': path});
       return ok ?? false;
     } catch (e) { AppLog.warn('update_service error', e);
       return false;

@@ -1,4 +1,4 @@
-import 'package:flutter/services.dart';
+import 'package:song_dedup/services/native_channels.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -6,7 +6,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('debug native error', (tester) async {
-    const ch = MethodChannel('song_dedup/scanner');
+    const ch = ScanChannel.channel;
     try {
       final r = await ch.invokeMethod(
           'audioFingerprint', {'id': 6035, 'path': '/sdcard/Music/testsongA.wav'});

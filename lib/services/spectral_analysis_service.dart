@@ -1,5 +1,5 @@
-import 'package:flutter/services.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// 频谱截止分析：假无损检测。
 ///
@@ -13,7 +13,6 @@ import 'app_log.dart';
 /// 256k/320k 的漏掉也无妨（本身已是高音质，错留的代价小）；
 /// 而个别母带在 20kHz 附近做温和低通的真无损也不会被误判。
 class SpectralAnalysisService {
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// 无损扩展名才做分析。m4a 可能是 ALAC 也可能是 AAC，暂不做。
   static const losslessExts = {'flac', 'wav', 'aiff', 'aif', 'ape'};
@@ -24,7 +23,7 @@ class SpectralAnalysisService {
   /// 分析一个文件，失败返回 null。成功时为截止频率与采样率。
   static Future<SpectralResult?> analyze(int id, String path) async {
     try {
-      final r = await _ch
+      final r = await ScanChannel.channel
           .invokeMethod('spectralCutoff', {'id': id, 'path': path}).timeout(
               const Duration(seconds: 45));
       final m = Map<String, dynamic>.from(r as Map);

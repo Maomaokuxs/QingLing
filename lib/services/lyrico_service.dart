@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../models/song_file.dart';
+import 'native_channels.dart';
 
 /// 调 Lyrico 外部编辑（改标签、歌词、封面）的结果。
 enum LyricoEditResult {
@@ -19,7 +20,6 @@ enum LyricoEditResult {
 /// content URI + 读写授权。Lyrico 保存后返回 RESULT_OK，未保存返回
 /// RESULT_CANCELED。原生在 onActivityResult 里把结果回传给这里的 await。
 class LyricoService {
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// Lyrico GitHub releases（未安装时引导下载）。
   static const releaseUrl = 'https://github.com/Replica0110/Lyrico/releases';
@@ -27,7 +27,7 @@ class LyricoService {
   /// 打开 Lyrico 单曲编辑页。返回保存与否；未安装时返回 notInstalled。
   static Future<LyricoEditResult> editSong(SongFile song) async {
     try {
-      final res = await _ch.invokeMethod<Map<dynamic, dynamic>>(
+      final res = await SystemChannel.channel.invokeMethod<Map<dynamic, dynamic>>(
         'editWithLyrico',
         {'id': song.id, 'path': song.path},
       );
@@ -41,6 +41,6 @@ class LyricoService {
 
   /// 用系统浏览器打开一个链接（未安装 Lyrico 时引导下载）。
   static Future<void> openUrl(String url) async {
-    await _ch.invokeMethod('openUrl', {'url': url});
+    await SystemChannel.channel.invokeMethod('openUrl', {'url': url});
   }
 }

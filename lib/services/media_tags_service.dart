@@ -1,19 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'cache_service.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 /// 封面/歌词检测服务：native 查内嵌封面 + 同名 .lrc，结果按 path+size+mtime 缓存。
 class MediaTagsService {
-  static const _ch = MethodChannel('song_dedup/scanner');
 
   /// 返回 {'hasCover': bool, 'hasLyrics': bool}，失败返回 null
   static Future<Map<String, bool>?> checkTags(
       int id, String path) async {
     try {
-      final r = await _ch
+      final r = await ScanChannel.channel
           .invokeMethod('mediaTags', {'id': id, 'path': path}).timeout(
               const Duration(seconds: 15));
       final m = Map<String, dynamic>.from(r as Map);

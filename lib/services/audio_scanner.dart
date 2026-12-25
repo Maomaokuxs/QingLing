@@ -1,12 +1,11 @@
-import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'settings_service.dart';
 import '../models/song_file.dart';
 import 'data_dir.dart';
 import 'app_log.dart';
+import 'native_channels.dart';
 
 class AudioScanner {
-  static const _channel = MethodChannel('song_dedup/scanner');
 
   /// 短音频纳入判定：无时长永不纳入；30 秒以下仅开关打开时纳入。
   static bool shouldIncludeDuration(int durationMs, bool includeShort) =>
@@ -48,7 +47,7 @@ class AudioScanner {
 
     // 原生进度回调：querySongsFromFs 在后台线程处理文件时定期上报。
     if (onMediaProgress != null) {
-      _channel.setMethodCallHandler((call) async {
+      ScanChannel.channel.setMethodCallHandler((call) async {
         if (call.method == 'scanProgress') {
           final args = Map<String, dynamic>.from(call.arguments as Map);
           final stage = (args['stage'] as String?) ?? 'meta';
@@ -78,18 +77,18 @@ class AudioScanner {
           cached[e.key] = [e.value.dateModified, e.value.sizeBytes];
         }
       }
-      raw = await _channel.invokeMethod('querySongsFromFs', {
+      raw = await ScanChannel.channel.invokeMethod('querySongsFromFs', {
         'dirs': dirs,
         'cached': cached,
         'expectedTotal': cachedSongs?.length ?? 0,
       });
     } catch (e) { AppLog.warn('audio_scanner error', e);
       // 回退：MediaStore 查询
-      raw = await _channel.invokeMethod('querySongs');
+      raw = await ScanChannel.channel.invokeMethod('querySongs');
     } finally {
       // 进度回调只在本次扫描内有效，避免旧 handler 残留
       if (onMediaProgress != null) {
-        _channel.setMethodCallHandler(null);
+        ScanChannel.channel.setMethodCallHandler(null);
       }
     }
     final result = <SongFile>[];

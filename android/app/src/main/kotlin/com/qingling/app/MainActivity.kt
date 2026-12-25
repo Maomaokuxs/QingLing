@@ -46,15 +46,15 @@ class MainActivity : FlutterActivity() {
     private val fsAudioExts = setOf(
         "mp3", "flac", "wav", "m4a", "aac", "ogg", "wma", "opus", "aiff", "mp2"
     )
-    private var debugChannel: MethodChannel? = null
+    private var systemChannel: MethodChannel? = null
     private var updateChannel: MethodChannel? = null
     @Volatile private var downloadCancelled = false
     private val debugReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 "com.qingling.app.DEBUG_SCAN" -> {
-                    Log.d("song_dedup", "DEBUG_SCAN received, channel=${if (debugChannel == null) "null" else "ok"}")
-                    debugChannel?.invokeMethod("startScan", null)
+                    Log.d("song_dedup", "DEBUG_SCAN received, channel=${if (systemChannel == null) "null" else "ok"}")
+                    systemChannel?.invokeMethod("startScan", null)
                 }
             }
         }
@@ -184,10 +184,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
 
-        // Debug channel: automation can trigger a scan with
-        // `adb shell am broadcast -a com.qingling.app.DEBUG_SCAN`
-        debugChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/debug")
+        // System channel: 数据目录读写与目录选择、打开链接、Lyrico
+        // 外部编辑；调试广播触发扫描也经这条通道回调 Dart（startScan），
+        // 自动化可用 `adb shell am broadcast -a com.qingling.app.DEBUG_SCAN`。
+        systemChannel = MethodChannel(messenger, NativeChannels.SYSTEM)
         val debugFilter = IntentFilter().apply {
             addAction("com.qingling.app.DEBUG_SCAN")
         }
@@ -196,226 +198,197 @@ class MainActivity : FlutterActivity() {
         } else {
             registerReceiver(debugReceiver, debugFilter)
         }
-
-        // Scanner channel（存引用，供后台扫描线程上报进度）
-        val scannerChannel =
-            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/scanner")
-        scannerChannel
-            .setMethodCallHandler { call, result ->
-                if (call.method == "querySongs") {
-                    querySongs(result)
-                } else if (call.method == "querySongsFromFs") {
-                    @Suppress("UNCHECKED_CAST")
-                    val dirs = (call.argument<List<String>>("dirs") ?: emptyList())
-                    @Suppress("UNCHECKED_CAST")
-                    val cached = (call.argument<Map<String, List<Int>>>("cached")
-                        ?: emptyMap())
-                    val expectedTotal =
-                        (call.argument<Int>("expectedTotal") ?: 0)
-                    querySongsFromFs(dirs, cached, expectedTotal, scannerChannel, result)
-                } else if (call.method == "audioDetails") {
-                    val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        audioDetails(id, path, result)
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "queryLrcFiles") {
-                    queryLrcFiles(result)
-                } else if (call.method == "fileContentHash") {
-                    val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        fileContentHash(id, path, result)
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "deleteLrcFiles") {
-                    val ids = (call.argument<List<Number>>("ids") ?: emptyList()).map { it.toLong() }
-                    val paths = (call.argument<List<String>>("paths") ?: emptyList())
-                    deleteLrcFiles(ids, paths, result)
-                } else if (call.method == "mediaTags") {
-                    val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        mediaTags(id, path, result)
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "chromaFingerprint") {
-                    val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        chromaFingerprint(id, path, result)
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "spectralCutoff") {
-                    val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        spectralCutoff(id, path, result)
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "shareText") {
-                    val text = call.argument<String>("text")
-                    val title = call.argument<String>("title") ?: "分享"
-                    if (text != null) {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, text)
-                        }
-                        startActivity(Intent.createChooser(intent, title))
+        systemChannel?.setMethodCallHandler { call, result ->
+            if (call.method == "pickDirectory") {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    )
+                }
+                try {
+                    startActivityForResult(intent, pickDirRequestCode)
+                    pendingPickResult = result
+                } catch (e: Exception) {
+                    result.error("PICK_ERROR", e.message, null)
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "editWithLyrico") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                editWithLyrico(id, path, result)
+                return@setMethodCallHandler
+            }
+            if (call.method == "openUrl") {
+                val url = call.argument<String>("url")
+                if (url != null) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         result.success(true)
-                    } else {
-                        result.error("ARG_ERROR", "text null", null)
-                    }
-                } else if (call.method == "scanFile") {
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        MediaScannerConnection.scanFile(this, arrayOf(path), null) { _, uri ->
-                            // 确保 MediaStore 已入庫再返回，避免恢复后立即扫描扫不到
-                            result.success(uri != null)
-                        }
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "installApk") {
-                    val path = call.argument<String>("path")
-                    if (path != null) {
-                        result.success(installApk(path))
-                    } else {
-                        result.error("ARG_ERROR", "path null", null)
-                    }
-                } else if (call.method == "httpGet") {
-                    val url = call.argument<String>("url")
-                    val followRedirects = call.argument<Boolean>("followRedirects") ?: true
-                    if (url != null) {
-                        httpGet(url, followRedirects, result)
-                    } else {
-                        result.error("ARG_ERROR", "url null", null)
-                    }
-                } else if (call.method == "editWithLyrico") {
-                    val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val path = call.argument<String>("path")
-                    editWithLyrico(id, path, result)
-                } else if (call.method == "openUrl") {
-                    val url = call.argument<String>("url")
-                    if (url != null) {
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            result.success(true)
-                        } catch (e: Exception) {
-                            result.error("OPEN_URL_ERROR", e.message, null)
-                        }
-                    } else {
-                        result.error("ARG_ERROR", "url null", null)
+                    } catch (e: Exception) {
+                        result.error("OPEN_URL_ERROR", e.message, null)
                     }
                 } else {
-                    result.notImplemented()
+                    result.error("ARG_ERROR", "url null", null)
                 }
+                return@setMethodCallHandler
             }
+            // 数据目录文件操作可能拷大文件，全部放后台线程，结果回主线程。
+            // 默认根 Download/清聆 走 MediaStore，自定义根走 SAF，见 DataDir.kt。
+            Thread {
+                val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                fun reply(value: Any?) = mainHandler.post { result.success(value) }
+                try {
+                    @Suppress("UNCHECKED_CAST")
+                    val root = DataDir.parseRoot(
+                        call.argument<Map<String, Any?>>("root")
+                    )
+                    val sub = call.argument<String>("sub") ?: ""
+                    val name = call.argument<String>("name") ?: ""
+                    when (call.method) {
+                        "ensureStructure" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val subs = call.argument<List<String>>("subs") ?: emptyList()
+                            reply(DataDir.ensureStructure(this, root, subs))
+                        }
+                        "writeText" -> reply(
+                            DataDir.writeText(
+                                this, root, sub, name,
+                                call.argument<String>("content") ?: ""
+                            )
+                        )
+                        "readText" -> reply(DataDir.readText(this, root, sub, name))
+                        "copyIn" -> reply(
+                            DataDir.copyIn(
+                                this, root, sub, name,
+                                call.argument<String>("srcPath") ?: ""
+                            )
+                        )
+                        "copyOut" -> reply(
+                            DataDir.copyOut(
+                                this, root, sub, name,
+                                call.argument<String>("destPath") ?: ""
+                            )
+                        )
+                        "delete" -> reply(DataDir.delete(this, root, sub, name))
+                        "exists" -> reply(DataDir.exists(this, root, sub, name))
+                        "sizeOf" -> reply(DataDir.sizeOf(this, root, sub, name))
+                        "list" -> reply(DataDir.list(this, root, sub))
+                        "moveBetween" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val from = DataDir.parseRoot(
+                                call.argument<Map<String, Any?>>("from")
+                            )
+                            @Suppress("UNCHECKED_CAST")
+                            val to = DataDir.parseRoot(
+                                call.argument<Map<String, Any?>>("to")
+                            )
+                            @Suppress("UNCHECKED_CAST")
+                            val subs = call.argument<List<String>>("subs") ?: emptyList()
+                            reply(DataDir.moveBetween(this, from, to, subs))
+                        }
+                        else -> mainHandler.post { result.notImplemented() }
+                    }
+                } catch (e: Exception) {
+                    mainHandler.post { result.error("DATADIR_ERROR", e.message, null) }
+                }
+            }.start()
+        }
 
-        // Delete channel
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/delete")
+        // Scan channel（存引用，供后台扫描线程上报进度）
+        val scannerChannel = MethodChannel(messenger, NativeChannels.SCAN)
+        scannerChannel.setMethodCallHandler { call, result ->
+            if (call.method == "querySongs") {
+                querySongs(result)
+            } else if (call.method == "querySongsFromFs") {
+                @Suppress("UNCHECKED_CAST")
+                val dirs = (call.argument<List<String>>("dirs") ?: emptyList())
+                @Suppress("UNCHECKED_CAST")
+                val cached = (call.argument<Map<String, List<Int>>>("cached")
+                    ?: emptyMap())
+                val expectedTotal =
+                    (call.argument<Int>("expectedTotal") ?: 0)
+                querySongsFromFs(dirs, cached, expectedTotal, scannerChannel, result)
+            } else if (call.method == "audioDetails") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    audioDetails(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "queryLrcFiles") {
+                queryLrcFiles(result)
+            } else if (call.method == "fileContentHash") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    fileContentHash(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "mediaTags") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    mediaTags(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "chromaFingerprint") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    chromaFingerprint(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "spectralCutoff") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    spectralCutoff(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "scanFile") {
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    MediaScannerConnection.scanFile(this, arrayOf(path), null) { _, uri ->
+                        // 确保 MediaStore 已入庫再返回，避免恢复后立即扫描扫不到
+                        result.success(uri != null)
+                    }
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else {
+                result.notImplemented()
+            }
+        }
+
+        // Delete channel: 歌曲与 LRC 删除（系统确认结果经 onActivityResult 回传）
+        MethodChannel(messenger, NativeChannels.DELETE)
             .setMethodCallHandler { call, result ->
                 if (call.method == "deleteSongs") {
                     @Suppress("UNCHECKED_CAST")
                     val ids = (call.argument<List<Int>>("ids") ?: emptyList())
                     val paths = (call.argument<List<String>>("paths") ?: emptyList())
                     handleDelete(ids, paths, result)
+                } else if (call.method == "deleteLrcFiles") {
+                    val ids = (call.argument<List<Number>>("ids") ?: emptyList()).map { it.toLong() }
+                    val paths = (call.argument<List<String>>("paths") ?: emptyList())
+                    deleteLrcFiles(ids, paths, result)
                 } else {
                     result.notImplemented()
                 }
             }
 
-        // Update channel: 原生下载 APK（走 HttpURLConnection，与 httpGet 同理）。
-        updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/update")
-
-        // DataDir channel: 统一存放结构（回收站/备份/清单）读写。
-        // 默认根 Download/清聆 走 MediaStore，自定义根走 SAF，见 DataDir.kt。
-        // 文件操作可能拷大文件，全部放后台线程，结果回主线程。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "song_dedup/datadir")
-            .setMethodCallHandler { call, result ->
-                if (call.method == "pickDirectory") {
-                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                        addFlags(
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                        )
-                    }
-                    try {
-                        startActivityForResult(intent, pickDirRequestCode)
-                        pendingPickResult = result
-                    } catch (e: Exception) {
-                        result.error("PICK_ERROR", e.message, null)
-                    }
-                    return@setMethodCallHandler
-                }
-                Thread {
-                    val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                    fun reply(value: Any?) = mainHandler.post { result.success(value) }
-                    try {
-                        @Suppress("UNCHECKED_CAST")
-                        val root = DataDir.parseRoot(
-                            call.argument<Map<String, Any?>>("root")
-                        )
-                        val sub = call.argument<String>("sub") ?: ""
-                        val name = call.argument<String>("name") ?: ""
-                        when (call.method) {
-                            "ensureStructure" -> {
-                                @Suppress("UNCHECKED_CAST")
-                                val subs = call.argument<List<String>>("subs") ?: emptyList()
-                                reply(DataDir.ensureStructure(this, root, subs))
-                            }
-                            "writeText" -> reply(
-                                DataDir.writeText(
-                                    this, root, sub, name,
-                                    call.argument<String>("content") ?: ""
-                                )
-                            )
-                            "readText" -> reply(DataDir.readText(this, root, sub, name))
-                            "copyIn" -> reply(
-                                DataDir.copyIn(
-                                    this, root, sub, name,
-                                    call.argument<String>("srcPath") ?: ""
-                                )
-                            )
-                            "copyOut" -> reply(
-                                DataDir.copyOut(
-                                    this, root, sub, name,
-                                    call.argument<String>("destPath") ?: ""
-                                )
-                            )
-                            "delete" -> reply(DataDir.delete(this, root, sub, name))
-                            "exists" -> reply(DataDir.exists(this, root, sub, name))
-                            "sizeOf" -> reply(DataDir.sizeOf(this, root, sub, name))
-                            "list" -> reply(DataDir.list(this, root, sub))
-                            "moveBetween" -> {
-                                @Suppress("UNCHECKED_CAST")
-                                val from = DataDir.parseRoot(
-                                    call.argument<Map<String, Any?>>("from")
-                                )
-                                @Suppress("UNCHECKED_CAST")
-                                val to = DataDir.parseRoot(
-                                    call.argument<Map<String, Any?>>("to")
-                                )
-                                @Suppress("UNCHECKED_CAST")
-                                val subs = call.argument<List<String>>("subs") ?: emptyList()
-                                reply(DataDir.moveBetween(this, from, to, subs))
-                            }
-                            else -> mainHandler.post { result.notImplemented() }
-                        }
-                    } catch (e: Exception) {
-                        mainHandler.post { result.error("DATADIR_ERROR", e.message, null) }
-                    }
-                }.start()
-            }
-
+        // Update channel: 原生 HTTP GET、下载 APK（走 HttpURLConnection）、
+        // 取消下载与调系统安装器。
+        updateChannel = MethodChannel(messenger, NativeChannels.UPDATE)
         updateChannel?.setMethodCallHandler { call, result ->
             if (call.method == "downloadFile") {
                 val url = call.argument<String>("url")
@@ -429,10 +402,46 @@ class MainActivity : FlutterActivity() {
             } else if (call.method == "cancelDownload") {
                 downloadCancelled = true
                 result.success(true)
+            } else if (call.method == "httpGet") {
+                val url = call.argument<String>("url")
+                val followRedirects = call.argument<Boolean>("followRedirects") ?: true
+                if (url != null) {
+                    httpGet(url, followRedirects, result)
+                } else {
+                    result.error("ARG_ERROR", "url null", null)
+                }
+            } else if (call.method == "installApk") {
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    result.success(installApk(path))
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
             } else {
                 result.notImplemented()
             }
         }
+
+        // Share channel: 系统分享文本
+        MethodChannel(messenger, NativeChannels.SHARE)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "shareText") {
+                    val text = call.argument<String>("text")
+                    val title = call.argument<String>("title") ?: "分享"
+                    if (text != null) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        startActivity(Intent.createChooser(intent, title))
+                        result.success(true)
+                    } else {
+                        result.error("ARG_ERROR", "text null", null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
     }
 
     /// 查询所有 .lrc 歌词文件。
