@@ -12,7 +12,7 @@ void main() {
   setUp(() async {
     base = await Directory.systemTemp.createTemp('trash_test');
     musicDir = Directory('${base.path}/music')..createSync();
-    TrashService.testTrashDir = () async => Directory('${base.path}/trash');
+    TrashService.testTrashDir = () async => Directory('${base.path}/data');
   });
 
   tearDown(() async {
@@ -35,8 +35,8 @@ void main() {
     final records = await TrashService.moveToTrash([a.path, b.path]);
     expect(records.length, 2);
     expect(records[0].trashPath == records[1].trashPath, isFalse);
-    final ca = File(records[0].trashPath).readAsStringSync();
-    final cb = File(records[1].trashPath).readAsStringSync();
+    final ca = File('${base.path}/data/回收站/${records[0].trashPath}').readAsStringSync();
+    final cb = File('${base.path}/data/回收站/${records[1].trashPath}').readAsStringSync();
     // 各自内容正确，没有被对方覆盖
     expect(ca.contains('AAA'), isTrue);
     expect(cb.contains('BBB'), isTrue);
@@ -80,7 +80,7 @@ void main() {
     expect(records.length, 2);
     await TrashService.discardRecords(records);
     for (final r in records) {
-      expect(File(r.trashPath).existsSync(), isFalse);
+      expect(File('${base.path}/data/回收站/${r.trashPath}').existsSync(), isFalse);
     }
     final log = await TrashService.loadLog();
     expect(log, isEmpty);

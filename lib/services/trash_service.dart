@@ -1,12 +1,18 @@
 import 'dart:io';
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 
-/// 回收站服务 4：安全删除，支持撤销与导出清单
+import 'data_dir_service.dart';
+
+/// 回收站服务：安全删除，支持撤销与导出清单。
+///
+/// 回收站音频与记录存放在数据目录 `回收站/`（默认 Download/清聆/回收站，
+/// 卸载不丢）。记录里的 trashPath 只存文件名（相对回收站目录），
+/// 数据目录搬家时记录不用改。
 class TrashRecord {
   final String originalPath;
+
+  /// 回收站内的文件名（旧格式为绝对路径，读取时取文件名兼容）。
   final String trashPath;
   final int size;
   final String name;
@@ -24,9 +30,12 @@ class TrashRecord {
     this.batchId = '',
   });
 
+  /// 回收站内文件名（兼容旧记录的绝对路径）。
+  String get trashName => trashPath.split('/').last;
+
   Map<String, dynamic> toJson() => {
         'originalPath': originalPath,
-        'trashPath': trashPath,
+        'trashPath': trashName,
         'size': size,
         'name': name,
         'time': time.toIso8601String(),
@@ -47,30 +56,29 @@ class TrashService {
   static const _logName = 'trash_log.json';
   static int _batchSeq = 0;
 
-  /// 单元测试覆盖回收站根目录的钩子；生产代码保持 null 走正常路径。
+  /// 单元测试覆盖数据目录根的钩子；生产代码保持 null 走正常路径。
   static Future<Directory> Function()? testTrashDir;
 
-  static Future<Directory> _trashDir() async {
+  static Future<({DataStore store, String sub})> _ctx() async {
     if (testTrashDir != null) {
-      final dir = await testTrashDir!();
-      if (!await dir.exists()) await dir.create(recursive: true);
-      return dir;
+      final root = await testTrashDir!();
+      await root.create(recursive: true);
+      return (store: LocalDataStore(root), sub: DataDir.trashSub);
     }
-    final base =
-        await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
-    final dir = Directory('${base.path}/trash');
-    if (!await dir.exists()) await dir.create(recursive: true);
-    // 防止被播放器/媒体库扫到：.nomedia + 隐藏
-    try {
-      final nomedia = File('${dir.path}/.nomedia');
-      if (!await nomedia.exists()) await nomedia.create();
-    } catch (_) {}
-    return dir;
+    await DataDir.load();
+    return DataDir.trashStore();
   }
 
-  static Future<File> _logFile() async {
-    final dir = await _trashDir();
-    return File('${dir.path}/$_logName');
+  static Future<List<Map<String, dynamic>>> _readLogRaw(
+      DataStore store, String sub) async {
+    final raw = await store.readText(sub, _logName);
+    if (raw == null) return [];
+    return parseTrashLog(raw);
+  }
+
+  static Future<void> _writeLogRaw(
+      DataStore store, String sub, List<Map<String, dynamic>> records) async {
+    await store.writeText(sub, _logName, encodeTrashLog(records));
   }
 
   /// 将文件移至回收站（复制后保留原路径用于撤销），返回成功移入的记录。
@@ -78,7 +86,8 @@ class TrashService {
   /// 注意：只有返回的记录才是成功备份的——调用方删除原文件时必须只删这些，
   /// 没进回收站的文件绝不能动，否则就是丢数据。
   static Future<List<TrashRecord>> moveToTrash(List<String> paths) async {
-    final dir = await _trashDir();
+    final (:store, :sub) = await _ctx();
+    await store.ensureStructure();
     final records = <TrashRecord>[];
     final batchId = '${DateTime.now().millisecondsSinceEpoch}_${_batchSeq++}';
     for (var i = 0; i < paths.length; i++) {
@@ -87,19 +96,23 @@ class TrashService {
         final src = File(p);
         if (!await src.exists()) continue;
         final name = p.split('/').last;
+        final size = await src.length();
         final ts = DateTime.now().millisecondsSinceEpoch;
-        // 同名文件防碰撞：时间戳+序号；极端情况下继续累加直到不重名
-        var trashPath = '${dir.path}/${ts}_${i}_$name';
+        var trashName = '${ts}_${i}_$name';
         var dup = 0;
-        while (await File(trashPath).exists()) {
+        while (await store.exists(sub, trashName)) {
           dup++;
-          trashPath = '${dir.path}/${ts}_${i}_${dup}_$name';
+          trashName = '${ts}_${i}_${dup}_$name';
         }
-        await src.copy(trashPath);
+        final ok = await store.copyIn(sub, trashName, p);
+        if (!ok || await store.sizeOf(sub, trashName) != size) {
+          await store.delete(sub, trashName);
+          continue;
+        }
         records.add(TrashRecord(
           originalPath: p,
-          trashPath: trashPath,
-          size: await src.length(),
+          trashPath: trashName,
+          size: size,
           name: name,
           time: DateTime.now(),
           batchId: batchId,
@@ -107,69 +120,56 @@ class TrashService {
       } catch (_) {}
     }
     if (records.isNotEmpty) {
-      final log = await _logFile();
-      List<dynamic> existing = [];
-      if (await log.exists()) {
-        try {
-          existing = jsonDecode(await log.readAsString()) as List;
-        } catch (_) {}
-      }
+      final existing = await _readLogRaw(store, sub);
       existing.addAll(records.map((e) => e.toJson()));
-      await log.writeAsString(jsonEncode(existing));
+      await _writeLogRaw(store, sub, existing);
     }
     return records;
   }
 
-  /// 丢弃一批 trash 记录（删文件+清日志）。
-  ///
-  /// 用于删除被取消时的回滚：系统删除确认弹窗点了取消，原文件还在，
-  /// 必须把刚拷进回收站的副本清掉，否则回收站留下"没删掉"的幽灵记录。
+  /// 丢弃一批 trash 记录（删文件+清日志），用于删除被取消时的回滚。
   static Future<void> discardRecords(List<TrashRecord> records) async {
     if (records.isEmpty) return;
-    final trashPaths = records.map((r) => r.trashPath).toSet();
+    final (:store, :sub) = await _ctx();
+    final names = records.map((r) => r.trashName).toSet();
     for (final r in records) {
-      try {
-        final f = File(r.trashPath);
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
+      await store.delete(sub, r.trashName);
     }
-    try {
-      final log = await _logFile();
-      if (await log.exists()) {
-        final list = jsonDecode(await log.readAsString()) as List;
-        list.removeWhere((e) =>
-            trashPaths.contains(Map<String, dynamic>.from(e)['trashPath']));
-        await log.writeAsString(jsonEncode(list));
-      }
-    } catch (_) {}
+    final list = await _readLogRaw(store, sub);
+    list.removeWhere(
+        (e) => names.contains((e['trashPath'] as String).split('/').last));
+    await _writeLogRaw(store, sub, list);
   }
 
-  /// 撤销最近一次回收站操作。
-  ///
-  /// 按 batchId 精确判定"最近一批"（无 batchId 的旧记录回退到 5 秒时间窗口）。
-  static Future<int> restoreLastBatch() async {
-    final log = await _logFile();
-    if (!await log.exists()) return 0;
-    List<dynamic> list;
+  static Future<bool> _restoreFile(
+      DataStore store, String sub, TrashRecord r) async {
+    if (!await store.exists(sub, r.trashName)) return false;
+    final dest = File(r.originalPath);
+    await dest.parent.create(recursive: true);
+    final ok = await store.copyOut(sub, r.trashName, r.originalPath);
+    if (!ok) return false;
     try {
-      list = jsonDecode(await log.readAsString()) as List;
-    } catch (_) {
-      return 0;
-    }
+      await const MethodChannel('song_dedup/scanner')
+          .invokeMethod('scanFile', {'path': r.originalPath});
+    } catch (_) {}
+    await store.delete(sub, r.trashName);
+    return true;
+  }
+
+  /// 撤销最近一次回收站操作（按 batchId 精确判定最近一批）。
+  static Future<int> restoreLastBatch() async {
+    final (:store, :sub) = await _ctx();
+    final list = await _readLogRaw(store, sub);
     if (list.isEmpty) return 0;
     list.sort((a, b) => DateTime.parse(a['time'] as String)
         .compareTo(DateTime.parse(b['time'] as String)));
-    final last = Map<String, dynamic>.from(list.last);
+    final last = list.last;
     final batchId = last['batchId'] as String? ?? '';
-    final List<dynamic> batch;
+    final List<Map<String, dynamic>> batch;
     if (batchId.isNotEmpty) {
-      batch = list
-          .where((e) =>
-              (Map<String, dynamic>.from(e)['batchId'] as String? ?? '') ==
-              batchId)
-          .toList();
+      batch =
+          list.where((e) => (e['batchId'] as String? ?? '') == batchId).toList();
     } else {
-      // 兼容旧记录：退回时间窗口判定
       final lastTime = DateTime.parse(last['time'] as String);
       batch = list
           .where((e) =>
@@ -181,59 +181,35 @@ class TrashService {
           .toList();
     }
     int restored = 0;
+    final restoredNames = <String>{};
     for (final j in batch) {
-      final r = TrashRecord.fromJson(Map<String, dynamic>.from(j));
+      final r = TrashRecord.fromJson(j);
       try {
-        final trashFile = File(r.trashPath);
-        if (await trashFile.exists()) {
-          final dest = File(r.originalPath);
-          await dest.parent.create(recursive: true);
-          await trashFile.copy(r.originalPath);
-          try {
-            await const MethodChannel('song_dedup/scanner')
-                .invokeMethod('scanFile', {'path': r.originalPath});
-          } catch (_) {}
-          // 恢复成功：删掉回收站副本，避免孤儿文件堆积
-          try {
-            await trashFile.delete();
-          } catch (_) {}
+        if (await _restoreFile(store, sub, r)) {
           restored++;
+          restoredNames.add(r.trashName);
         }
       } catch (_) {}
     }
-    // 从日志移除已恢复的批次
-    list.removeWhere((e) => batch.contains(e));
-    await log.writeAsString(jsonEncode(list));
+    list.removeWhere((e) =>
+        restoredNames.contains((e['trashPath'] as String).split('/').last));
+    await _writeLogRaw(store, sub, list);
     return restored;
   }
 
-  /// 清扫孤儿文件：trash 目录下存在、但日志里没有记录的文件。
-  /// （历史 bug：恢复时只删记录不删文件，导致这类文件越堆越多。）
-  /// 返回释放的字节数。
+  /// 清扫孤儿文件：回收站目录下存在、但日志里没有记录的文件。
   static Future<int> sweepOrphans() async {
     try {
-      final dir = await _trashDir();
-      final log = await _logFile();
+      final (:store, :sub) = await _ctx();
       final known = <String>{};
-      if (await log.exists()) {
-        try {
-          final list = jsonDecode(await log.readAsString()) as List;
-          for (final e in list) {
-            known.add(
-                Map<String, dynamic>.from(e)['trashPath'] as String? ?? '');
-          }
-        } catch (_) {}
+      for (final e in await _readLogRaw(store, sub)) {
+        known.add((e['trashPath'] as String? ?? '').split('/').last);
       }
       var freed = 0;
-      await for (final ent in dir.list()) {
-        if (ent is! File) continue;
-        final name = ent.path.split('/').last;
-        if (name == _logName || name == '.nomedia') continue;
-        if (!known.contains(ent.path)) {
-          try {
-            freed += await ent.length();
-            await ent.delete();
-          } catch (_) {}
+      for (final ent in await store.list(sub)) {
+        if (ent.name == _logName || ent.name == '.nomedia') continue;
+        if (!known.contains(ent.name)) {
+          if (await store.delete(sub, ent.name)) freed += ent.size;
         }
       }
       if (freed > 0) {
@@ -245,23 +221,15 @@ class TrashService {
     }
   }
 
-  /// 导出清单到 Download/清聆_回收站/清单
+  /// 导出删除清单到 数据目录/清单/。返回展示用路径，失败返回 null。
   static Future<String?> exportList(List<TrashRecord> records) async {
     try {
-      Directory? dl;
-      try {
-        dl = Directory('/storage/emulated/0/Download');
-        if (!await dl.exists()) dl = await getExternalStorageDirectory();
-      } catch (_) {
-        dl = await getExternalStorageDirectory();
-      }
-      if (dl == null) return null;
-      final trashExportDir = Directory('${dl.path}/清聆_回收站');
-      if (!await trashExportDir.exists()) {
-        await trashExportDir.create(recursive: true);
-      }
-      final file = File(
-          '${trashExportDir.path}/清单_${DateTime.now().millisecondsSinceEpoch}.txt');
+      await DataDir.load();
+      final store = testTrashDir != null
+          ? LocalDataStore(await testTrashDir!())
+          : DataDir.store;
+      await store.ensureStructure();
+      final name = '清单_${DateTime.now().millisecondsSinceEpoch}.txt';
       final buf = StringBuffer();
       buf.writeln('清聆 删除清单 ${DateTime.now()}');
       buf.writeln('共 ${records.length} 个文件');
@@ -269,49 +237,34 @@ class TrashService {
       for (final r in records) {
         buf.writeln('${r.name} | ${r.size}B | ${r.originalPath}');
       }
-      await file.writeAsString(buf.toString());
-      return file.path;
+      final ok = await store.writeText(DataDir.listSub, name, buf.toString());
+      if (!ok) return null;
+      return '${DataDir.displayPath}/${DataDir.listSub}/$name';
     } catch (_) {
       return null;
     }
   }
 
+  /// 回收站里实际存在的文件名集合（导出清单详情判定可恢复用）。
+  static Future<Set<String>> existingTrashNames() async {
+    final (:store, :sub) = await _ctx();
+    return (await store.list(sub)).map((e) => e.name).toSet();
+  }
+
   static Future<List<TrashRecord>> loadLog() async {
-    final log = await _logFile();
-    if (!await log.exists()) return [];
-    try {
-      final list = jsonDecode(await log.readAsString()) as List;
-      return list
-          .map((e) => TrashRecord.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-    } catch (_) {
-      return [];
-    }
+    final (:store, :sub) = await _ctx();
+    final list = await _readLogRaw(store, sub);
+    return list.map(TrashRecord.fromJson).toList();
   }
 
   static Future<bool> restoreOne(TrashRecord r) async {
     try {
-      final trashFile = File(r.trashPath);
-      if (!await trashFile.exists()) return false;
-      final dest = File(r.originalPath);
-      await dest.parent.create(recursive: true);
-      await trashFile.copy(r.originalPath);
-      try {
-        await const MethodChannel('song_dedup/scanner')
-            .invokeMethod('scanFile', {'path': r.originalPath});
-      } catch (_) {}
-      // 恢复成功：文件已回曲库，删除回收站副本，避免孤儿文件堆积
-      try {
-        await trashFile.delete();
-      } catch (_) {}
-      // 从日志移除
-      final log = await _logFile();
-      if (await log.exists()) {
-        final list = jsonDecode(await log.readAsString()) as List;
-        list.removeWhere((e) =>
-            Map<String, dynamic>.from(e)['trashPath'] == r.trashPath);
-        await log.writeAsString(jsonEncode(list));
-      }
+      final (:store, :sub) = await _ctx();
+      if (!await _restoreFile(store, sub, r)) return false;
+      final list = await _readLogRaw(store, sub);
+      list.removeWhere(
+          (e) => (e['trashPath'] as String).split('/').last == r.trashName);
+      await _writeLogRaw(store, sub, list);
       return true;
     } catch (_) {
       return false;
@@ -321,15 +274,12 @@ class TrashService {
   /// 永久删除单条（删回收站副本并清日志）
   static Future<bool> deletePermanentOne(TrashRecord r) async {
     try {
-      final f = File(r.trashPath);
-      if (await f.exists()) await f.delete();
-      final log = await _logFile();
-      if (await log.exists()) {
-        final list = jsonDecode(await log.readAsString()) as List;
-        list.removeWhere((e) =>
-            Map<String, dynamic>.from(e)['trashPath'] == r.trashPath);
-        await log.writeAsString(jsonEncode(list));
-      }
+      final (:store, :sub) = await _ctx();
+      await store.delete(sub, r.trashName);
+      final list = await _readLogRaw(store, sub);
+      list.removeWhere(
+          (e) => (e['trashPath'] as String).split('/').last == r.trashName);
+      await _writeLogRaw(store, sub, list);
       return true;
     } catch (_) {
       return false;
@@ -337,53 +287,37 @@ class TrashService {
   }
 
   /// 删除超过 maxAge 的回收站记录（删文件+清日志），返回清理数量。
-  /// 用于"回收站自动清理"设置，在应用启动时执行一次。
   static Future<int> purgeExpired(Duration maxAge) async {
-    final log = await _logFile();
-    if (!await log.exists()) return 0;
-    List<dynamic> list;
-    try {
-      list = jsonDecode(await log.readAsString()) as List;
-    } catch (_) {
-      return 0;
-    }
+    final (:store, :sub) = await _ctx();
+    final list = await _readLogRaw(store, sub);
     if (list.isEmpty) return 0;
     final now = DateTime.now();
-    final expired = <dynamic>[];
+    final expired = <Map<String, dynamic>>[];
     for (final e in list) {
       try {
-        final m = Map<String, dynamic>.from(e as Map);
-        final t = DateTime.parse(m['time'] as String);
+        final t = DateTime.parse(e['time'] as String);
         if (now.difference(t) > maxAge) expired.add(e);
       } catch (_) {}
     }
     for (final e in expired) {
-      try {
-        final f =
-            File(Map<String, dynamic>.from(e as Map)['trashPath'] as String);
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
+      await store.delete(sub, (e['trashPath'] as String).split('/').last);
     }
-    list.removeWhere((e) => expired.contains(e));
-    try {
-      await log.writeAsString(jsonEncode(list));
-    } catch (_) {}
+    final expiredNames =
+        expired.map((e) => (e['trashPath'] as String).split('/').last).toSet();
+    list.removeWhere((e) =>
+        expiredNames.contains((e['trashPath'] as String).split('/').last));
+    await _writeLogRaw(store, sub, list);
     return expired.length;
   }
 
   /// 清空回收站
   static Future<void> clearAll() async {
-    final dir = await _trashDir();
-    if (await dir.exists()) {
-      await for (final e in dir.list()) {
-        if (e.path.endsWith(_logName)) continue;
-        try {
-          await e.delete(recursive: true);
-        } catch (_) {}
-      }
+    final (:store, :sub) = await _ctx();
+    for (final ent in await store.list(sub)) {
+      if (ent.name == _logName || ent.name == '.nomedia') continue;
+      await store.delete(sub, ent.name);
     }
-    final log = await _logFile();
-    if (await log.exists()) await log.writeAsString('[]');
+    await _writeLogRaw(store, sub, []);
   }
 
   static String formatSize(int b) {
