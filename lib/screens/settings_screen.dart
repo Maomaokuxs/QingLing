@@ -13,6 +13,7 @@ import 'export_lists_screen.dart';
 import 'lrc_dedup_screen.dart';
 import '../widgets/minimal_ui.dart';
 import '../services/ignore_service.dart';
+import '../services/app_log.dart';
 
 class SettingsScreen extends StatelessWidget {
   /// 目录统计 / 导出清单改为独立页面：主屏传当前分组，
@@ -1093,7 +1094,7 @@ class _BackupTileState extends State<_BackupTile> {
       _snack('备份已保存到 $path');
     } on BackupException catch (e) {
       _snack(e.message);
-    } catch (_) {
+    } catch (e) { AppLog.warn('settings_screen error', e);
       _snack('备份失败');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1142,7 +1143,7 @@ class _BackupTileState extends State<_BackupTile> {
           '${r.note == null ? '' : '。${r.note}'}');
     } on BackupException catch (e) {
       _snack(e.message);
-    } catch (_) {
+    } catch (e) { AppLog.warn('settings_screen error', e);
       _snack('恢复失败，当前数据未修改');
     } finally {
       if (mounted) setState(() => _busy = false);

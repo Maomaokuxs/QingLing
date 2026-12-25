@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
+import 'app_log.dart';
 
 /// 一条导出的清单：导出当时重复组里的全部歌曲快照，
 /// 或删除前自动保存的被删歌曲快照（[source] 为 'delete'）。
@@ -42,7 +43,7 @@ class ExportList {
         .map((e) {
           try {
             return SongFile.fromJson(Map<String, dynamic>.from(e as Map));
-          } catch (_) {
+          } catch (e) { AppLog.warn('export_list_service error', e);
             return null;
           }
         })
@@ -149,7 +150,7 @@ class ExportListService {
           .map((e) {
             try {
               return ExportList.fromJson(Map<String, dynamic>.from(e as Map));
-            } catch (_) {
+            } catch (e) { AppLog.warn('export_list_service error', e);
               return null;
             }
           })
@@ -157,7 +158,7 @@ class ExportListService {
           .toList();
       lists.sort((a, b) => b.savedAt.compareTo(a.savedAt));
       return lists;
-    } catch (_) {
+    } catch (e) { AppLog.warn('export_list_service error', e);
       return [];
     }
   }
@@ -180,6 +181,6 @@ class ExportListService {
         'version': 1,
         'lists': lists.map((e) => e.toJson()).toList(),
       }));
-    } catch (_) {}
+    } catch (e) { AppLog.warn('export_list_service ignored error', e); }
   }
 }

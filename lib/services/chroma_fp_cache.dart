@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'cache_service.dart';
+import 'app_log.dart';
 
 /// Chroma 指纹缓存：path -> {mtime, chroma[36]}。
 /// mtime 取 MediaStore DATE_MODIFIED（秒），scoped storage 下直接 stat 不可靠。
@@ -33,10 +34,10 @@ class ChromaFpCache {
             mtime: (m['mtime'] as num).toInt(),
             chroma: chroma,
           );
-        } catch (_) {}
+        } catch (e) { AppLog.warn('chroma_fp_cache ignored error', e); }
       }
       return ChromaFpCache._(map);
-    } catch (_) {
+    } catch (e) { AppLog.warn('chroma_fp_cache error', e);
       return ChromaFpCache._({});
     }
   }
@@ -62,7 +63,7 @@ class ChromaFpCache {
         entries[e.key] = {'mtime': e.value.mtime, 'chroma': e.value.chroma};
       }
       await f.writeAsString(jsonEncode({'version': _version, 'entries': entries}));
-    } catch (_) {}
+    } catch (e) { AppLog.warn('chroma_fp_cache ignored error', e); }
   }
 }
 

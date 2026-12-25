@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'cache_service.dart';
+import 'app_log.dart';
 
 /// 指纹缓存：path -> {mtime, fp}。
 ///
@@ -34,7 +35,7 @@ class FingerprintCache {
           });
         }
       }
-    } catch (_) {
+    } catch (e) { AppLog.warn('fingerprint_cache error', e);
       // 缓存损坏就丢弃重建，不影响主流程
     }
     return c;
@@ -68,7 +69,7 @@ class FingerprintCache {
         for (final e in list) e.key: {'mtime': e.value.mtime, 'fp': e.value.fp},
       }));
       _dirty = false;
-    } catch (_) {
+    } catch (e) { AppLog.warn('fingerprint_cache error', e);
       // ignore
     }
   }

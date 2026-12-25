@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/home_screen.dart';
+import 'services/app_log.dart';
 import 'services/cache_service.dart';
 import 'services/data_dir_service.dart';
 import 'services/ignore_service.dart';
@@ -162,14 +163,16 @@ Future<void> _cleanOrphanCaches() async {
       final f = File('${dir.path}/$name');
       if (await f.exists()) {
         await f.delete();
-        debugPrint('[song_dedup] removed orphan cache $name');
+        AppLog.info('[song_dedup] removed orphan cache $name');
       }
     }
-  } catch (_) {}
+  } catch (e) { AppLog.warn('main ignored error', e); }
 }
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppLog.init();
+  AppLog.info('app start');
   await _loadSettings();
   await IgnoreService.load();
   _cleanOrphanCaches();
@@ -184,7 +187,7 @@ void main() async {
   final retentionDays = trashRetentionDaysNotifier.value;
   if (retentionDays > 0) {
     TrashService.purgeExpired(Duration(days: retentionDays)).then((n) {
-      if (n > 0) debugPrint('[song_dedup] trash auto-purged $n records');
+      if (n > 0) AppLog.info('[song_dedup] trash auto-purged $n records');
     });
   }
   runApp(const SongDedupApp());

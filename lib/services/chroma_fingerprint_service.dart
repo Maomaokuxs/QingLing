@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'app_log.dart';
 
 /// Chroma 声学指纹：3 段 × 12 维音高类别向量（native 计算，L2 归一化）。
 /// 只用于同名组内的细分（区分同一录音 vs 不同版本），不做全库比对。
@@ -16,7 +17,7 @@ class ChromaFingerprintService {
           (m['chroma'] as List).map((e) => (e as num).toDouble()).toList();
       if (list.length != 36) return null;
       return list;
-    } catch (_) {
+    } catch (e) { AppLog.warn('chroma_fingerprint_service error', e);
       return null;
     }
   }

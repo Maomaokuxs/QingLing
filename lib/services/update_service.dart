@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_version.dart';
+import 'app_log.dart';
 
 /// 一条可用更新：对应 GitHub 上最新 release 里的 APK 资源。
 class UpdateInfo {
@@ -194,7 +195,7 @@ class UpdateService {
         if (notes is! List) return '';
         return notes.map((n) => '· $n').join('\n');
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('update_service ignored error', e); }
     return '';
   }
 
@@ -207,7 +208,7 @@ class UpdateService {
         final notes =
             changelogNotesFor(res['body'] as String? ?? '', version);
         if (notes.isNotEmpty) return notes;
-      } catch (_) {}
+      } catch (e) { AppLog.warn('update_service ignored error', e); }
     }
     return '';
   }
@@ -242,7 +243,7 @@ class UpdateService {
     String current;
     try {
       current = await AppVersion.get();
-    } catch (_) {
+    } catch (e) { AppLog.warn('update_service error', e);
       return const UpdateCheckResult(UpdateStatus.error, message: '无法读取当前版本');
     }
     try {
@@ -278,7 +279,7 @@ class UpdateService {
             info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix));
       }
       return UpdateCheckResult(UpdateStatus.upToDate, info: info);
-    } catch (_) {
+    } catch (e) { AppLog.warn('update_service error', e);
       return fallback;
     }
   }
@@ -330,7 +331,7 @@ class UpdateService {
         buildId: j['build'] as String? ?? '',
         expectedSha256: (j['sha256'] as String? ?? '').toLowerCase(),
       );
-    } catch (_) {
+    } catch (e) { AppLog.warn('update_service error', e);
       return info;
     }
   }
@@ -357,7 +358,7 @@ class UpdateService {
       }
     } on PlatformException catch (e) {
       apiError = classifyHttpFailure(exceptionMessage: e.message);
-    } catch (_) {
+    } catch (e) { AppLog.warn('update_service error', e);
       apiError = '返回数据异常';
     }
     // 网页兜底：不依赖 API 限流额度。
@@ -372,7 +373,7 @@ class UpdateService {
     try {
       final info = await _infoViaGitee();
       if (info != null) return LatestInfoResult(info: info);
-    } catch (_) {}
+    } catch (e) { AppLog.warn('update_service ignored error', e); }
     return LatestInfoResult(error: '获取最新版本失败：$webError');
   }
 
@@ -633,7 +634,7 @@ class UpdateService {
   static Future<void> cancelDownload() async {
     try {
       await _updateCh.invokeMethod<bool>('cancelDownload');
-    } catch (_) {}
+    } catch (e) { AppLog.warn('update_service ignored error', e); }
   }
 
   /// 调原生安装器安装指定 APK。返回是否成功调起安装界面。
@@ -642,7 +643,7 @@ class UpdateService {
     try {
       final ok = await _ch.invokeMethod<bool>('installApk', {'path': path});
       return ok ?? false;
-    } catch (_) {
+    } catch (e) { AppLog.warn('update_service error', e);
       return false;
     }
   }

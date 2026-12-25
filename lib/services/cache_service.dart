@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'app_log.dart';
+
 /// 扫描缓存管理：扫描结果 / 文件指纹 / chroma 声学 / 封面歌词四项 JSON 缓存。
 ///
 /// 所有缓存的 key 都绑定了 path + mtime（封面歌词还绑定 size），
@@ -27,7 +29,7 @@ class CacheService {
         final f = File('${base.path}/$n');
         if (await f.exists()) await f.delete();
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('cache_service ignored error', e); }
   }
 
   static const _names = [
@@ -46,7 +48,7 @@ class CacheService {
         final f = File('${dir.path}/$n');
         if (await f.exists()) total += await f.length();
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('cache_service ignored error', e); }
     return total;
   }
 
@@ -63,7 +65,7 @@ class CacheService {
           await f.delete();
         }
       }
-    } catch (_) {}
+    } catch (e) { AppLog.warn('cache_service ignored error', e); }
     return freed;
   }
 }

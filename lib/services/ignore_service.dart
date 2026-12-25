@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'app_log.dart';
 
 /// 忽略分组：用户标记"这组不是重复"，持久化后以后扫描直接跳过。
 /// key 取 DuplicateGroup.key（归一化标题/指纹等），跨扫描稳定。
@@ -20,7 +21,7 @@ class IgnoreService {
       final prefs = await SharedPreferences.getInstance();
       ignored.value = (prefs.getStringList(_prefsKey) ?? []).toSet();
       labels.value = _decodeLabels(prefs.getString(_labelsPrefsKey));
-    } catch (_) {}
+    } catch (e) { AppLog.warn('ignore_service ignored error', e); }
   }
 
   static Map<String, String> _decodeLabels(String? raw) {
@@ -33,7 +34,7 @@ class IgnoreService {
           if (e.key is String && e.value is String && e.value.trim().isNotEmpty)
             e.key as String: (e.value as String).trim(),
       };
-    } catch (_) {
+    } catch (e) { AppLog.warn('ignore_service error', e);
       return {};
     }
   }
@@ -53,7 +54,7 @@ class IgnoreService {
       };
       await prefs.setStringList(_prefsKey, list);
       await prefs.setString(_labelsPrefsKey, jsonEncode(labels.value));
-    } catch (_) {}
+    } catch (e) { AppLog.warn('ignore_service ignored error', e); }
   }
 
   static bool isIgnored(String key) => ignored.value.contains(key);

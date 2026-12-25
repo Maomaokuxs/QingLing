@@ -5,6 +5,7 @@ import '../services/lyrico_service.dart';
 import '../services/update_service.dart';
 import '../widgets/minimal_ui.dart';
 import '../widgets/update_prompt.dart';
+import '../services/app_log.dart';
 
 /// 关于页：应用图标（真实应用图标 asset）+ 版本 + 简介 + 三行入口。
 /// 图标必须用 assets/app_icon.png（即 android mipmap-xxxhdpi 的粗波浪图），
@@ -99,7 +100,7 @@ class _AboutScreenState extends State<AboutScreen> {
   Future<void> _openFeedback() async {
     try {
       await (widget.openUrl ?? LyricoService.openUrl)(AboutScreen.issuesUrl);
-    } catch (_) {
+    } catch (e) { AppLog.warn('about_screen error', e);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(

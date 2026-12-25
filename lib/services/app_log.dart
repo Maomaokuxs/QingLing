@@ -1,0 +1,116 @@
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+/// 统一日志：分级、落盘内部目录、滚动上限，release 也输出。
+///
+/// 纯加法：只记录，不改变任何现有行为。写入失败静默（日志本身不能
+/// 把应用带崩）。同步追加，保证崩溃前最后几行也在盘上。
+class AppLog {
+  static const maxBytes = 1024 * 1024; // 1MB 滚动上限
+  static const _fileName = 'app.log';
+  static const _crashName = 'crash.log';
+
+  static Directory? _dir;
+  static int _limit = maxBytes;
+
+  /// 测试注入目录与上限；生产走 [init]。
+  static void initWithDir(Directory dir, {int limit = maxBytes}) {
+    _dir = dir;
+    _limit = limit;
+  }
+
+  static Future<void> init() async {
+    try {
+      final base = await getApplicationDocumentsDirectory();
+      final dir = Directory('${base.path}/logs');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      initWithDir(dir);
+    } catch (_) {
+      // 日志目录建不起来就只不落盘，不阻塞启动
+    }
+  }
+
+  static File? get _file =>
+      _dir == null ? null : File('${_dir!.path}/$_fileName');
+  static File? get crashFile =>
+      _dir == null ? null : File('${_dir!.path}/$_crashName');
+
+  static void info(String msg) => _write('INFO', msg);
+  static void warn(String msg, [Object? error]) =>
+      _write('WARN', error == null ? msg : '$msg: $error');
+  static void error(String msg, [Object? error, StackTrace? stack]) =>
+      _write('ERROR',
+          '$msg${error == null ? '' : ': $error'}${stack == null ? '' : '\n$stack'}');
+
+  static void _write(String level, String msg) {
+    final f = _file;
+    if (f == null) return;
+    try {
+      final now = DateTime.now().toIso8601String();
+      final line = '$now [$level] $msg\n';
+      _rollIfNeeded(f, line.length);
+      f.writeAsStringSync(line, mode: FileMode.append, flush: true);
+    } catch (_) {
+      // 日志写失败不影响主流程
+    }
+  }
+
+  /// 超过上限时保留后一半内容（按行对齐），再继续追加。
+  static void _rollIfNeeded(File f, int incoming) {
+    if (!f.existsSync()) return;
+    final size = f.lengthSync();
+    if (size + incoming <= _limit) return;
+    final keep = _limit ~/ 2;
+    final bytes = f.readAsBytesSync();
+    var start = bytes.length - keep;
+    if (start < 0) start = 0;
+    // 对齐到下一行开头，避免半行
+    while (start < bytes.length && bytes[start] != 0x0A) {
+      start++;
+    }
+    if (start < bytes.length) start++;
+    f.writeAsBytesSync(bytes.sublist(start), flush: true);
+  }
+
+  /// 崩溃记录：单独文件，只保留最近一次，含版本/时间/堆栈。
+  /// 下次启动不弹窗，只进诊断导出。
+  static void recordCrash(String version, Object error, StackTrace stack) {
+    AppLog.error('crash', error, stack);
+    final f = crashFile;
+    if (f == null) return;
+    try {
+      f.writeAsStringSync(
+        '清聆崩溃记录\n'
+        '版本：$version\n'
+        '时间：${DateTime.now().toIso8601String()}\n'
+        '错误：$error\n'
+        '堆栈：\n$stack\n',
+        flush: true,
+      );
+    } catch (_) {}
+  }
+
+  /// 日志尾部（诊断导出用），最多 [maxChars] 字符。
+  static String tail({int maxChars = 20000}) {
+    final f = _file;
+    if (f == null || !f.existsSync()) return '（无日志）';
+    try {
+      final text = f.readAsStringSync();
+      if (text.length <= maxChars) return text;
+      return text.substring(text.length - maxChars);
+    } catch (_) {
+      return '（日志读取失败）';
+    }
+  }
+
+  static String crashText() {
+    final f = crashFile;
+    if (f == null || !f.existsSync()) return '（无崩溃记录）';
+    try {
+      return f.readAsStringSync();
+    } catch (_) {
+      return '（崩溃记录读取失败）';
+    }
+  }
+}
