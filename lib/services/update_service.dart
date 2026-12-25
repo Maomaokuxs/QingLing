@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -24,27 +25,60 @@ class UpdateInfo {
   /// APK 大小（字节），-1 表示未知。
   final int apkSizeBytes;
 
+  /// 校验文件（同名 .apk.sha256）地址，空表示 release 未附。
+  final String sha256Url;
+
+  /// update.json 地址（版本/构建编号/校验值），空表示未附。
+  final String updateJsonUrl;
+
+  /// 发布构建编号（提交短码），空表示未知。
+  final String buildId;
+
+  /// 期望 SHA-256（小写十六进制），空表示未知。
+  final String expectedSha256;
+
+  /// 同版本热修复（版本号相同、构建编号不同）。
+  final bool isHotfix;
+
   const UpdateInfo({
     required this.tag,
     required this.name,
     required this.notes,
     required this.apkUrl,
     required this.apkSizeBytes,
+    this.sha256Url = '',
+    this.updateJsonUrl = '',
+    this.buildId = '',
+    this.expectedSha256 = '',
+    this.isHotfix = false,
   });
+
+  UpdateInfo copyWith({String? buildId, String? expectedSha256, bool? isHotfix}) {
+    return UpdateInfo(
+      tag: tag, name: name, notes: notes, apkUrl: apkUrl,
+      apkSizeBytes: apkSizeBytes, sha256Url: sha256Url,
+      updateJsonUrl: updateJsonUrl,
+      buildId: buildId ?? this.buildId,
+      expectedSha256: expectedSha256 ?? this.expectedSha256,
+      isHotfix: isHotfix ?? this.isHotfix,
+    );
+  }
 
   /// 从 GitHub latest release 的 JSON 解析。无 APK 资源返回 null。
   static UpdateInfo? fromReleaseJson(Map<String, dynamic> j) {
     final assets = j['assets'];
     if (assets is! List) return null;
     Map<String, dynamic>? apk;
+    var sha256Url = '';
+    var updateJsonUrl = '';
     for (final a in assets) {
       if (a is! Map) continue;
       final m = Map<String, dynamic>.from(a);
       final name = (m['name'] as String? ?? '').toLowerCase();
-      if (name.endsWith('.apk')) {
-        apk = m;
-        break;
-      }
+      final url = m['browser_download_url'] as String? ?? '';
+      if (name.endsWith('.apk') && apk == null) apk = m;
+      if (name.endsWith('.apk.sha256')) sha256Url = url;
+      if (name == 'update.json') updateJsonUrl = url;
     }
     if (apk == null) return null;
     final url = apk['browser_download_url'] as String? ?? '';
@@ -55,6 +89,8 @@ class UpdateInfo {
       notes: j['body'] as String? ?? '',
       apkUrl: url,
       apkSizeBytes: (apk['size'] as num?)?.toInt() ?? -1,
+      sha256Url: sha256Url,
+      updateJsonUrl: updateJsonUrl,
     );
   }
 
@@ -156,10 +192,160 @@ class UpdateService {
     if (info == null) {
       return const UpdateCheckResult(UpdateStatus.noReleases);
     }
-    if (isNewerVersion(info.version, current)) {
-      return UpdateCheckResult(UpdateStatus.available, info: info);
+    final enriched = await _enrich(info);
+    final decision = decideUpdate(
+      releaseVersion: enriched.version, currentVersion: current,
+      releaseBuild: enriched.buildId, currentBuild: AppVersion.buildId,
+    );
+    if (decision != UpdateDecision.upToDate) {
+      return UpdateCheckResult(UpdateStatus.available,
+          info: enriched.copyWith(isHotfix: decision == UpdateDecision.hotfix));
     }
-    return const UpdateCheckResult(UpdateStatus.upToDate);
+    return UpdateCheckResult(UpdateStatus.upToDate, info: enriched);
+  }
+
+  /// 拉 update.json 补构建编号与校验值；拉不到保持原样。
+  static Future<UpdateInfo> _enrich(UpdateInfo info) async {
+    if (info.updateJsonUrl.isEmpty) return info;
+    try {
+      final res = await _nativeGet(info.updateJsonUrl);
+      if ((res['status'] as int? ?? 0) != 200) return info;
+      final j = jsonDecode(res['body'] as String? ?? '');
+      if (j is! Map) return info;
+      return info.copyWith(
+        buildId: j['build'] as String? ?? '',
+        expectedSha256: (j['sha256'] as String? ?? '').toLowerCase(),
+      );
+    } catch (_) {
+      return info;
+    }
+  }
+
+  /// 强制重新下载用：拿最新 release 信息（不比版本）。
+  /// API 失败（限流 403、网络异常等）时走网页重定向兜底；
+  /// 两条路都失败返回带原因的结果，不吞错误。
+  static Future<LatestInfoResult> latestInfo() async {
+    String apiError;
+    try {
+      final res = await _nativeGet(_latestUrl);
+      final status = res['status'] as int? ?? 0;
+      if (status == 200) {
+        final raw = jsonDecode(res['body'] as String? ?? '');
+        if (raw is Map<String, dynamic>) {
+          final info = UpdateInfo.fromReleaseJson(raw);
+          if (info != null) return LatestInfoResult(info: await _enrich(info));
+        }
+        apiError = '返回数据异常';
+      } else if (status == 404) {
+        return const LatestInfoResult(error: '暂无可用更新');
+      } else {
+        apiError = classifyHttpFailure(status: status);
+      }
+    } on PlatformException catch (e) {
+      apiError = classifyHttpFailure(exceptionMessage: e.message);
+    } catch (_) {
+      apiError = '返回数据异常';
+    }
+    // 网页兜底：不依赖 API 限流额度。
+    try {
+      final info = await _infoViaWeb();
+      if (info != null) return LatestInfoResult(info: info);
+      return LatestInfoResult(error: '获取最新版本失败：$apiError');
+    } on PlatformException catch (e) {
+      return LatestInfoResult(
+        error: '获取最新版本失败：${classifyHttpFailure(exceptionMessage: e.message)}',
+      );
+    }
+  }
+
+  /// 网页兜底取最新 release 信息：302 Location 取 tag，按命名规则拼资产地址，
+  /// 再拉 update.json 补构建编号与校验值（旧 release 没有则保持空）。
+  /// 非重定向/取不到 tag 返回 null；网络异常抛 PlatformException。
+  static Future<UpdateInfo?> _infoViaWeb() async {
+    final res = await _nativeGet(_webLatestUrl, followRedirects: false);
+    final status = res['status'] as int? ?? 0;
+    if (status != 302 && status != 301) return null;
+    final tag = tagFromLocation(res['location'] as String? ?? '');
+    if (tag.isEmpty) return null;
+    final version = tag.startsWith('v') || tag.startsWith('V')
+        ? tag.substring(1)
+        : tag;
+    final info = UpdateInfo(
+      tag: tag,
+      name: tag,
+      notes: '',
+      apkUrl:
+          'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk',
+      apkSizeBytes: -1,
+      sha256Url:
+          'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk.sha256',
+      updateJsonUrl:
+          'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/update.json',
+    );
+    return _enrich(info);
+  }
+
+  /// HTTP 失败分类文案：区分限流、服务器错误与网络不通。
+  static String classifyHttpFailure({int? status, String? exceptionMessage}) {
+    if (status != null) {
+      if (status == 403 || status == 429) return '请求太频繁被限流，请稍后再试';
+      if (status == 404) return '服务器上没有这个文件';
+      return '服务器返回 $status';
+    }
+    final m = exceptionMessage ?? '';
+    if (m.contains('UnknownHost') || m.contains('Unable to resolve')) {
+      return '网络不通，域名解析失败，请检查网络或代理';
+    }
+    if (m.contains('Timeout') || m.contains('timed out')) {
+      return '连接超时，请检查网络或代理';
+    }
+    if (m.contains('ConnectException') || m.contains('Failed to connect')) {
+      return '连接失败，请检查网络或代理';
+    }
+    if (m.contains('SSL') || m.contains('Certificate')) {
+      return '安全连接失败，请检查网络或代理';
+    }
+    return '网络请求失败，请检查网络或代理';
+  }
+
+  /// 取期望校验值：优先 update.json 已带，其次拉 .sha256 文件。
+  /// 区分三种结果：拿到值 / 无校验文件（旧 release，拒绝自动安装）/
+  /// 获取失败（网络问题，可重试）。下载前先取，免得下完才发现不能装。
+  static Future<Sha256FetchResult> fetchExpectedSha256(UpdateInfo info) async {
+    if (info.expectedSha256.isNotEmpty) {
+      return Sha256FetchResult(value: info.expectedSha256);
+    }
+    if (info.sha256Url.isEmpty) return const Sha256FetchResult.missing();
+    try {
+      final res = await _nativeGet(info.sha256Url);
+      final status = res['status'] as int? ?? 0;
+      if (status == 404) return const Sha256FetchResult.missing();
+      if (status != 200) {
+        return Sha256FetchResult(
+          error: classifyHttpFailure(status: status),
+        );
+      }
+      final value = parseSha256File(res['body'] as String? ?? '');
+      if (value == null) return const Sha256FetchResult.missing();
+      return Sha256FetchResult(value: value);
+    } on PlatformException catch (e) {
+      return Sha256FetchResult(
+        error: classifyHttpFailure(exceptionMessage: e.message),
+      );
+    }
+  }
+
+  /// 解析 .sha256 文件：取首个 64 位十六进制串，小写返回；无则 null。
+  static String? parseSha256File(String content) {
+    final m = RegExp(r'[0-9a-fA-F]{64}').firstMatch(content);
+    return m?.group(0)?.toLowerCase();
+  }
+
+  /// 校验下载文件 SHA-256 是否与期望一致。
+  static Future<bool> verifyApkSha256(String path, String expected) async {
+    if (expected.isEmpty) return false;
+    final digest = await sha256.bind(File(path).openRead()).first;
+    return digest.toString() == expected.toLowerCase();
   }
 
   /// 网页兜底：github.com/releases/latest 会 302 到最新 release 的 tag 页，
@@ -169,50 +355,30 @@ class UpdateService {
       'https://github.com/Maomaokuxs/QingLing/releases/latest';
 
   static Future<UpdateCheckResult> _checkViaWeb(String current) async {
-    Map<String, dynamic> res;
+    UpdateInfo? info;
     try {
-      res = await _nativeGet(_webLatestUrl, followRedirects: false);
+      info = await _infoViaWeb();
     } on PlatformException catch (e) {
-      return UpdateCheckResult(UpdateStatus.error, message: _nativeError(e));
-    }
-    final status = res['status'] as int? ?? 0;
-    if (status == 404) {
-      return const UpdateCheckResult(UpdateStatus.noReleases);
-    }
-    if (status != 302 && status != 301) {
       return UpdateCheckResult(
         UpdateStatus.error,
-        message: '服务器返回 $status',
+        message: classifyHttpFailure(exceptionMessage: e.message),
       );
     }
-    final tag = tagFromLocation(res['location'] as String? ?? '');
-    if (tag.isEmpty) {
-      return const UpdateCheckResult(UpdateStatus.error, message: '返回数据异常');
-    }
-    final version = tag.startsWith('v') || tag.startsWith('V')
-        ? tag.substring(1)
-        : tag;
-    if (isNewerVersion(version, current)) {
-      return UpdateCheckResult(
-        UpdateStatus.available,
-        info: UpdateInfo(
-          tag: tag,
-          name: tag,
-          notes: '',
-          apkUrl:
-              'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk',
-          apkSizeBytes: -1,
-        ),
+    if (info == null) {
+      return const UpdateCheckResult(
+        UpdateStatus.error,
+        message: '获取最新版本失败，请稍后再试',
       );
     }
-    return const UpdateCheckResult(UpdateStatus.upToDate);
-  }
-
-  /// 原生 HTTP 异常文案取短一点，去掉 "HTTP_ERROR: " 前缀与异常类名。
-  static String _nativeError(PlatformException e) {
-    final m = e.message ?? e.toString();
-    final idx = m.indexOf(': ');
-    return idx >= 0 ? m.substring(idx + 2) : m;
+    final decision = decideUpdate(
+      releaseVersion: info.version, currentVersion: current,
+      releaseBuild: info.buildId, currentBuild: AppVersion.buildId,
+    );
+    if (decision != UpdateDecision.upToDate) {
+      return UpdateCheckResult(UpdateStatus.available,
+          info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix));
+    }
+    return UpdateCheckResult(UpdateStatus.upToDate, info: info);
   }
 
   /// 从重定向 Location 取 tag，如
@@ -223,6 +389,30 @@ class UpdateService {
     final uri = Uri.tryParse(location);
     if (uri == null || uri.pathSegments.isEmpty) return '';
     return uri.pathSegments.last;
+  }
+
+  /// 更新判定：新版本 / 同版本热修复 / 已是最新。
+  static UpdateDecision decideUpdate({
+    required String releaseVersion,
+    required String currentVersion,
+    String releaseBuild = '',
+    String currentBuild = '',
+  }) {
+    if (isNewerVersion(releaseVersion, currentVersion)) {
+      return UpdateDecision.newVersion;
+    }
+    final same = _parseSemver(releaseVersion) != null &&
+        _parseSemver(currentVersion) != null &&
+        _parseSemver(releaseVersion).toString() ==
+            _parseSemver(currentVersion).toString();
+    if (same &&
+        releaseBuild.isNotEmpty &&
+        currentBuild.isNotEmpty &&
+        currentBuild != 'dev' &&
+        releaseBuild != currentBuild) {
+      return UpdateDecision.hotfix;
+    }
+    return UpdateDecision.upToDate;
   }
 
   /// release 版本是否比当前新。只比 X.Y.Z，不比 build 号。
@@ -290,6 +480,19 @@ class UpdateService {
     }
   }
 
+  /// 下载异常转可懂文案（取消单独处理，不走这里）。
+  static String describeDownloadError(Object? e) {
+    if (e is PlatformException) {
+      final m = e.message ?? '';
+      final http = RegExp(r'HTTP (\d+)').firstMatch(m);
+      if (http != null) {
+        return classifyHttpFailure(status: int.parse(http.group(1)!));
+      }
+      return classifyHttpFailure(exceptionMessage: m);
+    }
+    return '请检查网络或代理后重试';
+  }
+
   /// 取消正在进行的原生下载。
   static Future<void> cancelDownload() async {
     try {
@@ -308,3 +511,25 @@ class UpdateService {
     }
   }
 }
+
+
+/// latestInfo 结果：info 与 error 二选一。
+class LatestInfoResult {
+  final UpdateInfo? info;
+  final String error;
+  const LatestInfoResult({this.info, this.error = ''});
+}
+
+/// fetchExpectedSha256 结果：value / missing / error 三选一。
+class Sha256FetchResult {
+  final String? value;
+  final bool missing;
+  final String error;
+  const Sha256FetchResult({this.value, this.error = ''}) : missing = false;
+  const Sha256FetchResult.missing()
+      : value = null,
+        missing = true,
+        error = '';
+}
+
+enum UpdateDecision { newVersion, hotfix, upToDate }

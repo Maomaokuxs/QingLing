@@ -8,7 +8,7 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => AlertDialog(
-      title: Text('发现新版本 ${info.version}'),
+      title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
       content: SingleChildScrollView(
         child: Text(
           info.notes.isEmpty ? '本次更新没有附带说明。' : info.notes,
@@ -32,21 +32,47 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
 }
 
 /// 下载 APK（带进度弹窗）后调系统安装器。
+/// 先取校验值：无校验文件直接提示拒绝自动安装，不白下载；
+/// 获取校验失败、下载失败、校验不通过分别提示，不静默。
 /// 下载完成自动关弹窗；点取消会中断下载。
 Future<void> downloadAndInstallUpdate(
   BuildContext context,
   UpdateInfo info,
 ) async {
+  final sha = await UpdateService.fetchExpectedSha256(info);
+  if (!context.mounted) return;
+  if (sha.missing) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('此版本无校验文件，无法校验，已取消自动安装，请手动下载'),
+        duration: Duration(seconds: 5),
+      ),
+    );
+    return;
+  }
+  if (sha.value == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('获取校验文件失败：${sha.error}')),
+    );
+    return;
+  }
+  final expected = sha.value!;
+
   final progressNotifier = ValueNotifier<double>(0);
   final totalKnown = info.apkSizeBytes > 0;
   var dialogOpen = false;
+  var cancelled = false;
+  Object? downloadError;
 
   final downloadFuture = UpdateService.downloadApk(info.apkUrl, (
     received,
     total,
   ) {
     if (total > 0) progressNotifier.value = received / total;
-  }).then<String?>((path) => path).catchError((_) => null);
+  }).then<String?>((path) => path).catchError((Object e) {
+    downloadError = e;
+    return null;
+  });
 
   final path = await showDialog<String?>(
     context: context,
@@ -55,7 +81,7 @@ Future<void> downloadAndInstallUpdate(
       dialogOpen = true;
       // 下载完成（成功或失败）即关掉本弹窗，带回结果
       downloadFuture.then((p) {
-        if (dialogOpen) {
+        if (dialogOpen && c.mounted) {
           dialogOpen = false;
           Navigator.pop(c, p);
         }
@@ -80,6 +106,7 @@ Future<void> downloadAndInstallUpdate(
         actions: [
           TextButton(
             onPressed: () {
+              cancelled = true;
               dialogOpen = false;
               UpdateService.cancelDownload();
               Navigator.pop(c, null);
@@ -91,7 +118,31 @@ Future<void> downloadAndInstallUpdate(
     },
   );
   progressNotifier.dispose();
-  if (path == null || !context.mounted) return;
+  if (!context.mounted) return;
+  if (path == null) {
+    if (cancelled) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已取消下载')));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '下载失败：${UpdateService.describeDownloadError(downloadError)}',
+          ),
+        ),
+      );
+    }
+    return;
+  }
+  final okSha = await UpdateService.verifyApkSha256(path, expected);
+  if (!context.mounted) return;
+  if (!okSha) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('校验不通过，安装包可能损坏，请重新下载')),
+    );
+    return;
+  }
   final installed = await UpdateService.installApk(path);
   if (!context.mounted) return;
   if (!installed) {

@@ -29,7 +29,7 @@ val derivedVersionCode =
 
 android {
     namespace = "com.qingling.app"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -39,8 +39,8 @@ android {
 
     defaultConfig {
         applicationId = "com.qingling.app"
-        minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        minSdk = 29 // Android 10，用户定案
+        targetSdk = 36
         versionCode = derivedVersionCode
         versionName = flutter.versionName
     }
