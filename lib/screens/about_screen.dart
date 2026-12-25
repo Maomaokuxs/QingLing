@@ -10,7 +10,11 @@ import '../widgets/update_prompt.dart';
 /// 不手画 SVG，保证跟桌面图标完全一致。
 /// 版本号运行时读包信息（AppVersion），与 pubspec.yaml 同步，不手写。
 class AboutScreen extends StatefulWidget {
-  const AboutScreen({super.key});
+  /// 测试注入：不传走真实更新服务。
+  final Future<UpdateCheckResult> Function()? checkUpdate;
+  final Future<LatestInfoResult> Function()? latestInfo;
+
+  const AboutScreen({super.key, this.checkUpdate, this.latestInfo});
 
   @override
   State<AboutScreen> createState() => _AboutScreenState();
@@ -18,21 +22,32 @@ class AboutScreen extends StatefulWidget {
 
 class _AboutScreenState extends State<AboutScreen> {
   String _version = '';
+
+  /// 两行各自的加载状态：转圈只出现在被点的那一行，互不串扰。
   bool _checking = false;
+  bool _redownloading = false;
+
+  bool get _busy => _checking || _redownloading;
+
+  static const _spinner = SizedBox(
+    width: 18,
+    height: 18,
+    child: CircularProgressIndicator(strokeWidth: 2),
+  );
 
   @override
   void initState() {
     super.initState();
-    AppVersion.get().then((v) {
+    AppVersion.display().then((v) {
       if (mounted) setState(() => _version = v);
     });
   }
 
   /// 检查更新：查 GitHub 最新 release，与当前版本比对。
   Future<void> _checkUpdate() async {
-    if (_checking) return;
+    if (_busy) return;
     setState(() => _checking = true);
-    final result = await UpdateService.checkForUpdate();
+    final result = await (widget.checkUpdate ?? UpdateService.checkForUpdate)();
     if (!mounted) return;
     setState(() => _checking = false);
     switch (result.status) {
@@ -51,6 +66,23 @@ class _AboutScreenState extends State<AboutScreen> {
       case UpdateStatus.available:
         showUpdatePrompt(context, result.info!);
     }
+  }
+
+  Future<void> _redownload() async {
+    if (_busy) return;
+    setState(() => _redownloading = true);
+    final result = await (widget.latestInfo ?? UpdateService.latestInfo)();
+    if (!mounted) return;
+    setState(() => _redownloading = false);
+    if (result.info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.error.isEmpty ? '获取最新版本失败，请检查网络' : result.error),
+        ),
+      );
+      return;
+    }
+    await downloadAndInstallUpdate(context, result.info!);
   }
 
   @override
@@ -141,16 +173,13 @@ class _AboutScreenState extends State<AboutScreen> {
                     children: [
                       _AboutRow(
                         title: '检查更新',
-                        trailing: _checking
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : null,
+                        trailing: _checking ? _spinner : null,
                         onTap: _checkUpdate,
+                      ),
+                      _AboutRow(
+                        title: '重新下载安装',
+                        trailing: _redownloading ? _spinner : null,
+                        onTap: _redownload,
                       ),
                       _AboutRow(
                         title: '开源许可',
