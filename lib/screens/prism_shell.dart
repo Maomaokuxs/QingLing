@@ -1212,10 +1212,10 @@ class NowPlayingPage extends StatelessWidget {
                   AspectRatio(
                     aspectRatio: 332 / 286,
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(QTokens.albumRadius),
+                      borderRadius: BorderRadius.circular(14),
                       child: FittedBox(
                         fit: BoxFit.cover,
-                        child: QSongCover(song: song, size: 332),
+                        child: QSongCover(song: song, size: 332, radius: 14),
                       ),
                     ),
                   ),

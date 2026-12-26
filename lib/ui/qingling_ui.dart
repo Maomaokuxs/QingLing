@@ -515,28 +515,39 @@ class QIconTile extends StatelessWidget {
 /// 封面：只用大圆角方形 squircle（列表/迷你条/全屏统一），
 /// 高亮色底 + 白色 Q 环几何 + 实心音符，不再蓝金渐变随机换色。
 class QCover extends StatelessWidget {
-  const QCover({super.key, this.seed = 0, this.size = 54, this.bytes});
+  const QCover({
+    super.key,
+    this.seed = 0,
+    this.size = 54,
+    this.bytes,
+    this.radius,
+  });
   final int seed;
   final double size;
   final Uint8List? bytes;
+
+  /// 圆角半径；不传按尺寸比例（列表/迷你条），大封面传小圆角固定值。
+  final double? radius;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
+    final r = radius ?? size * 0.35;
     if (bytes != null) {
       return ClipRRect(
-        borderRadius: BorderRadius.circular(size * 0.35),
+        borderRadius: BorderRadius.circular(r),
         child: Image.memory(
           bytes!,
           width: size,
           height: size,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          errorBuilder: (_, _, _) => QCover(seed: seed, size: size),
+          errorBuilder: (_, _, _) =>
+              QCover(seed: seed, size: size, radius: radius),
         ),
       );
     }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(size * 0.35),
+      borderRadius: BorderRadius.circular(r),
       child: Container(
         width: size,
         height: size,
@@ -582,15 +593,25 @@ class QCover extends StatelessWidget {
 
 /// 带真实封面的封面组件：异步读取内嵌图，无图回退占位。
 class QSongCover extends StatelessWidget {
-  const QSongCover({super.key, required this.song, this.size = 54});
+  const QSongCover({
+    super.key,
+    required this.song,
+    this.size = 54,
+    this.radius,
+  });
   final SongFile song;
   final double size;
+  final double? radius;
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<Uint8List?>(
       future: CoverArtService.load(song.id, song.path, song.sizeBytes),
-      builder: (_, snap) =>
-          QCover(seed: song.path.hashCode, size: size, bytes: snap.data),
+      builder: (_, snap) => QCover(
+        seed: song.path.hashCode,
+        size: size,
+        bytes: snap.data,
+        radius: radius,
+      ),
     );
   }
 }
