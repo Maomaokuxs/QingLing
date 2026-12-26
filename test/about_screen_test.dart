@@ -36,6 +36,8 @@ void main() {
 
     expect(find.text('版本 0.2.2'), findsOneWidget);
     expect(find.textContaining('('), findsNothing);
+    expect(find.text('应用更新'), findsOneWidget);
+    expect(find.text('启动时检查更新'), findsOneWidget);
   });
 
   testWidgets('点重新下载：转圈只在重新下载按钮', (tester) async {

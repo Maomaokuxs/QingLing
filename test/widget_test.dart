@@ -24,10 +24,14 @@ void main() {
     await tester.pump();
     await tester.tap(find.text("我的").last);
     await tester.pumpAndSettle();
+    expect(find.text("备份与恢复"), findsWidgets);
+    expect(find.text("外观"), findsOneWidget);
     await tester.drag(find.byType(ListView).last, const Offset(0, -900));
     await tester.pumpAndSettle();
+    expect(find.text("扫描设置"), findsWidgets);
     expect(find.text("关于清聆"), findsNothing);
     expect(find.text("关于"), findsOneWidget);
+    expect(find.text("启动时检查更新"), findsNothing);
   });
 
   testWidgets("organize dashboard geometry", (WidgetTester tester) async {

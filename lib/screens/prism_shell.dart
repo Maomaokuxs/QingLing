@@ -931,7 +931,7 @@ class _MinePage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const QSection('数据'),
+              const QSection('备份与恢复'),
               const BackupTile(),
               const DataDirTile(),
             ],
@@ -956,11 +956,11 @@ class _MinePage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const QSection('扫描'),
+              const QSection('扫描设置'),
               QRow(
                 leading: const QIconTile(QIcons.radar, shape: QTileShape.arch),
                 title: '扫描设置',
-                subtitle: '扫描范围、识别与保留规则',
+                subtitle: '扫描范围、识别、保留规则、回收站清理与缓存',
                 trailing: const QChevron(),
                 onTap: () => _push(
                   context,
@@ -978,8 +978,6 @@ class _MinePage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const QSection('应用'),
-              const UpdateCheckTile(),
               FutureBuilder<String>(
                 future: AppVersion.display(),
                 builder: (context, snap) => QRow(

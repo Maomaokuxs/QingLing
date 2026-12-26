@@ -10,6 +10,7 @@ import '../widgets/update_prompt.dart';
 import '../services/app_log.dart';
 import '../services/diagnostics_service.dart';
 import 'licenses_screen.dart';
+import 'settings_screen.dart' show UpdateCheckTile;
 import '../widgets/service_error_text.dart';
 
 /// 关于页：图标背景画 + 版本 + 合并更新卡 + 列表入口（mock 定版）。
@@ -167,7 +168,9 @@ class _AboutScreenState extends State<AboutScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text('检查新版本，或重新下载当前版本安装包。', style: t.rowSub),
-                const SizedBox(height: 16),
+                const SizedBox(height: 8),
+                const UpdateCheckTile(),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
