@@ -1,4 +1,8 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
+
+import '../services/settings_service.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
@@ -73,9 +77,25 @@ class QTokens {
     prism.Theme.of(context).colorScheme.brightness == Brightness.dark,
   );
 
-  /// 摄取高亮色（mock 默认蓝）。全界面只跟随这一个颜色。
-  static const accent = Color(0xFF1687FF);
-  static const accentDark = Color(0xFF4DA3FF);
+  /// 高亮色（外观色点可选，默认蓝）。全界面只跟随这一个颜色，
+  /// 值由 SettingsService 持久化，切换后整树重建即时生效。
+  static Color get accent => SettingsService.accentColorNotifier.value;
+
+  /// 深色模式高亮：同色相提亮，保证深底对比。
+  static Color get accentDark {
+    final hsl = HSLColor.fromColor(accent);
+    return hsl.withLightness((hsl.lightness + 0.14).clamp(0.0, 0.82)).toColor();
+  }
+
+  /// 外观色点候选（mock 六色）。
+  static const accentChoices = <Color>[
+    Color(0xFF1687FF),
+    Color(0xFF12A150),
+    Color(0xFFF06423),
+    Color(0xFF7C4DFF),
+    Color(0xFFE84393),
+    Color(0xFF0097A7),
+  ];
 
   Color get primary => dark ? accentDark : accent;
   Color get primaryText => Colors.white;
@@ -357,7 +377,8 @@ class QRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     final row = AnimatedContainer(
-      duration: const Duration(milliseconds: 300),
+      // 新选中行淡入，旧行立即清除，避免两行同时留底色。
+      duration: Duration(milliseconds: selected ? 180 : 0),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
       decoration: BoxDecoration(
         color: selected ? t.accentSofter : Colors.transparent,
@@ -843,9 +864,9 @@ class QFloatingNav extends StatelessWidget {
       style: prism.LiquidGlassStyle.pill(scheme),
       shadows: [
         BoxShadow(
-          color: Colors.black.withValues(alpha: t.dark ? 0.35 : 0.16),
-          blurRadius: 42,
-          offset: const Offset(0, 18),
+          color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
+          blurRadius: 24,
+          offset: const Offset(0, 8),
         ),
       ],
       child: SizedBox(
@@ -966,4 +987,228 @@ Color qQualityColor(BuildContext context, String label) {
     '标准' => t.muted,
     _ => t.danger,
   };
+}
+
+/// 玻璃下拉框（mock）：胶囊按钮显示当前值，点开半透明模糊圆角浮层，
+/// 选中项高亮色 + 对勾。全应用下拉统一此样式，不用系统默认下拉。
+class QDropdown<T> extends StatelessWidget {
+  const QDropdown({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+
+  Future<void> _open(BuildContext context) async {
+    final button = context.findRenderObject() as RenderBox?;
+    final overlay =
+        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
+    if (button == null || overlay == null) return;
+    final rect = Rect.fromPoints(
+      button.localToGlobal(Offset.zero, ancestor: overlay),
+      button.localToGlobal(
+        button.size.bottomRight(Offset.zero),
+        ancestor: overlay,
+      ),
+    );
+    final t = QTokens.of(context);
+    final entries = options.entries.toList();
+    final result = await showGeneralDialog<T>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '关闭下拉',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 160),
+      pageBuilder: (dialogContext, _, _) {
+        final menuWidth = 176.0;
+        final left = (rect.right - menuWidth).clamp(
+          12.0,
+          overlay.size.width - menuWidth - 12,
+        );
+        final menuHeight = entries.length * 48.0 + 12;
+        var top = rect.bottom + 8;
+        if (top + menuHeight > overlay.size.height - 12) {
+          top = rect.top - menuHeight - 8;
+        }
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: top,
+              width: menuWidth,
+              child: Material(
+                color: Colors.transparent,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(22),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: t.card.withValues(alpha: t.dark ? 0.86 : 0.82),
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(
+                          color: Colors.white.withValues(
+                            alpha: t.dark ? 0.12 : 0.7,
+                          ),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            blurRadius: 36,
+                            offset: const Offset(0, 14),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final e in entries)
+                            InkWell(
+                              onTap: () => Navigator.pop(dialogContext, e.key),
+                              borderRadius: BorderRadius.circular(16),
+                              child: Container(
+                                height: 48,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: e.key == value
+                                      ? t.accentSofter
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        e.value,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                          color: e.key == value
+                                              ? t.primary
+                                              : t.text,
+                                        ),
+                                      ),
+                                    ),
+                                    if (e.key == value)
+                                      Icon(
+                                        QIcons.check,
+                                        size: 16,
+                                        color: t.primary,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      transitionBuilder: (_, anim, _, child) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween(
+            begin: 0.96,
+            end: 1.0,
+          ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+          alignment: Alignment.topRight,
+          child: child,
+        ),
+      ),
+    );
+    if (result != null) onChanged(result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return prism.ElasticPress(
+      child: GestureDetector(
+        onTap: () => _open(context),
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          decoration: BoxDecoration(
+            color: t.dark
+                ? Colors.white.withValues(alpha: 0.08)
+                : const Color(0xFFEEF3F8),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                options[value] ?? '',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: t.text,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(QIcons.arrowDown, size: 16, color: t.muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 高亮色色点行（mock .dots）：选中色点外圈高亮描边。
+class QAccentDots extends StatelessWidget {
+  const QAccentDots({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return ValueListenableBuilder<Color>(
+      valueListenable: SettingsService.accentColorNotifier,
+      builder: (context, current, _) => Wrap(
+        spacing: 12,
+        runSpacing: 12,
+        children: [
+          for (final c in QTokens.accentChoices)
+            prism.ElasticPress(
+              child: GestureDetector(
+                onTap: () => SettingsService.accentColorNotifier.value = c,
+                behavior: HitTestBehavior.opaque,
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: c,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: t.card, width: 4),
+                    boxShadow: [
+                      BoxShadow(
+                        color: c.toARGB32() == current.toARGB32()
+                            ? c
+                            : (t.dark
+                                  ? Colors.white.withValues(alpha: 0.18)
+                                  : const Color(0xFFDBE5EE)),
+                        blurRadius: 0,
+                        spreadRadius: c.toARGB32() == current.toARGB32()
+                            ? 3
+                            : 2,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

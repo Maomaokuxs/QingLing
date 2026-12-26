@@ -125,15 +125,6 @@ class _SongDedupAppState extends State<SongDedupApp>
 
   @override
   Widget build(BuildContext context) {
-    final lightScheme = ColorScheme.fromSeed(
-      seedColor: QTokens.accent,
-      brightness: Brightness.light,
-    );
-    final darkScheme = ColorScheme.fromSeed(
-      seedColor: QTokens.accent,
-      brightness: Brightness.dark,
-    );
-
     ThemeData theme(ColorScheme scheme) {
       final dark = scheme.brightness == Brightness.dark;
       // 令牌值与 QTokens 同源：页面/卡片/文字色阶照 mock。
@@ -157,7 +148,9 @@ class _SongDedupAppState extends State<SongDedupApp>
           primary: primary,
         ),
         useMaterial3: true,
-        fontFamily: 'MiSans',
+        fontFamily: SettingsService.fontFamilyNotifier.value == 'system'
+            ? null
+            : 'MiSans',
         fontFamilyFallback: const ['sans-serif'],
         scaffoldBackgroundColor: page,
         canvasColor: page,
@@ -284,54 +277,73 @@ class _SongDedupAppState extends State<SongDedupApp>
           color: primary,
           linearTrackColor: selected,
         ),
-        textTheme: ThemeData(
-          brightness: scheme.brightness,
-        ).textTheme.apply(bodyColor: text, displayColor: text),
+        textTheme: ThemeData(brightness: scheme.brightness).textTheme.apply(
+          bodyColor: text,
+          displayColor: text,
+          fontFamily: SettingsService.fontFamilyNotifier.value == 'system'
+              ? null
+              : 'MiSans',
+        ),
       );
     }
 
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: SettingsService.themeModeNotifier,
-      builder: (context, mode, _) => MaterialApp(
-        title: '清聆',
-        scrollBehavior: const _NoStretchScrollBehavior(),
-        debugShowCheckedModeBanner: false,
-        theme: theme(lightScheme),
-        darkTheme: theme(darkScheme),
-        themeMode: mode,
-        localizationsDelegates: const [PrismZhLocalizations.delegate],
-        // prism_ui 试水：MaterialApp 外层保旧页面，内层注入 prism
-        // 主题（单一摄取高亮色种子，深浅跟随现有设置）与 ViewScope。
-        builder: (context, child) {
-          final brightness = switch (mode) {
-            ThemeMode.light => Brightness.light,
-            ThemeMode.dark => Brightness.dark,
-            ThemeMode.system => MediaQuery.platformBrightnessOf(context),
-          };
-          final size = MediaQuery.sizeOf(context);
-          return prism.Theme(
-            data: prism.ThemeData(
-              colorScheme: prism.ColorScheme.fromSeed(
-                seedColor: QTokens.accent,
-                brightness: brightness,
-                style: prism.ColorStyle.tinted,
-              ),
-            ),
-            child: prism.ViewScope(
-              size: size,
-              isMobile: size.width < 600,
-              child: prism.MeasureScope(
-                measure: prism.Measure.of(
-                  context,
-                  MediaQuery.textScalerOf(context).scale(1),
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        SettingsService.themeModeNotifier,
+        SettingsService.accentColorNotifier,
+        SettingsService.fontFamilyNotifier,
+      ]),
+      builder: (context, _) {
+        final mode = SettingsService.themeModeNotifier.value;
+        final lightScheme = ColorScheme.fromSeed(
+          seedColor: QTokens.accent,
+          brightness: Brightness.light,
+        );
+        final darkScheme = ColorScheme.fromSeed(
+          seedColor: QTokens.accent,
+          brightness: Brightness.dark,
+        );
+        return MaterialApp(
+          title: '清聆',
+          scrollBehavior: const _NoStretchScrollBehavior(),
+          debugShowCheckedModeBanner: false,
+          theme: theme(lightScheme),
+          darkTheme: theme(darkScheme),
+          themeMode: mode,
+          localizationsDelegates: const [PrismZhLocalizations.delegate],
+          // prism_ui 试水：MaterialApp 外层保旧页面，内层注入 prism
+          // 主题（单一摄取高亮色种子，深浅跟随现有设置）与 ViewScope。
+          builder: (context, child) {
+            final brightness = switch (mode) {
+              ThemeMode.light => Brightness.light,
+              ThemeMode.dark => Brightness.dark,
+              ThemeMode.system => MediaQuery.platformBrightnessOf(context),
+            };
+            final size = MediaQuery.sizeOf(context);
+            return prism.Theme(
+              data: prism.ThemeData(
+                colorScheme: prism.ColorScheme.fromSeed(
+                  seedColor: QTokens.accent,
+                  brightness: brightness,
+                  style: prism.ColorStyle.tinted,
                 ),
-                child: child!,
               ),
-            ),
-          );
-        },
-        home: const PrismShell(),
-      ),
+              child: prism.ViewScope(
+                size: size,
+                isMobile: size.width < 600,
+                child: prism.MeasureScope(
+                  measure: prism.Measure.of(
+                    context,
+                    MediaQuery.textScalerOf(context).scale(1),
+                  ),
+                  child: child!,
+                ),
+              ),
+            );
+          },
+          home: const PrismShell(),
+        );
+      },
     );
   }
 }
