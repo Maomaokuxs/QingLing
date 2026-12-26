@@ -1,3 +1,4 @@
+import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:song_dedup/main.dart";
 
@@ -13,5 +14,32 @@ void main() {
     await tester.pumpWidget(const SongDedupApp());
     await tester.pump();
     expect(find.textContaining("共 0 首"), findsOneWidget);
+  });
+
+  testWidgets("organize dashboard geometry", (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const SongDedupApp());
+    await tester.pump();
+    await tester.tap(find.text("整理").last);
+    await tester.pumpAndSettle();
+    // 无布局溢出（旧版统计格太扁标签溢出会报 overflow）。
+    expect(tester.takeException(), isNull);
+    final label = tester.getRect(find.text("已选待删除"));
+    final button = tester.getRect(find.text("开始整理"));
+    // 标签在按钮上方且间距紧凑：格内下内边距约 10 + 区间距 13，
+    // 加按钮内边距，标签底到按钮文字顶应小于 60，无大段空白。
+    expect(button.top - label.bottom, greaterThan(0));
+    expect(button.top - label.bottom, lessThan(60));
+    // 四个标签两两同行对齐（在格内，不掉到下一行）。
+    final a = tester.getRect(find.text("重复歌曲待处理"));
+    final b = tester.getRect(find.text("预计可释放"));
+    expect((a.top - b.top).abs(), lessThan(1));
+    // 空状态：待处理整段隐藏，只留轻提示；工具入口保留。
+    expect(find.text("曲库很干净，没有待处理项"), findsOneWidget);
+    expect(find.text("待处理"), findsNothing);
+    expect(find.text("歌词去重"), findsOneWidget);
+    expect(find.text("回收站"), findsOneWidget);
   });
 }

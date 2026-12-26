@@ -10,17 +10,13 @@ import 'package:song_dedup/widgets/song_details_sheet.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('主页顶栏全部歌曲入口带文字常驻，未扫描也可见', (tester) async {
+  testWidgets('决策页顶栏无全部歌曲与设置跨界入口', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const MaterialApp(home: HomeScreen()));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('全部歌曲'), findsOneWidget);
-    // 曲库图标与空状态封面音符同为 MingCute music，至少出现一次
-    expect(find.byIcon(QIcons.library), findsAtLeastNWidgets(1));
-    // 点入口能进全部歌曲页（未扫描时为空列表页，不崩溃）
-    await tester.tap(find.text('全部歌曲'));
-    await tester.pumpAndSettle();
-    expect(find.text('共 0 首'), findsOneWidget);
+    expect(find.text('全部歌曲'), findsNothing);
+    expect(find.byIcon(QIcons.settings), findsNothing);
+    expect(find.byIcon(QIcons.recycle), findsOneWidget);
   });
 
   testWidgets('详情页复制路径后弹层内显示路径已复制提示', (tester) async {

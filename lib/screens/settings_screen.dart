@@ -1,6 +1,4 @@
 import '../models/duplicate_group.dart';
-import '../services/app_version.dart';
-import '../services/diagnostics_service.dart';
 import '../services/backup_service.dart';
 import '../services/cache_service.dart';
 import '../services/data_dir.dart';
@@ -8,10 +6,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/settings_service.dart';
-import 'about_screen.dart';
-import 'dir_stats_screen.dart';
-import 'export_lists_screen.dart';
-import 'lrc_dedup_screen.dart';
 import '../ui/qingling_ui.dart';
 import '../services/ignore_service.dart';
 import '../services/app_log.dart';
@@ -40,7 +34,6 @@ class SettingsScreen extends StatelessWidget {
                 _scanDirRow(context),
                 _keepBestRow(),
                 _keepRuleRow(context),
-                _ignoredRow(context),
                 _autoScanRow(autoOn),
                 if (autoOn) _autoScanDaysRow(),
               ],
@@ -59,80 +52,6 @@ class SettingsScreen extends StatelessWidget {
           _QSettingsCard(children: [_trashRetentionRow()]),
           _SectionHeader(title: '缓存'),
           _QSettingsCard(children: [const _CacheTile()]),
-          _SectionHeader(title: '工具'),
-          _QSettingsCard(
-            children: [
-              _Row(
-                title: '导出清单',
-                subtitle: '导出当前重复清单并分享，历史清单记录也在里面，可从回收站恢复',
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        ExportListsScreen(groups: dirGroups ?? const []),
-                  ),
-                ),
-              ),
-              _Row(
-                title: '导出诊断',
-                subtitle: '导出日志与扫描摘要为文本文件，可分享反馈问题',
-                onTap: () async {
-                  final path = await DiagnosticsService.exportAndShare();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(path == null ? '诊断导出失败' : '诊断已导出到 $path'),
-                      ),
-                    );
-                  }
-                },
-              ),
-              const _DataDirTile(),
-              const _BackupTile(),
-              _Row(
-                title: '目录统计',
-                subtitle: '按目录查看重复文件的分布与占用空间',
-                onTap: dirGroups == null
-                    ? null
-                    : () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => DirStatsScreen(
-                            groups: dirGroups!,
-                            totalBytes: totalBytes,
-                          ),
-                        ),
-                      ),
-              ),
-              _Row(
-                title: '歌词去重',
-                subtitle: '扫描并清理重复的歌词文件',
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const LrcDedupScreen()),
-                ),
-              ),
-            ],
-          ),
-          _SectionHeader(title: '外观'),
-          _QSettingsCard(children: [_themeModeRow()]),
-          _SectionHeader(title: '关于'),
-          _QSettingsCard(
-            children: [
-              _updateCheckRow(),
-              FutureBuilder<String>(
-                future: AppVersion.get(),
-                builder: (context, snap) => _Row(
-                  title: '关于',
-                  subtitle: '版本 ${snap.data ?? '…'} · 检查更新 · 开源许可',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AboutScreen()),
-                  ),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -188,7 +107,7 @@ class SettingsScreen extends StatelessWidget {
               : rule == 'lossless'
               ? '优先保留无损格式（FLAC/WAV），再按音质'
               : (dir.isEmpty ? '优先保留指定目录（未设置目录）' : '优先保留目录：$dir'),
-          trailing: _M3Dropdown<String>(
+          trailing: QDropdown<String>(
             value: rule,
             options: const {
               'quality': '音质优先',
@@ -356,7 +275,7 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, days, _) => _Row(
         title: '回收站自动清理',
         subtitle: days == 0 ? '永不自动清理，手动清空回收站' : '超过 $days 天的回收站记录自动删除',
-        trailing: _M3Dropdown<int>(
+        trailing: QDropdown<int>(
           value: days,
           options: const {0: '永不', 7: '7天', 14: '14天', 30: '30天'},
           onChanged: (v) =>
@@ -373,7 +292,7 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, mode, _) => _Row(
         title: '昼夜模式',
         subtitle: '跟随系统 / 浅色 / 深色',
-        trailing: _M3Dropdown<ThemeMode>(
+        trailing: QDropdown<ThemeMode>(
           value: mode,
           options: const {
             ThemeMode.system: '跟随系统',
@@ -408,6 +327,8 @@ class _Row extends StatelessWidget {
     '启动时检查更新' => QIcons.update,
     '回收站自动清理' => QIcons.recycle,
     '昼夜模式' => QIcons.darkMode,
+    '字体' => QIcons.lyrics,
+    '高亮色' => QIcons.organize,
     '导出清单' => QIcons.list,
     '导出诊断' => QIcons.bug,
     '目录统计' => QIcons.chart,
@@ -484,109 +405,6 @@ class _SectionHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(6, 6, 6, 10),
     child: Text(title, style: QTokens.of(context).sectionLabel),
   );
-}
-
-/// 下拉框：浅蓝胶囊。
-/// 点击弹出自定义极简菜单：白卡 + 1px 细边框 + 14px 圆角，
-/// 选中项黑字加粗 + 右侧对勾，无灰底高亮。
-class _M3Dropdown<T> extends StatelessWidget {
-  final T value;
-  final Map<T, String> options;
-  final ValueChanged<T> onChanged;
-
-  const _M3Dropdown({
-    required this.value,
-    required this.options,
-    required this.onChanged,
-  });
-
-  Future<void> _showMenu(BuildContext context) async {
-    final scheme = Theme.of(context).colorScheme;
-    final button = context.findRenderObject() as RenderBox?;
-    final overlay =
-        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
-    if (button == null || overlay == null) return;
-    final position = RelativeRect.fromRect(
-      Rect.fromPoints(
-        button.localToGlobal(Offset.zero, ancestor: overlay),
-        button.localToGlobal(
-          button.size.bottomRight(Offset.zero),
-          ancestor: overlay,
-        ),
-      ),
-      Offset.zero & overlay.size,
-    );
-    final entries = options.entries.toList();
-    final result = await showMenu<T>(
-      context: context,
-      position: position,
-      color: scheme.surface,
-      elevation: 8,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      items: [
-        for (var i = 0; i < entries.length; i++) ...[
-          if (i > 0) const PopupMenuDivider(height: 1),
-          PopupMenuItem<T>(
-            value: entries[i].key,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  entries[i].value,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: entries[i].key == value
-                        ? FontWeight.w700
-                        : FontWeight.normal,
-                    color: entries[i].key == value
-                        ? scheme.onSurface
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-                if (entries[i].key == value) ...[
-                  const SizedBox(width: 8),
-                  Icon(QIcons.check, size: 14, color: scheme.onSurface),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
-    if (result != null) onChanged(result);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: () => _showMenu(context),
-      borderRadius: BorderRadius.circular(999),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: QTokens.of(context).selected,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              options[value] ?? '',
-              style: TextStyle(
-                fontSize: 13,
-                color: scheme.onSurface,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(width: 2),
-            Icon(QIcons.arrowDown, color: scheme.onSurfaceVariant),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// 缓存行：显示扫描缓存大小，一键清除（含确认框）
@@ -863,14 +681,14 @@ Future<void> _showScanDirDialog(BuildContext context) async {
 }
 
 /// 数据目录行：回收站/备份/清单的存放根目录，可自定义。
-class _DataDirTile extends StatefulWidget {
-  const _DataDirTile();
+class DataDirTile extends StatefulWidget {
+  const DataDirTile({super.key});
 
   @override
-  State<_DataDirTile> createState() => _DataDirTileState();
+  State<DataDirTile> createState() => _DataDirTileState();
 }
 
-class _DataDirTileState extends State<_DataDirTile> {
+class _DataDirTileState extends State<DataDirTile> {
   String? _path;
   bool _busy = false;
 
@@ -986,14 +804,14 @@ class _DataDirTileState extends State<_DataDirTile> {
 }
 
 /// 备份与恢复行：标准备份单 JSON，存数据目录/备份/。
-class _BackupTile extends StatefulWidget {
-  const _BackupTile();
+class BackupTile extends StatefulWidget {
+  const BackupTile({super.key});
 
   @override
-  State<_BackupTile> createState() => _BackupTileState();
+  State<BackupTile> createState() => _BackupTileState();
 }
 
-class _BackupTileState extends State<_BackupTile> {
+class _BackupTileState extends State<BackupTile> {
   bool _busy = false;
 
   void _snack(String msg) {
@@ -1162,4 +980,99 @@ class _BackupTileState extends State<_BackupTile> {
       onTap: _onTap,
     );
   }
+}
+
+/// 我的页外观对象：昼夜模式直接操作，不跳设置页。
+class ThemeModeTile extends StatelessWidget {
+  const ThemeModeTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: SettingsService.themeModeNotifier,
+    builder: (context, mode, _) => _Row(
+      title: '昼夜模式',
+      subtitle: '跟随系统 / 浅色 / 深色',
+      trailing: QDropdown<ThemeMode>(
+        value: mode,
+        options: const {
+          ThemeMode.system: '跟随系统',
+          ThemeMode.light: '浅色',
+          ThemeMode.dark: '深色',
+        },
+        onChanged: (v) => SettingsService.themeModeNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页外观对象：高亮色色点，全界面跟随。
+class AccentColorTile extends StatelessWidget {
+  const AccentColorTile({super.key});
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const _Row(title: '高亮色', subtitle: '点色点全界面跟随'),
+      const Padding(
+        padding: EdgeInsets.fromLTRB(12, 2, 12, 14),
+        child: QAccentDots(),
+      ),
+    ],
+  );
+}
+
+/// 我的页外观对象：字体下拉（MiSans / 系统字体）。
+class FontFamilyTile extends StatelessWidget {
+  const FontFamilyTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: SettingsService.fontFamilyNotifier,
+    builder: (context, font, _) => _Row(
+      title: '字体',
+      subtitle: 'MiSans 或跟随系统字体',
+      trailing: QDropdown<String>(
+        value: font,
+        options: const {'MiSans': 'MiSans', 'system': '系统字体'},
+        onChanged: (v) => SettingsService.fontFamilyNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页应用对象：启动检查更新直接操作。
+class UpdateCheckTile extends StatelessWidget {
+  const UpdateCheckTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: SettingsService.updateCheckOnStartupNotifier,
+    builder: (context, enabled, _) => _Row(
+      title: '启动时检查更新',
+      subtitle: enabled ? '启动时自动查新版' : '启动时不检查更新',
+      trailing: QSwitch(
+        value: enabled,
+        onChanged: (v) =>
+            SettingsService.updateCheckOnStartupNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 整理页结果区：忽略分组逐条恢复。
+class IgnoredGroupsTile extends StatelessWidget {
+  const IgnoredGroupsTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<Set<String>>(
+    valueListenable: IgnoreService.ignored,
+    builder: (context, ignored, _) => _Row(
+      title: '忽略的分组',
+      subtitle: ignored.isEmpty
+          ? '无，被忽略的分组不再出现在扫描结果中'
+          : '${ignored.length} 组被忽略，点击逐条恢复',
+      trailing: _QTextAction(
+        label: '查看',
+        enabled: ignored.isNotEmpty,
+        onTap: () => _showIgnoredGroupsDialog(context),
+      ),
+      onTap: ignored.isEmpty ? null : () => _showIgnoredGroupsDialog(context),
+    ),
+  );
 }

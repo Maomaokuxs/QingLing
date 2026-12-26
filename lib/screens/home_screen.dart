@@ -16,8 +16,6 @@ import '../widgets/group_card.dart';
 import '../ui/qingling_ui.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
-import 'all_songs_screen.dart';
-import 'settings_screen.dart';
 import 'trash_screen.dart';
 import '../services/app_log.dart';
 import '../services/native_channels.dart';
@@ -702,39 +700,12 @@ class _HomeScreenState extends State<HomeScreen> {
       child: QPage(
         title: '重复歌曲',
         actions: [
-          QChip(
-            label: '全部歌曲',
-            icon: QIcons.library,
-            selected: false,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => AllSongsScreen(
-                  songs: allSongs,
-                  onTapSong: _showDetailsSheet,
-                ),
-              ),
-            ),
-          ),
           QIconButton(
             icon: QIcons.recycle,
             tooltip: '回收站',
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const TrashScreen()),
-            ),
-          ),
-          QIconButton(
-            icon: QIcons.settings,
-            tooltip: '设置',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => SettingsScreen(
-                  dirGroups: groups,
-                  totalBytes: allSongs.fold<int>(0, (a, s) => a + s.sizeBytes),
-                ),
-              ),
             ),
           ),
         ],
