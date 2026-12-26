@@ -9,6 +9,10 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
+import java.io.File
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -66,6 +70,15 @@ internal class ScanChannel(private val activity: Activity) {
                 val path = call.argument<String>("path")
                 if (path != null) {
                     mediaTags(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "coverArt") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                val maxSize = call.argument<Int>("maxSize") ?: 512
+                if (path != null) {
+                    coverArt(id, path, maxSize, result)
                 } else {
                     result.error("ARG_ERROR", "path null", null)
                 }
@@ -803,6 +816,70 @@ internal class ScanChannel(private val activity: Activity) {
             }
         } catch (_: Exception) { }
         return mapOf("hasCover" to hasCover, "hasLyrics" to hasLyrics)
+    }
+
+    /// 读取封面图字节：内嵌图优先，其次同目录 cover/folder 图。
+    /// 缩到 maxSize 内转 JPEG，避免大图过通道。无封面返回 null。
+    private fun coverArt(id: Long, path: String, maxSize: Int, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doCoverArt(id, path, maxSize.coerceIn(64, 1024)))
+            } catch (e: Exception) {
+                result.success(null)
+            }
+        }.start()
+    }
+
+    private fun doCoverArt(id: Long, path: String, maxSize: Int): ByteArray? {
+        var raw: ByteArray? = null
+        try {
+            val pfd = openAudioFdById(id) ?: openAudioFd(path)
+            if (pfd != null) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(pfd.fileDescriptor)
+                    raw = mmr.embeddedPicture
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                    try { pfd.close() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) { }
+        if (raw == null) {
+            // 同目录封面图（cover.jpg / folder.png 等常见命名）
+            try {
+                val dir = File(path).parentFile
+                if (dir != null) {
+                    for (name in listOf("cover.jpg", "cover.png", "folder.jpg",
+                            "folder.png", "album.jpg", "album.png", "front.jpg")) {
+                        val f = File(dir, name)
+                        if (f.isFile && f.length() in 1..20_000_000) {
+                            raw = f.readBytes(); break
+                        }
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        val bytes = raw ?: return null
+        // 解码缩图：先读尺寸算采样率，再转 JPEG
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxSize &&
+               bounds.outHeight / (sample * 2) >= maxSize) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: return null
+        val scale = maxSize.toFloat() / maxOf(bmp.width, bmp.height)
+        val out = if (scale < 1f) Bitmap.createScaledBitmap(
+            bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+            (bmp.height * scale).toInt().coerceAtLeast(1), true) else bmp
+        val bos = ByteArrayOutputStream()
+        out.compress(Bitmap.CompressFormat.JPEG, 85, bos)
+        if (out !== bmp) out.recycle()
+        bmp.recycle()
+        return bos.toByteArray()
     }
 
     private data class MonoSegment(val samples: FloatArray, val filled: Int, val sampleRate: Int)

@@ -436,10 +436,7 @@ class _LibraryPageState extends State<_LibraryPage>
                                         ),
                                         child: Row(
                                           children: [
-                                            QCover(
-                                              seed: s.path.hashCode,
-                                              size: 52,
-                                            ),
+                                            QSongCover(song: s, size: 52),
                                             const SizedBox(width: 14),
                                             Expanded(
                                               child: Column(
@@ -1074,7 +1071,7 @@ class QMiniPlayer extends StatelessWidget {
                         padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
                         child: Row(
                           children: [
-                            QCover(seed: song.path.hashCode, size: 46),
+                            QSongCover(song: song, size: 46),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
@@ -1218,68 +1215,14 @@ class NowPlayingPage extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 18),
-                  // 大封面与列表同形：大圆角方形，高亮色渐变 + Q 环几何。
+                  // 大封面：真实内嵌图优先，无图回退 Q 环占位。
                   AspectRatio(
                     aspectRatio: 332 / 286,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(QTokens.albumRadius),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              Color.alphaBlend(
-                                t.primary.withValues(alpha: 0.52),
-                                Colors.white,
-                              ),
-                              t.primary,
-                            ],
-                          ),
-                        ),
-                        child: Stack(
-                          children: [
-                            Center(
-                              child: Container(
-                                width: 205,
-                                height: 205,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.88),
-                                    width: 30,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Center(
-                              child: Transform.translate(
-                                offset: const Offset(48, 58),
-                                child: Transform.rotate(
-                                  angle: 0.73,
-                                  child: Container(
-                                    width: 84,
-                                    height: 22,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(99),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const Center(
-                              child: Text(
-                                'QINGLING',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 3,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                      child: FittedBox(
+                        fit: BoxFit.cover,
+                        child: QSongCover(song: song, size: 332),
                       ),
                     ),
                   ),

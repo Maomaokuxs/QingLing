@@ -1,7 +1,10 @@
+import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
+import '../models/song_file.dart';
+import '../services/media_tags_service.dart';
 import '../services/settings_service.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -503,12 +506,26 @@ class QIconTile extends StatelessWidget {
 /// 封面：只用大圆角方形 squircle（列表/迷你条/全屏统一），
 /// 高亮色底 + 白色 Q 环几何 + 实心音符，不再蓝金渐变随机换色。
 class QCover extends StatelessWidget {
-  const QCover({super.key, this.seed = 0, this.size = 54});
+  const QCover({super.key, this.seed = 0, this.size = 54, this.bytes});
   final int seed;
   final double size;
+  final Uint8List? bytes;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
+    if (bytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.35),
+        child: Image.memory(
+          bytes!,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => QCover(seed: seed, size: size),
+        ),
+      );
+    }
     return ClipRRect(
       borderRadius: BorderRadius.circular(size * 0.35),
       child: Container(
@@ -550,6 +567,21 @@ class QCover extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 带真实封面的封面组件：异步读取内嵌图，无图回退占位。
+class QSongCover extends StatelessWidget {
+  const QSongCover({super.key, required this.song, this.size = 54});
+  final SongFile song;
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List?>(
+      future: CoverArtService.load(song.id, song.path, song.sizeBytes),
+      builder: (_, snap) =>
+          QCover(seed: song.path.hashCode, size: size, bytes: snap.data),
     );
   }
 }
