@@ -136,12 +136,9 @@ class QTokens {
   static const statRadius = 24.0;
   static const albumRadius = 38.0;
 
-  TextStyle get pageTitle => TextStyle(
-    fontSize: 34,
-    fontWeight: FontWeight.w800,
-    letterSpacing: -0.7,
-    color: text,
-  );
+  /// 页面标题与曲库标题一致：26 号 w900。
+  TextStyle get pageTitle =>
+      TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: text);
   TextStyle get sectionLabel =>
       TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: section);
   TextStyle get rowTitle =>
@@ -179,22 +176,31 @@ class QPage extends StatelessWidget {
           children: [
             if (title != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 16, 6),
-                child: Row(
-                  children: [
-                    if (Navigator.canPop(context))
-                      QBackButton(onTap: () => Navigator.pop(context)),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        title!,
-                        style: t.pageTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                // 与曲库标题行一致：左 20、上 20、右 12、下 12、行高 44；
+                // 返回按钮与标题同一行，不额外占一行。
+                padding: const EdgeInsets.fromLTRB(20, 20, 12, 12),
+                child: SizedBox(
+                  height: 44,
+                  child: Row(
+                    children: [
+                      if (Navigator.canPop(context)) ...[
+                        QBackButton(
+                          size: 44,
+                          onTap: () => Navigator.pop(context),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Expanded(
+                        child: Text(
+                          title!,
+                          style: t.pageTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    ...actions,
-                  ],
+                      ...actions,
+                    ],
+                  ),
                 ),
               ),
             Expanded(child: child),
@@ -251,13 +257,16 @@ class QPageTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 10, 2, 24),
-      child: Row(
-        children: [
-          Text(title, style: t.pageTitle),
-          const Spacer(),
-          if (trailing != null) trailing!,
-        ],
+      padding: const EdgeInsets.only(bottom: 12),
+      child: SizedBox(
+        height: 44,
+        child: Row(
+          children: [
+            Text(title, style: t.pageTitle),
+            const Spacer(),
+            if (trailing != null) trailing!,
+          ],
+        ),
       ),
     );
   }

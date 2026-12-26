@@ -577,7 +577,7 @@ class _OrganizePage extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.fromLTRB(
         20,
-        MediaQuery.paddingOf(context).top + 22,
+        MediaQuery.paddingOf(context).top + 20,
         20,
         _pageBottomInset(),
       ),
@@ -921,7 +921,7 @@ class _MinePage extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.fromLTRB(
         20,
-        MediaQuery.paddingOf(context).top + 22,
+        MediaQuery.paddingOf(context).top + 20,
         20,
         _pageBottomInset(),
       ),
@@ -1184,37 +1184,32 @@ class NowPlayingPage extends StatelessWidget {
                 ? pos.inMilliseconds / dur.inMilliseconds
                 : 0.0;
             return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              padding: const EdgeInsets.fromLTRB(20, 20, 12, 24),
               child: Column(
                 children: [
-                  Row(
-                    children: [
-                      QIconButton(
-                        icon: QIcons.arrowDown,
-                        onTap: () => Navigator.pop(context),
-                      ),
-                      Expanded(
-                        child: Text(
-                          '正在播放',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: t.text,
+                  SizedBox(
+                    height: 44,
+                    child: Row(
+                      children: [
+                        QBackButton(
+                          size: 44,
+                          onTap: () => Navigator.pop(context),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text('正在播放', style: t.pageTitle)),
+                        QIconButton(
+                          icon: QIcons.more,
+                          onTap: () => showSongDetailsSheet(
+                            context,
+                            song,
+                            onPreview: player.toggle,
+                            playing: player.playing,
                           ),
                         ),
-                      ),
-                      QIconButton(
-                        icon: QIcons.more,
-                        onTap: () => showSongDetailsSheet(
-                          context,
-                          song,
-                          onPreview: player.toggle,
-                          playing: player.playing,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 12),
                   // 大封面：真实内嵌图优先，无图回退 Q 环占位。
                   AspectRatio(
                     aspectRatio: 332 / 286,
