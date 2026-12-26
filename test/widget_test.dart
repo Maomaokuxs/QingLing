@@ -16,6 +16,20 @@ void main() {
     expect(find.textContaining("共 0 首"), findsOneWidget);
   });
 
+  testWidgets("mine about entry copy", (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const SongDedupApp());
+    await tester.pump();
+    await tester.tap(find.text("我的").last);
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(find.text("关于清聆"), findsNothing);
+    expect(find.text("关于"), findsOneWidget);
+  });
+
   testWidgets("organize dashboard geometry", (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;

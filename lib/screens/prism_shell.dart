@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../models/song_file.dart';
@@ -80,50 +81,62 @@ class _PrismShellState extends State<PrismShell> {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    return Scaffold(
-      backgroundColor: t.page,
-      // 内容延伸到悬浮播放条与底栏下方，滚动时从玻璃下穿过。
-      extendBody: true,
-      body: SafeArea(
-        bottom: false,
-        // 整页横向平移（mock .screen translateX），不淡入淡出。
-        child: PageView(
-          controller: _pageController,
-          physics: const PageScrollPhysics(parent: ClampingScrollPhysics()),
-          onPageChanged: (i) {
-            if (i != _tab) setState(() => _tab = i);
-          },
-          children: [
-            _KeepAlivePage(child: _LibraryPage(coordinator: coordinator)),
-            _KeepAlivePage(child: _OrganizePage(coordinator: coordinator)),
-            _KeepAlivePage(child: _MinePage(coordinator: coordinator)),
-          ],
-        ),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: t.dark ? Brightness.light : Brightness.dark,
+        statusBarBrightness: t.dark ? Brightness.dark : Brightness.light,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness: t.dark
+            ? Brightness.light
+            : Brightness.dark,
       ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+      child: Scaffold(
+        backgroundColor: t.page,
+        // 内容延伸到悬浮播放条与底栏下方，滚动时从玻璃下穿过。
+        extendBody: true,
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          // 整页横向平移（mock .screen translateX），不淡入淡出。
+          child: PageView(
+            controller: _pageController,
+            physics: const PageScrollPhysics(parent: ClampingScrollPhysics()),
+            onPageChanged: (i) {
+              if (i != _tab) setState(() => _tab = i);
+            },
             children: [
-              const QMiniPlayer(),
-              QFloatingNav(
-                index: _tab,
-                onChanged: (i) {
-                  if (i == _tab) return;
-                  setState(() => _tab = i);
-                  // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
-                  // 表现为某些方向没有平移动画；统一 easeOutCubic，
-                  // 三页任意方向同款整页横向平移。
-                  _pageController.animateToPage(
-                    i,
-                    duration: const Duration(milliseconds: 420),
-                    curve: Curves.easeOutCubic,
-                  );
-                },
-              ),
+              _KeepAlivePage(child: _LibraryPage(coordinator: coordinator)),
+              _KeepAlivePage(child: _OrganizePage(coordinator: coordinator)),
+              _KeepAlivePage(child: _MinePage(coordinator: coordinator)),
             ],
+          ),
+        ),
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const QMiniPlayer(),
+                QFloatingNav(
+                  index: _tab,
+                  onChanged: (i) {
+                    if (i == _tab) return;
+                    setState(() => _tab = i);
+                    // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
+                    // 表现为某些方向没有平移动画；统一 easeOutCubic，
+                    // 三页任意方向同款整页横向平移。
+                    _pageController.animateToPage(
+                      i,
+                      duration: const Duration(milliseconds: 420),
+                      curve: Curves.easeOutCubic,
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -157,6 +170,23 @@ double _pageBottomInset() => PlayerService.instance.current == null ? 104 : 182;
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
 
+/// 进重复决策页；页内重扫一律退回整理页原地扫描，
+/// 不再在旧页面显示扫描进度。
+void _pushDecision(BuildContext context, ScanCoordinator coordinator) {
+  Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (_) => HomeScreen(
+        coordinator: coordinator,
+        onRescanInOrganize: () {
+          Navigator.pop(context);
+          coordinator.scan();
+        },
+      ),
+    ),
+  );
+}
+
 // ---------------- 曲库（home-mock 定版） ----------------
 
 class _LibraryPage extends StatefulWidget {
@@ -174,6 +204,7 @@ class _LibraryPageState extends State<_LibraryPage>
   bool _searchOpen = false;
   final _scroll = ScrollController();
   String _currentLetter = '';
+  DateTime? _letterLockUntil;
 
   static const _rowHeight = 74.0;
   static const _letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#';
@@ -224,17 +255,32 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   void _jumpToLetter(String letter, List<SongFile> songs) {
-    final i = songs.indexWhere((s) => nameInitial(_nameOf(s)) == letter);
-    if (i < 0 || !_scroll.hasClients) return;
+    // 短列表滚不到目标位置时高亮也立即切到所点字母；
+    // 无歌字母跳到其后最近有歌处（没有则列表末尾）。
     setState(() => _currentLetter = letter);
+    _letterLockUntil = DateTime.now().add(const Duration(milliseconds: 800));
+    if (songs.isEmpty || !_scroll.hasClients) return;
+    var i = songs.indexWhere(
+      (s) =>
+          _letters.indexOf(nameInitial(_nameOf(s))) >= _letters.indexOf(letter),
+    );
+    if (i < 0) i = songs.length - 1;
+    final target = (i * _rowHeight).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
     _scroll.animateTo(
-      i * _rowHeight,
+      target,
       duration: const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
     );
   }
 
   void _onScroll(List<SongFile> songs) {
+    if (_letterLockUntil != null &&
+        DateTime.now().isBefore(_letterLockUntil!)) {
+      return;
+    }
     if (songs.isEmpty || !_scroll.hasClients) return;
     final i = (_scroll.offset / _rowHeight).floor().clamp(0, songs.length - 1);
     final letter = nameInitial(_nameOf(songs[i]));
@@ -255,7 +301,12 @@ class _LibraryPageState extends State<_LibraryPage>
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 12, 12),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              MediaQuery.paddingOf(context).top + 20,
+              12,
+              12,
+            ),
             child: Row(
               children: [
                 Text(
@@ -477,9 +528,7 @@ class _LibraryPageState extends State<_LibraryPage>
                             for (final letter in _letters.split(''))
                               GestureDetector(
                                 behavior: HitTestBehavior.opaque,
-                                onTap: present.contains(letter)
-                                    ? () => _jumpToLetter(letter, songs)
-                                    : null,
+                                onTap: () => _jumpToLetter(letter, songs),
                                 child: Container(
                                   width: 30,
                                   height: 30,
@@ -533,7 +582,12 @@ class _OrganizePage extends StatelessWidget {
         .where((s) => s.isFakeLossless)
         .length;
     return ListView(
-      padding: EdgeInsets.fromLTRB(20, 22, 20, _pageBottomInset()),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        MediaQuery.paddingOf(context).top + 22,
+        20,
+        _pageBottomInset(),
+      ),
       children: [
         const QPageTitle('整理'),
         // mock .hero：仪表盘卡，样式由外观「仪表盘样式」决定，数据全部真实。
@@ -676,10 +730,8 @@ class _OrganizePage extends StatelessWidget {
                                       : null,
                                   onTap: coordinator.scanning
                                       ? null
-                                      : () => _push(
-                                          context,
-                                          HomeScreen(coordinator: coordinator),
-                                        ),
+                                      : () =>
+                                            _pushDecision(context, coordinator),
                                 ),
                               ),
                               const SizedBox(width: 10),
@@ -740,8 +792,9 @@ class _OrganizePage extends StatelessWidget {
                     title: '重复歌曲',
                     subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
                     trailing: const QChevron(),
-                    onTap: () =>
-                        _push(context, HomeScreen(coordinator: coordinator)),
+                    onTap: coordinator.scanning
+                        ? null
+                        : () => _pushDecision(context, coordinator),
                   ),
                 if (fakeCount > 0)
                   QRow(
@@ -752,8 +805,9 @@ class _OrganizePage extends StatelessWidget {
                     title: '假无损检测',
                     subtitle: '$fakeCount 首疑似转制 FLAC',
                     trailing: const QChevron(),
-                    onTap: () =>
-                        _push(context, HomeScreen(coordinator: coordinator)),
+                    onTap: coordinator.scanning
+                        ? null
+                        : () => _pushDecision(context, coordinator),
                   ),
               ],
             ),
@@ -872,7 +926,12 @@ class _MinePage extends StatelessWidget {
       (a, s) => a + s.sizeBytes,
     );
     return ListView(
-      padding: EdgeInsets.fromLTRB(20, 22, 20, _pageBottomInset()),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        MediaQuery.paddingOf(context).top + 22,
+        20,
+        _pageBottomInset(),
+      ),
       children: [
         const QPageTitle('我的'),
         QCard(
@@ -935,7 +994,7 @@ class _MinePage extends StatelessWidget {
                     QIcons.info,
                     shape: QTileShape.circle,
                   ),
-                  title: '关于清聆',
+                  title: '关于',
                   subtitle: '版本 ${snap.data ?? ''} · 检查更新 · 开源许可',
                   trailing: const QChevron(),
                   onTap: () => _push(context, const AboutScreen()),

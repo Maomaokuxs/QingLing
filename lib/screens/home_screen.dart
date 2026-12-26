@@ -24,7 +24,10 @@ import '../widgets/service_error_text.dart';
 class HomeScreen extends StatefulWidget {
   /// prism 骨架传入的共享协调器；为空时自建（旧入口）。
   final ScanCoordinator? coordinator;
-  const HomeScreen({super.key, this.coordinator});
+
+  /// 页内触发重扫时退回整理页原地扫描；为空（旧入口）才本页扫。
+  final VoidCallback? onRescanInOrganize;
+  const HomeScreen({super.key, this.coordinator, this.onRescanInOrganize});
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
@@ -404,7 +407,12 @@ class _HomeScreenState extends State<HomeScreen> {
       playing: _playingPath == s.path,
       // Lyrico 保存后文件已改（mtime/size 变），增量扫描重读并重新分组
       onLyricoSaved: () {
-        if (mounted && !scanning) coordinator.scan();
+        if (!mounted || scanning) return;
+        if (widget.onRescanInOrganize != null) {
+          widget.onRescanInOrganize!();
+        } else {
+          coordinator.scan();
+        }
       },
     );
   }
@@ -686,16 +694,13 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final list = filtered;
+    // 返回直接回上级整理页；多选时先退多选。
+    // 不再拦截返回清结果停在旧扫描空页。
     return PopScope(
-      canPop: groups.isEmpty && !multiSelectMode,
+      canPop: !multiSelectMode,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (multiSelectMode) {
-          _exitMultiSelect();
-        } else if (groups.isNotEmpty) {
-          setState(() => multiSelectMode = false);
-          coordinator.clearResults();
-        }
+        if (multiSelectMode) _exitMultiSelect();
       },
       child: QPage(
         title: '重复歌曲',
@@ -885,7 +890,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: QIcons.refresh,
                 tooltip: '重新扫描',
                 color: t.miniText,
-                onTap: coordinator.scan,
+                onTap: widget.onRescanInOrganize ?? coordinator.scan,
               ),
               if (totalSelected > 0)
                 QButton(
@@ -931,7 +936,7 @@ class _HomeScreenState extends State<HomeScreen> {
             QButton(
               label: isNoDup ? '重新扫描' : '扫描相似歌曲',
               icon: isNoDup ? QIcons.refresh : QIcons.radar,
-              onTap: coordinator.scan,
+              onTap: widget.onRescanInOrganize ?? coordinator.scan,
             ),
           ],
         ),

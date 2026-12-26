@@ -3,6 +3,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'screens/prism_shell.dart';
@@ -39,6 +40,8 @@ Future<void> _cleanOrphanCaches() async {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 全面屏：内容延伸到状态栏与导航栏下方，栏体透明。
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   await AppLog.init();
   // 崩溃捕获：落盘含版本/时间/堆栈，下次启动不弹窗，只进诊断导出。
   FlutterError.onError = (details) {
