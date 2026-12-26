@@ -180,10 +180,7 @@ class QPage extends StatelessWidget {
                 child: Row(
                   children: [
                     if (Navigator.canPop(context))
-                      QIconButton(
-                        icon: QIcons.arrowBack,
-                        onTap: () => Navigator.pop(context),
-                      ),
+                      QBackButton(onTap: () => Navigator.pop(context)),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
@@ -199,6 +196,42 @@ class QPage extends StatelessWidget {
               ),
             Expanded(child: child),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 全应用统一返回键：圆形高斯模糊底 + MingCute Filled 左箭头，
+/// 箭头约圆径一半、视觉居中微偏左补偿，所有二级页共用。
+class QBackButton extends StatelessWidget {
+  const QBackButton({super.key, required this.onTap, this.size = 42});
+  final VoidCallback onTap;
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return prism.ElasticPress(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: ClipOval(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+            child: Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: t.card.withValues(alpha: 0.55),
+                border: Border.all(color: t.divider),
+              ),
+              child: Transform.translate(
+                offset: const Offset(-1, 0),
+                child: Icon(QIcons.arrowBack, size: size / 2, color: t.text),
+              ),
+            ),
+          ),
         ),
       ),
     );

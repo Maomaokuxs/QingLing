@@ -277,6 +277,13 @@ class _SongDedupAppState extends State<SongDedupApp>
           color: primary,
           linearTrackColor: selected,
         ),
+        pageTransitionsTheme: PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: SettingsService.predictiveBackNotifier.value
+                ? const PredictiveBackPageTransitionsBuilder()
+                : const ZoomPageTransitionsBuilder(),
+          },
+        ),
         textTheme: ThemeData(brightness: scheme.brightness).textTheme.apply(
           bodyColor: text,
           displayColor: text,
@@ -292,6 +299,7 @@ class _SongDedupAppState extends State<SongDedupApp>
         SettingsService.themeModeNotifier,
         SettingsService.accentColorNotifier,
         SettingsService.fontFamilyNotifier,
+        SettingsService.predictiveBackNotifier,
       ]),
       builder: (context, _) {
         final mode = SettingsService.themeModeNotifier.value;

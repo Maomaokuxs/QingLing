@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置服务：17 个设置项的唯一持有者。
+/// 设置服务：18 个设置项的唯一持有者。
 ///
 /// 界面、扫描服务、备份都从这里读写，不再各自 import main.dart
 /// 拿全局变量。每个设置是一个 [ValueNotifier]，改动自动落盘
@@ -26,6 +26,12 @@ class SettingsService {
   /// 仪表盘样式：'geometry' 默认几何、'night' 深蓝夜空、'vinyl' 黑胶唱片。
   static final ValueNotifier<String> dashboardStyleNotifier = ValueNotifier(
     'geometry',
+  );
+
+  /// 预测性返回：默认关（普通返回动画流畅不跟手）；
+  /// 开时启用 Android 预测性返回手势动画。
+  static final ValueNotifier<bool> predictiveBackNotifier = ValueNotifier(
+    false,
   );
 
   /// 声纹开关（设置页可自由开启）
@@ -92,6 +98,7 @@ class SettingsService {
     'scan_all_dirs',
     'auto_scan',
     'update_check_on_startup',
+    'predictive_back',
   ];
   static const intKeys = [
     'keep_best',
@@ -119,6 +126,7 @@ class SettingsService {
     'scan_all_dirs': true,
     'auto_scan': false,
     'update_check_on_startup': true,
+    'predictive_back': false,
     'keep_best': 1,
     'auto_scan_days': 7,
     'trash_retention_days': 30,
@@ -131,7 +139,7 @@ class SettingsService {
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，17 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，18 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -280,6 +288,7 @@ class SettingsService {
     dashboardStyleNotifier.value = (ds == 'night' || ds == 'vinyl')
         ? ds!
         : 'geometry';
+    predictiveBackNotifier.value = prefs.getBool('predictive_back') ?? false;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
@@ -380,6 +389,11 @@ class SettingsService {
     dashboardStyleNotifier.addListener(() {
       SharedPreferences.getInstance().then(
         (p) => p.setString('dashboard_style', dashboardStyleNotifier.value),
+      );
+    });
+    predictiveBackNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('predictive_back', predictiveBackNotifier.value),
       );
     });
   }

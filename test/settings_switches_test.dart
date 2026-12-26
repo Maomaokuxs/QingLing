@@ -8,7 +8,7 @@ import 'package:song_dedup/services/spectral_analysis_service.dart';
 /// 第 12 项脚本测试：六个设置开关逐项验证。
 /// 指纹匹配 / 组内版本细分 / 短音频 / 假无损 / 自动扫描 / 启动查更新。
 /// 每项：拨到非默认值 → 落盘读回 → 模拟退出重进（重载设置）仍保留。
-/// 备份逐键覆盖由 backup_test.dart 覆盖（17 键全覆盖含此六项）。
+/// 备份逐键覆盖由 backup_test.dart 覆盖（18 键全覆盖含此六项）。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 

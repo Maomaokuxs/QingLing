@@ -328,6 +328,8 @@ class _Row extends StatelessWidget {
     '回收站自动清理' => QIcons.recycle,
     '昼夜模式' => QIcons.darkMode,
     '字体' => QIcons.lyrics,
+    '仪表盘样式' => QIcons.chart,
+    '预测性返回' => QIcons.arrowBack,
     '高亮色' => QIcons.organize,
     '导出清单' => QIcons.list,
     '导出诊断' => QIcons.bug,
@@ -1051,6 +1053,23 @@ class DashboardStyleTile extends StatelessWidget {
         value: style,
         options: const {'geometry': '默认几何', 'night': '深蓝夜空', 'vinyl': '黑胶唱片'},
         onChanged: (v) => SettingsService.dashboardStyleNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页外观对象：预测性返回开关（默认关）。
+class PredictiveBackTile extends StatelessWidget {
+  const PredictiveBackTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: SettingsService.predictiveBackNotifier,
+    builder: (context, enabled, _) => _Row(
+      title: '预测性返回',
+      subtitle: enabled ? '返回手势跟手预览上一页' : '普通返回动画，不跟手',
+      trailing: QSwitch(
+        value: enabled,
+        onChanged: (v) => SettingsService.predictiveBackNotifier.value = v,
       ),
     ),
   );

@@ -142,7 +142,7 @@ class _AboutScreenState extends State<AboutScreen> {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     return QPage(
-      title: '关于清聆',
+      title: '关于',
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
         children: [
