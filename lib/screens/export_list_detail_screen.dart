@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/song_file.dart';
 import '../services/export_list_service.dart';
 import '../services/trash_service.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 
 /// 清单里一首歌的当前状态。
 enum ExportSongStatus {
@@ -46,8 +46,7 @@ class ExportListDetailScreen extends StatefulWidget {
   const ExportListDetailScreen({super.key, required this.list});
 
   @override
-  State<ExportListDetailScreen> createState() =>
-      _ExportListDetailScreenState();
+  State<ExportListDetailScreen> createState() => _ExportListDetailScreenState();
 }
 
 class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
@@ -96,20 +95,23 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     }
     if (record == null) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('该歌曲已不在回收站，无法恢复')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该歌曲已不在回收站，无法恢复')));
       return;
     }
     final ok = await TrashService.restoreOne(record);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ok ? '已恢复 ${s.displayName}' : '恢复失败')));
+      SnackBar(content: Text(ok ? '已恢复 ${s.displayName}' : '恢复失败')),
+    );
     if (ok) _load();
   }
 
   void _onTapGone(SongFile s) {
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${s.displayName} 已不在回收站，无法恢复')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('${s.displayName} 已不在回收站，无法恢复')));
   }
 
   String _fmtTime(DateTime t) =>
@@ -127,131 +129,67 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    // 可恢复的排前面，其次仍在曲库，最后无法恢复；组内保持原顺序。
-    final songs = [...widget.list.songs]..sort((a, b) {
+    final t = QTokens.of(context);
+    final songs = [...widget.list.songs]
+      ..sort((a, b) {
         int rank(ExportSongStatus? s) => switch (s) {
-              ExportSongStatus.inTrash => 0,
-              ExportSongStatus.inLibrary => 1,
-              _ => 2,
-            };
+          ExportSongStatus.inTrash => 0,
+          ExportSongStatus.inLibrary => 1,
+          _ => 2,
+        };
         return rank(statuses[a.path]).compareTo(rank(statuses[b.path]));
       });
-    final restorable =
-        songs.where((s) => statuses[s.path] == ExportSongStatus.inTrash);
-    return Scaffold(
-      body: SafeArea(
+    final restorable = songs.where(
+      (s) => statuses[s.path] == ExportSongStatus.inTrash,
+    );
+    return QPage(
+      title: _fmtTime(widget.list.savedAt),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 顶栏：返回 + 标题
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
-                children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _fmtTime(widget.list.savedAt),
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-              child: Row(
-                children: [
-                  Text(
-                    '${widget.list.songs.length} 首 · 占用 ${_fmtBytes(widget.list.totalSize)}',
-                    style: TextStyle(
-                        fontSize: 12, color: scheme.onSurfaceVariant),
-                  ),
-                  if (restorable.isNotEmpty) ...[
-                    const SizedBox(width: 12),
-                    Text(
-                      '其中 ${restorable.length} 首可在回收站恢复',
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ],
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+              child: Text(
+                '${widget.list.songs.length} 首 · 占用 ${_fmtBytes(widget.list.totalSize)}'
+                '${restorable.isNotEmpty ? ' · 其中 ${restorable.length} 首可在回收站恢复' : ''}',
+                style: TextStyle(fontSize: 12, color: t.muted),
               ),
             ),
             Expanded(
-              child: loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : songs.isEmpty
-                      ? const Center(
-                          child: Text('这条清单里没有歌曲',
-                              style: TextStyle(fontSize: 13)),
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
-                          itemCount: songs.length,
-                          itemBuilder: (c, i) {
-                            final s = songs[i];
-                            final st = statuses[s.path];
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              decoration: BoxDecoration(
-                                color: scheme.surface,
-                                border: Border.all(
-                                    color: scheme.outlineVariant, width: 1),
-                                borderRadius: BorderRadius.circular(16),
+              child: QCard(
+                child: loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : songs.isEmpty
+                    ? const QEmpty('这条清单里没有歌曲')
+                    : ListView.builder(
+                        itemCount: songs.length,
+                        itemBuilder: (c, i) {
+                          final s = songs[i];
+                          final st = statuses[s.path];
+                          return QRow(
+                            leading: QCover(seed: s.path.hashCode),
+                            title: s.displayName,
+                            subtitle:
+                                '${s.artist.isNotEmpty ? s.artist : '未知歌手'} · ${_fmtBytes(s.sizeBytes)} · ${s.formattedBitrate}',
+                            trailing: switch (st) {
+                              ExportSongStatus.inTrash => QButton(
+                                label: '恢复',
+                                onTap: () => _restore(s),
                               ),
-                              child: ListTile(
-                                onTap: st == ExportSongStatus.gone
-                                    ? () => _onTapGone(s)
-                                    : null,
-                                title: Text(s.displayName,
-                                    style: const TextStyle(fontSize: 13),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis),
-                                subtitle: Text(
-                                  '${s.artist.isNotEmpty ? s.artist : '未知歌手'} · ${_fmtBytes(s.sizeBytes)} · ${s.formattedBitrate}',
-                                  style: const TextStyle(fontSize: 11),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: switch (st) {
-                                  ExportSongStatus.inTrash => FilledButton(
-                                      onPressed: () => _restore(s),
-                                      style: FilledButton.styleFrom(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 12, vertical: 6),
-                                        minimumSize: Size.zero,
-                                        tapTargetSize:
-                                            MaterialTapTargetSize.shrinkWrap,
-                                      ),
-                                      child: const Text('恢复',
-                                          style: TextStyle(fontSize: 12)),
-                                    ),
-                                  ExportSongStatus.inLibrary => Text('已在曲库',
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          color: scheme.onSurfaceVariant)),
-                                  _ => Text('无法恢复',
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          color: scheme.onSurfaceVariant)),
-                                },
+                              ExportSongStatus.inLibrary => const QBadge(
+                                '已在曲库',
                               ),
-                            );
-                          },
-                        ),
+                              _ => Text('无法恢复', style: t.caption),
+                            },
+                            onTap: st == ExportSongStatus.gone
+                                ? () => _onTapGone(s)
+                                : null,
+                          );
+                        },
+                      ),
+              ),
             ),
           ],
         ),

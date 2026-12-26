@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
-import 'minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 
 /// 重复组卡片：极简扁平风。
 /// 白卡（深色下 surfaceContainer）+ 1px 细边框 + 20px 圆角，无阴影。
@@ -63,24 +63,16 @@ class _GroupCardState extends State<GroupCard> {
     final songs = _expanded || group.songs.length <= _collapsedCount
         ? group.songs
         : group.songs.take(_collapsedCount).toList();
-    final selectedInGroup =
-        group.songs.where((s) => widget.selectedPaths.contains(s.path)).length;
+    final selectedInGroup = group.songs
+        .where((s) => widget.selectedPaths.contains(s.path))
+        .length;
 
     return GestureDetector(
       onLongPress: widget.onEnterMultiSelect,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        decoration: BoxDecoration(
-          color: scheme.surface,
-          border: Border.all(
-            color: widget.multiSelectMode
-                ? scheme.onSurface
-                : scheme.outlineVariant,
-            width: widget.multiSelectMode ? 1.5 : 1,
-          ),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Padding(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: QCard(
+          fill: widget.multiSelectMode ? QTokens.of(context).selected : null,
           padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -95,19 +87,15 @@ class _GroupCardState extends State<GroupCard> {
                         // 眉题：分组原因
                         Text(
                           group.reason,
-                          style: TextStyle(
-                            fontSize: 10,
-                            letterSpacing: 1.5,
-                            fontWeight: FontWeight.w600,
-                            color: scheme.onSurfaceVariant,
-                          ),
+                          style: QTokens.of(context).sectionLabel,
                         ),
                         const SizedBox(height: 5),
                         Text(
                           group.displayTitle,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.w700,
                             fontSize: 16,
+                            color: QTokens.of(context).text,
                           ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
@@ -136,7 +124,7 @@ class _GroupCardState extends State<GroupCard> {
                 Center(
                   child: TextButton.icon(
                     onPressed: () => setState(() => _expanded = true),
-                    icon: const Icon(Icons.expand_more_rounded, size: 16),
+                    icon: const Icon(QIcons.expandMore, size: 16),
                     label: Text(
                       '展开全部 ${group.songs.length} 首（已选 $selectedInGroup）',
                       style: const TextStyle(fontSize: 12),
@@ -147,7 +135,7 @@ class _GroupCardState extends State<GroupCard> {
                 Center(
                   child: TextButton.icon(
                     onPressed: () => setState(() => _expanded = false),
-                    icon: const Icon(Icons.expand_less_rounded, size: 16),
+                    icon: const Icon(QIcons.expandLess, size: 16),
                     label: const Text('收起', style: TextStyle(fontSize: 12)),
                   ),
                 ),
@@ -158,9 +146,8 @@ class _GroupCardState extends State<GroupCard> {
     );
   }
 
-  String _freeSuffix() => widget.freeBytes > 0
-      ? ' · 可释放${_fmtBytes(widget.freeBytes)}'
-      : '';
+  String _freeSuffix() =>
+      widget.freeBytes > 0 ? ' · 可释放${_fmtBytes(widget.freeBytes)}' : '';
 
   Widget _buildSongRow(BuildContext context, ColorScheme scheme, SongFile s) {
     final checked = widget.selectedPaths.contains(s.path);
@@ -177,15 +164,15 @@ class _GroupCardState extends State<GroupCard> {
       },
       onTap: widget.multiSelectMode ? toggle : null,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+        margin: const EdgeInsets.only(top: 2),
         decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-          ),
+          color: checked ? QTokens.of(context).selected : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
         ),
         child: Row(
           children: [
-            MinimalCheckbox(checked: checked, onTap: toggle),
+            QCheckbox(checked: checked, onTap: toggle),
             const SizedBox(width: 11),
             Expanded(
               child: Column(
@@ -221,28 +208,29 @@ class _GroupCardState extends State<GroupCard> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: qualityTextColor(
-                              context, s.effectiveQualityLabel),
+                          color: qQualityColor(
+                            context,
+                            s.effectiveQualityLabel,
+                          ),
                         ),
                       ),
                       if (s.isFakeLossless)
                         Padding(
                           padding: const EdgeInsets.only(left: 6),
                           child: _TagBadge(
-                              icon: Icons.warning_amber_rounded,
-                              label: '疑似假无损'),
+                            icon: QIcons.warning,
+                            label: '疑似假无损',
+                          ),
                         ),
                       if (widget.hasCover[s.path] == true)
                         Padding(
                           padding: const EdgeInsets.only(left: 6),
-                          child: _TagBadge(
-                              icon: Icons.image_rounded, label: '封面'),
+                          child: _TagBadge(icon: QIcons.image, label: '封面'),
                         ),
                       if (widget.hasLyrics[s.path] == true)
                         Padding(
                           padding: const EdgeInsets.only(left: 6),
-                          child: _TagBadge(
-                              icon: Icons.lyrics_rounded, label: '歌词'),
+                          child: _TagBadge(icon: QIcons.lyrics, label: '歌词'),
                         ),
                       if (isBest)
                         Padding(
@@ -251,7 +239,7 @@ class _GroupCardState extends State<GroupCard> {
                             '最佳',
                             style: TextStyle(
                               fontSize: 11,
-                              color: qualityTextColor(context, '无损'),
+                              color: qQualityColor(context, '无损'),
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -274,8 +262,7 @@ class _GroupCardState extends State<GroupCard> {
                         builder: (_, p, _) => LinearProgressIndicator(
                           value: p,
                           minHeight: 2,
-                          backgroundColor:
-                              scheme.surfaceContainerHighest,
+                          backgroundColor: scheme.surfaceContainerHighest,
                         ),
                       ),
                     ),
@@ -284,22 +271,16 @@ class _GroupCardState extends State<GroupCard> {
             ),
             const SizedBox(width: 8),
             // 详情
-            MinimalIconButton(
-              icon: Icons.info_outline_rounded,
-              onPressed: () => widget.onShowDetails(s),
-              size: 32,
-              iconSize: 17,
+            QIconButton(
+              icon: QIcons.info,
+              onTap: () => widget.onShowDetails(s),
               tooltip: '文件详情',
             ),
             const SizedBox(width: 6),
             // 试听
-            MinimalIconButton(
-              icon: playing
-                  ? Icons.stop_rounded
-                  : Icons.play_arrow_rounded,
-              onPressed: () => widget.onPreview(s),
-              size: 32,
-              iconSize: 17,
+            QIconButton(
+              icon: playing ? QIcons.stop : QIcons.play,
+              onTap: () => widget.onPreview(s),
               tooltip: playing ? '停止试听' : '试听 10 秒',
             ),
           ],
@@ -341,33 +322,28 @@ class _CardMenuButton extends StatelessWidget {
     final position = RelativeRect.fromRect(
       Rect.fromPoints(
         button.localToGlobal(Offset.zero, ancestor: overlay),
-        button.localToGlobal(button.size.bottomRight(Offset.zero),
-            ancestor: overlay),
+        button.localToGlobal(
+          button.size.bottomRight(Offset.zero),
+          ancestor: overlay,
+        ),
       ),
       Offset.zero & overlay.size,
     );
     final result = await showMenu<String>(
       context: context,
       position: position,
-      color: scheme.surface,
+      color: QTokens.of(context).card,
       elevation: 8,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: scheme.outlineVariant, width: 1),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       items: [
         for (var i = 0; i < _options.length; i++) ...[
           if (i > 0) const PopupMenuDivider(height: 1),
           PopupMenuItem<String>(
             value: _options[i].$1,
-            padding:
-                const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Text(
               _options[i].$2,
-              style: TextStyle(
-                fontSize: 12,
-                color: scheme.onSurfaceVariant,
-              ),
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
             ),
           ),
         ],
@@ -396,11 +372,7 @@ class _CardMenuButton extends StatelessWidget {
         customBorder: const CircleBorder(),
         child: Padding(
           padding: const EdgeInsets.all(8),
-          child: Icon(
-            Icons.more_horiz_rounded,
-            size: 20,
-            color: scheme.onSurfaceVariant,
-          ),
+          child: Icon(QIcons.more, color: scheme.onSurfaceVariant),
         ),
       ),
     );

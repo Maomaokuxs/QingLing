@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
 import '../services/lyrico_service.dart';
-import 'minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 
 /// 文件详情 BottomSheet：完整元数据。
 /// DraggableScrollableSheet 限高（60% 起、最大 85%），内容再长也不撑满全屏。
@@ -68,7 +68,10 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   Future<void> _loadDetails() async {
-    final d = await AudioDetailsService.getDetails(widget.song.id, widget.song.path);
+    final d = await AudioDetailsService.getDetails(
+      widget.song.id,
+      widget.song.path,
+    );
     if (mounted) setState(() => _details = d);
   }
 
@@ -92,7 +95,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = QTokens.of(context);
     final s = widget.song;
     return SafeArea(
       child: Column(
@@ -100,19 +103,23 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
           Expanded(
             child: ListView(
               controller: widget.scrollController,
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               children: [
                 // 超长文件名截断 3 行，完整标题仍在下方"标题"/"完整路径"可见。
                 Text(
                   s.displayName,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: t.text,
+                  ),
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 4),
                 Text(
                   '音质：${s.effectiveQualityLabel} · ${s.formattedBitrate}${s.isFakeLossless ? ' · 疑似假无损（频谱截止 ${(s.spectral!.cutoffHz / 1000).toStringAsFixed(1)}kHz，约 ${s.spectral!.estimatedTrueBitrateKbps}kbps 来源）' : ''}',
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  style: TextStyle(fontSize: 12, color: t.muted),
                 ),
                 const Divider(height: 24),
                 _row('标题', s.title.isNotEmpty ? s.title : '—'),
@@ -143,36 +150,32 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
           ),
           if (_copiedTip)
             Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              color: scheme.inverseSurface,
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: BoxDecoration(
+                color: t.mini,
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Text(
                 '路径已复制',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: scheme.onInverseSurface,
+                  fontWeight: FontWeight.w700,
+                  color: t.miniText,
                 ),
               ),
             ),
           // 固定底部按钮栏：不随内容滚动，任何时候可见。
-          Container(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
-            decoration: BoxDecoration(
-              color: scheme.surface,
-              border: Border(
-                top: BorderSide(color: scheme.outlineVariant),
-              ),
-            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
             child: Row(
               children: [
                 Expanded(
                   child: _pillButton(
                     dark: true,
-                    icon: widget.playing
-                        ? Icons.stop_rounded
-                        : Icons.play_arrow_rounded,
+                    icon: widget.playing ? QIcons.stop : QIcons.play,
                     label: widget.playing ? '停止试听' : '试听 10 秒',
                     onPressed: () {
                       Navigator.pop(context);
@@ -184,7 +187,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                 Expanded(
                   child: _pillButton(
                     dark: false,
-                    icon: Icons.copy_rounded,
+                    icon: QIcons.copy,
                     label: '复制路径',
                     onPressed: () => _copyPath(s.path),
                   ),
@@ -193,7 +196,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                 Expanded(
                   child: _pillButton(
                     dark: false,
-                    icon: Icons.edit_rounded,
+                    icon: QIcons.edit,
                     label: 'Lyrico 编辑',
                     onPressed: _openLyrico,
                   ),
@@ -216,9 +219,9 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       result = await LyricoService.editSong(widget.song);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('打开 Lyrico 失败：$e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('打开 Lyrico 失败：$e')));
       return;
     }
     if (!mounted) return;
@@ -259,12 +262,11 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     required String label,
     required VoidCallback onPressed,
   }) {
-    final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: dark ? primaryFillColor(context) : secondaryFillColor(context),
-      borderRadius: BorderRadius.circular(999),
+      color: dark ? QTokens.of(context).primary : QTokens.of(context).selected,
+      borderRadius: BorderRadius.circular(20),
       child: InkWell(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(20),
         onTap: onPressed,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -273,10 +275,9 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
             children: [
               Icon(
                 icon,
-                size: 18,
                 color: dark
-                    ? onPrimaryFillColor(context)
-                    : scheme.onSurfaceVariant,
+                    ? QTokens.of(context).primaryText
+                    : QTokens.of(context).selectedText,
               ),
               const SizedBox(width: 6),
               Text(
@@ -285,8 +286,8 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: dark
-                      ? onPrimaryFillColor(context)
-                      : scheme.onSurfaceVariant,
+                      ? QTokens.of(context).primaryText
+                      : QTokens.of(context).selectedText,
                 ),
               ),
             ],
@@ -306,20 +307,15 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
             width: 72,
             child: Text(
               label,
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+              style: TextStyle(fontSize: 13, color: QTokens.of(context).muted),
             ),
           ),
           Expanded(
             child: GestureDetector(
-              onLongPress: copyable
-                  ? () => _copyPath(value)
-                  : null,
+              onLongPress: copyable ? () => _copyPath(value) : null,
               child: Text(
                 value,
-                style: const TextStyle(fontSize: 13),
+                style: TextStyle(fontSize: 13, color: QTokens.of(context).text),
               ),
             ),
           ),

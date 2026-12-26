@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/duplicate_group.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 
 /// 目录统计页：按目录列出重复文件的分布与占用空间。
 ///
@@ -37,7 +37,7 @@ class DirStatsScreen extends StatelessWidget {
         final e = stats[dir];
         stats[dir] = (
           count: (e?.count ?? 0) + 1,
-          bytes: (e?.bytes ?? 0) + f.sizeBytes
+          bytes: (e?.bytes ?? 0) + f.sizeBytes,
         );
       }
     }
@@ -48,130 +48,75 @@ class DirStatsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = QTokens.of(context);
     final sorted = _stats();
     final total = totalBytes ?? 0;
     final dup = _dupBytes();
     final showPie = total > 0 && dup > 0;
     final dupFrac = showPie ? dup / total : 0.0;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 顶栏：返回 + 目录统计（与关于页同款）
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
+    return QPage(
+      title: '目录统计',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          if (showPie) ...[
+            QCard(
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+              child: Column(
                 children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '目录统计',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 4,
+                  SizedBox(
+                    height: 210,
+                    width: double.infinity,
+                    child: CustomPaint(
+                      painter: _DonutPainter(
+                        dupFraction: dupFrac,
+                        dupColor: t.primary,
+                        otherColor: t.selected,
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          color: t.text,
+                          height: 1.3,
+                        ),
+                        lineColor: t.muted,
+                      ),
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _LegendDot(color: t.primary, label: '重复歌曲'),
+                      const SizedBox(width: 20),
+                      _LegendDot(color: t.selected, label: '其他歌曲'),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '全部歌曲共 ${_fmt(total)}，其中重复歌曲 ${_fmt(dup)}',
+                    style: t.caption,
                   ),
                 ],
               ),
             ),
-            // 圆环图卡片：重复歌曲占用 / 全部歌曲占用（圆环 + 牵引线标注 + 图例）
-            if (showPie)
-              Container(
-                margin: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-                padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  border: Border.all(color: scheme.outlineVariant, width: 1),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    SizedBox(
-                      height: 210,
-                      width: double.infinity,
-                      child: CustomPaint(
-                        painter: _DonutPainter(
-                          dupFraction: dupFrac,
-                          dupColor: scheme.primary,
-                          otherColor: scheme.surfaceContainerHighest,
-                          labelStyle: TextStyle(
-                            fontSize: 12,
-                            color: scheme.onSurface,
-                            height: 1.3,
-                          ),
-                          lineColor: scheme.outline,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        _LegendDot(color: scheme.primary, label: '重复歌曲'),
-                        const SizedBox(width: 20),
-                        _LegendDot(
-                          color: scheme.surfaceContainerHighest,
-                          label: '其他歌曲',
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '全部歌曲共 ${_fmt(total)}，其中重复歌曲 ${_fmt(dup)}',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            Expanded(
-              child: sorted.isEmpty
-                  ? const Center(
-                      child: Text(
-                        '暂无重复文件',
-                        style: TextStyle(fontSize: 13),
-                      ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
-                      itemCount: sorted.length,
-                      itemBuilder: (c, i) {
-                        final e = sorted[i];
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          decoration: BoxDecoration(
-                            color: scheme.surface,
-                            border: Border.all(
-                                color: scheme.outlineVariant, width: 1),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: ListTile(
-                            leading: Icon(Icons.folder_rounded,
-                                size: 20, color: scheme.onSurfaceVariant),
-                            title: Text(e.key,
-                                style: const TextStyle(fontSize: 13),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis),
-                            subtitle: Text(
-                                '${e.value.count} 个重复文件 · 占用 ${_fmt(e.value.bytes)}',
-                                style: const TextStyle(fontSize: 11)),
-                          ),
-                        );
-                      },
-                    ),
-            ),
+            const SizedBox(height: 14),
           ],
-        ),
+          if (sorted.isEmpty)
+            const QCard(child: QEmpty('暂无重复文件', icon: QIcons.folder))
+          else
+            QCard(
+              child: Column(
+                children: [
+                  for (final e in sorted)
+                    QRow(
+                      leading: const QIconTile(QIcons.folder),
+                      title: e.key,
+                      subtitle:
+                          '${e.value.count} 个重复文件 · 占用 ${_fmt(e.value.bytes)}',
+                    ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -221,34 +166,50 @@ class _DonutPainter extends CustomPainter {
         ..color = dupColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = ringWidth;
-      canvas.drawArc(rect, -math.pi / 2, dupFraction * 2 * math.pi, false,
-          dupPaint);
+      canvas.drawArc(
+        rect,
+        -math.pi / 2,
+        dupFraction * 2 * math.pi,
+        false,
+        dupPaint,
+      );
     }
     // 牵引线标注：每瓣中点角出发，先沿径向出环，再横向一小段，文字贴在线端。
-    _drawLabel(canvas, size, center, ringOuter,
-        -math.pi / 2 + dupFraction * math.pi, '重复歌曲', dupFraction);
     _drawLabel(
-        canvas,
-        size,
-        center,
-        ringOuter,
-        -math.pi / 2 +
-            dupFraction * 2 * math.pi +
-            (1 - dupFraction) * math.pi,
-        '其他歌曲',
-        1 - dupFraction);
+      canvas,
+      size,
+      center,
+      ringOuter,
+      -math.pi / 2 + dupFraction * math.pi,
+      '重复歌曲',
+      dupFraction,
+    );
+    _drawLabel(
+      canvas,
+      size,
+      center,
+      ringOuter,
+      -math.pi / 2 + dupFraction * 2 * math.pi + (1 - dupFraction) * math.pi,
+      '其他歌曲',
+      1 - dupFraction,
+    );
   }
 
-  void _drawLabel(Canvas canvas, Size size, Offset center, double outerR,
-      double midAngle, String label, double fraction) {
+  void _drawLabel(
+    Canvas canvas,
+    Size size,
+    Offset center,
+    double outerR,
+    double midAngle,
+    String label,
+    double fraction,
+  ) {
     if (fraction <= 0) return;
     final cosA = math.cos(midAngle);
     final sinA = math.sin(midAngle);
-    final edge = Offset(
-        center.dx + outerR * cosA, center.dy + outerR * sinA);
+    final edge = Offset(center.dx + outerR * cosA, center.dy + outerR * sinA);
     final elbowR = outerR + 14;
-    final elbow = Offset(
-        center.dx + elbowR * cosA, center.dy + elbowR * sinA);
+    final elbow = Offset(center.dx + elbowR * cosA, center.dy + elbowR * sinA);
     final toRight = cosA >= 0;
     final end = Offset(elbow.dx + (toRight ? 12 : -12), elbow.dy);
     final linePaint = Paint()

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/app_version.dart';
 import '../services/lyrico_service.dart';
 import '../services/update_service.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 import '../widgets/update_prompt.dart';
 import '../services/app_log.dart';
 import '../widgets/service_error_text.dart';
@@ -72,11 +72,13 @@ class _AboutScreenState extends State<AboutScreen> {
           context,
         ).showSnackBar(const SnackBar(content: Text('暂无可用更新')));
       case UpdateStatus.error:
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
             content: Text(
-                '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}')));
+              '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}',
+            ),
+          ),
+        );
       case UpdateStatus.available:
         showUpdatePrompt(context, result.info!);
     }
@@ -91,9 +93,11 @@ class _AboutScreenState extends State<AboutScreen> {
     if (result.info == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result.error == null
-              ? '获取最新版本失败，请检查网络'
-              : serviceErrorText(result.error!)),
+          content: Text(
+            result.error == null
+                ? '获取最新版本失败，请检查网络'
+                : serviceErrorText(result.error!),
+          ),
         ),
       );
       return;
@@ -105,7 +109,8 @@ class _AboutScreenState extends State<AboutScreen> {
   Future<void> _openFeedback() async {
     try {
       await (widget.openUrl ?? LyricoService.openUrl)(AboutScreen.issuesUrl);
-    } catch (e) { AppLog.warn('about_screen error', e);
+    } catch (e) {
+      AppLog.warn('about_screen error', e);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -117,207 +122,105 @@ class _AboutScreenState extends State<AboutScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 顶栏：返回 + 关于
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
-                children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '关于',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 4,
-                    ),
-                  ),
-                ],
+    final t = QTokens.of(context);
+    return QPage(
+      title: '关于',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          const SizedBox(height: 20),
+          Center(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(25),
+              child: Image.asset(
+                'assets/app_icon.png',
+                width: 72,
+                height: 72,
+                fit: BoxFit.cover,
               ),
             ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.only(bottom: 24),
-                children: [
-                  // 应用图标 + 名称 + 版本 + 简介
-                  const SizedBox(height: 28),
-                  Center(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
+          ),
+          const SizedBox(height: 14),
+          Center(
+            child: Text(
+              '清聆',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: t.text,
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Center(
+            child: Text(
+              _version.isEmpty ? '版本 …' : '版本 $_version',
+              style: t.caption,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              '相似歌曲识别与低音质清理，帮你找出重复歌曲，释放存储空间。',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, height: 1.7, color: t.muted),
+            ),
+          ),
+          const SizedBox(height: 18),
+          QCard(
+            child: Column(
+              children: [
+                QRow(
+                  leading: const QIconTile(QIcons.update),
+                  title: '检查更新',
+                  trailing: _checking ? _spinner : const QChevron(),
+                  onTap: _checkUpdate,
+                ),
+                QRow(
+                  leading: const QIconTile(QIcons.download),
+                  title: '重新下载安装',
+                  trailing: _redownloading ? _spinner : const QChevron(),
+                  onTap: _redownload,
+                ),
+                QRow(
+                  leading: const QIconTile(QIcons.scale),
+                  title: '开源许可',
+                  trailing: const QChevron(),
+                  onTap: () => showLicensePage(
+                    context: context,
+                    applicationName: '清聆',
+                    applicationVersion: _version,
+                    applicationIcon: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
                       child: Image.asset(
                         'assets/app_icon.png',
-                        width: 72,
-                        height: 72,
+                        width: 40,
+                        height: 40,
                         fit: BoxFit.cover,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  const Center(
-                    child: Text(
-                      '清聆',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 6,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Center(
-                    child: Text(
-                      _version.isEmpty ? '版本 …' : '版本 $_version',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 32),
-                    child: Text(
-                      '相似歌曲识别与低音质清理，帮你找出重复歌曲，释放存储空间。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.7,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  // 三行入口卡片
-                  _AboutCard(
-                    children: [
-                      _AboutRow(
-                        title: '检查更新',
-                        trailing: _checking ? _spinner : null,
-                        onTap: _checkUpdate,
-                      ),
-                      _AboutRow(
-                        title: '重新下载安装',
-                        trailing: _redownloading ? _spinner : null,
-                        onTap: _redownload,
-                      ),
-                      _AboutRow(
-                        title: '开源许可',
-                        onTap: () => showLicensePage(
-                          context: context,
-                          applicationName: '清聆',
-                          applicationVersion: _version,
-                          applicationIcon: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: Image.asset(
-                              'assets/app_icon.png',
-                              width: 40,
-                              height: 40,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-                        ),
-                      ),
-                      _AboutRow(title: '问题反馈', onTap: _openFeedback),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  Center(
-                    child: Text(
-                      '清聆 · 让音乐库更干净',
-                      style: TextStyle(fontSize: 10, color: scheme.outline),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                QRow(
+                  leading: const QIconTile(QIcons.feedback),
+                  title: '问题反馈',
+                  trailing: const QChevron(),
+                  onTap: _openFeedback,
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 关于页入口卡片：扁平白卡，1px 细边框，16px 圆角，行间细分隔线。
-class _AboutCard extends StatelessWidget {
-  final List<Widget> children;
-
-  const _AboutCard({required this.children});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final divided = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0) {
-        divided.add(
-          Divider(
-            height: 1,
-            thickness: 1,
-            indent: 14,
-            endIndent: 14,
-            color: scheme.outlineVariant.withValues(alpha: 0.5),
           ),
-        );
-      }
-      divided.add(children[i]);
-    }
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border.all(color: scheme.outlineVariant, width: 1),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(mainAxisSize: MainAxisSize.min, children: divided),
-    );
-  }
-}
-
-/// 关于页入口行：14px 加粗黑字 + 右箭头（或指定的 trailing）。
-class _AboutRow extends StatelessWidget {
-  final String title;
-  final VoidCallback onTap;
-  final Widget? trailing;
-
-  const _AboutRow({required this.title, required this.onTap, this.trailing});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+          const SizedBox(height: 24),
+          Center(child: Text('清聆 · 让音乐库更干净', style: t.caption)),
+          const SizedBox(height: 6),
+          Center(
+            child: Text(
+              '使用 MiSans 字体 · 图标 MingCute（Apache-2.0）',
+              style: t.caption,
             ),
-            trailing ??
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: scheme.outline,
-                  size: 18,
-                ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

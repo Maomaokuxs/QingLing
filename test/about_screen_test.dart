@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/screens/about_screen.dart';
+import 'package:song_dedup/ui/qingling_ui.dart';
 import 'package:song_dedup/services/service_error.dart';
 import 'package:song_dedup/services/update_service.dart';
 
@@ -28,7 +29,7 @@ void main() {
   });
 
   Finder rowOf(String title) =>
-      find.ancestor(of: find.text(title), matching: find.byType(InkWell));
+      find.ancestor(of: find.text(title), matching: find.byType(QRow));
 
   Finder spinnerIn(String title) => find.descendant(
     of: rowOf(title),

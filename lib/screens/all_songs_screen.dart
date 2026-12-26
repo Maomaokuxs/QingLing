@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/song_file.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 
 /// 全部歌曲页：全库歌曲列表，可按标题/歌手/专辑搜索。
 ///
@@ -42,8 +42,7 @@ class _AllSongsScreenState extends State<AllSongsScreen> {
                 s.album.toLowerCase().contains(q);
           }).toList();
     list.sort((a, b) {
-      final byArtist =
-          a.artist.toLowerCase().compareTo(b.artist.toLowerCase());
+      final byArtist = a.artist.toLowerCase().compareTo(b.artist.toLowerCase());
       if (byArtist != 0) return byArtist;
       return a.title.toLowerCase().compareTo(b.title.toLowerCase());
     });
@@ -59,112 +58,45 @@ class _AllSongsScreenState extends State<AllSongsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final filtered = _filtered();
-    return Scaffold(
-      body: SafeArea(
+    return QPage(
+      title: '全部歌曲',
+      actions: [
+        Text('共 ${widget.songs.length} 首', style: QTokens.of(context).caption),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
         child: Column(
           children: [
-            // 顶栏：返回 + 全部歌曲（与目录统计页同款）
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
-                children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '全部歌曲',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 4,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '共 ${widget.songs.length} 首',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+            QSearch(
+              hint: '搜索歌曲、歌手、专辑',
+              controller: _searchController,
+              onChanged: (v) => setState(() => _query = v),
             ),
-            // 搜索框：标题 / 歌手 / 专辑
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: TextField(
-                controller: _searchController,
-                decoration: InputDecoration(
-                  hintText: '搜索标题 / 歌手 / 专辑',
-                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 20),
-                          tooltip: '清除',
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _query = '');
-                          },
-                        ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                ),
-                onChanged: (v) => setState(() => _query = v),
-              ),
-            ),
-            // 列表
+            const SizedBox(height: 14),
             Expanded(
-              child: filtered.isEmpty
-                  ? Center(
-                      child: Text(
-                        _query.isEmpty ? '曲库为空' : '没有匹配的歌曲',
-                        style: TextStyle(color: scheme.onSurfaceVariant),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: filtered.length,
-                      itemBuilder: (ctx, i) {
-                        final s = filtered[i];
-                        return ListTile(
-                          title: Text(
-                            s.title.isEmpty ? s.displayName : s.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            [
+              child: QCard(
+                child: filtered.isEmpty
+                    ? QEmpty(_query.isEmpty ? '曲库为空' : '没有匹配的歌曲')
+                    : ListView.builder(
+                        itemCount: filtered.length,
+                        itemBuilder: (ctx, i) {
+                          final s = filtered[i];
+                          return QRow(
+                            leading: QCover(seed: s.path.hashCode),
+                            title: s.title.isEmpty ? s.displayName : s.title,
+                            subtitle: [
                               if (s.artist.isNotEmpty) s.artist,
                               if (s.album.isNotEmpty) s.album,
                             ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: Text(
-                            '${_fmtDuration(s.durationMs)} · ${s.extension.toUpperCase()}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: scheme.onSurfaceVariant,
+                            trailing: QBadge(
+                              '${_fmtDuration(s.durationMs)} · ${s.extension.toUpperCase()}',
                             ),
-                          ),
-                          onTap: () => widget.onTapSong(s),
-                        );
-                      },
-                    ),
+                            onTap: () => widget.onTapSong(s),
+                          );
+                        },
+                      ),
+              ),
             ),
           ],
         ),

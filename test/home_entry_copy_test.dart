@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/screens/home_screen.dart';
+import 'package:song_dedup/ui/qingling_ui.dart';
 import 'package:song_dedup/widgets/song_details_sheet.dart';
 
 void main() {
@@ -14,7 +15,8 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: HomeScreen()));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('全部歌曲'), findsOneWidget);
-    expect(find.byIcon(Icons.library_music_rounded), findsOneWidget);
+    // 曲库图标与空状态封面音符同为 MingCute music，至少出现一次
+    expect(find.byIcon(QIcons.library), findsAtLeastNWidgets(1));
     // 点入口能进全部歌曲页（未扫描时为空列表页，不崩溃）
     await tester.tap(find.text('全部歌曲'));
     await tester.pumpAndSettle();

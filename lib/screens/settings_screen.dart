@@ -12,7 +12,7 @@ import 'about_screen.dart';
 import 'dir_stats_screen.dart';
 import 'export_lists_screen.dart';
 import 'lrc_dedup_screen.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 import '../services/ignore_service.dart';
 import '../services/app_log.dart';
 import '../widgets/service_error_text.dart';
@@ -27,152 +27,113 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
-                children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '设置',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 5,
-                    ),
-                  ),
-                ],
-              ),
+    return QPage(
+      title: '设置',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          _SectionHeader(title: '扫描设置'),
+          ValueListenableBuilder<bool>(
+            valueListenable: SettingsService.autoScanNotifier,
+            builder: (context, autoOn, _) => _QSettingsCard(
+              children: [
+                _scanDirRow(context),
+                _keepBestRow(),
+                _keepRuleRow(context),
+                _ignoredRow(context),
+                _autoScanRow(autoOn),
+                if (autoOn) _autoScanDaysRow(),
+              ],
             ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.only(bottom: 24),
-                children: [
-                  _SectionHeader(title: '扫描设置'),
-                  ValueListenableBuilder<bool>(
-                    valueListenable: SettingsService.autoScanNotifier,
-                    builder: (context, autoOn, _) => _MinimalCard(
-                      children: [
-                        _scanDirRow(context),
-                        _keepBestRow(),
-                        _keepRuleRow(context),
-                        _ignoredRow(context),
-                        _autoScanRow(autoOn),
-                        if (autoOn) _autoScanDaysRow(),
-                      ],
-                    ),
+          ),
+          _SectionHeader(title: '识别设置'),
+          _QSettingsCard(
+            children: [
+              _fingerprintRow(),
+              _crossLingualRow(),
+              _shortSongsRow(),
+              _spectralRow(),
+            ],
+          ),
+          _SectionHeader(title: '回收站'),
+          _QSettingsCard(children: [_trashRetentionRow()]),
+          _SectionHeader(title: '缓存'),
+          _QSettingsCard(children: [const _CacheTile()]),
+          _SectionHeader(title: '工具'),
+          _QSettingsCard(
+            children: [
+              _Row(
+                title: '导出清单',
+                subtitle: '导出当前重复清单并分享，历史清单记录也在里面，可从回收站恢复',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        ExportListsScreen(groups: dirGroups ?? const []),
                   ),
-                  _SectionHeader(title: '识别设置'),
-                  _MinimalCard(
-                    children: [
-                      _fingerprintRow(),
-                      _crossLingualRow(),
-                      _shortSongsRow(),
-                      _spectralRow(),
-                    ],
-                  ),
-                  _SectionHeader(title: '回收站'),
-                  _MinimalCard(children: [_trashRetentionRow()]),
-                  _SectionHeader(title: '缓存'),
-                  _MinimalCard(children: [const _CacheTile()]),
-                  _SectionHeader(title: '工具'),
-                  _MinimalCard(
-                    children: [
-                      _Row(
-                        title: '导出清单',
-                        subtitle: '导出当前重复清单并分享，历史清单记录也在里面，可从回收站恢复',
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ExportListsScreen(
-                              groups: dirGroups ?? const [],
-                            ),
-                          ),
-                        ),
-                      ),
-                      _Row(
-                        title: '导出诊断',
-                        subtitle: '导出日志与扫描摘要为文本文件，可分享反馈问题',
-                        onTap: () async {
-                          final path =
-                              await DiagnosticsService.exportAndShare();
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(path == null
-                                    ? '诊断导出失败'
-                                    : '诊断已导出到 $path'),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                      const _DataDirTile(),
-                      const _BackupTile(),
-                      _Row(
-                        title: '目录统计',
-                        subtitle: '按目录查看重复文件的分布与占用空间',
-                        onTap: dirGroups == null
-                            ? null
-                            : () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) =>
-                                      DirStatsScreen(
-                                        groups: dirGroups!,
-                                        totalBytes: totalBytes,
-                                      ),
-                                ),
-                              ),
-                      ),
-                      _Row(
-                        title: '歌词去重',
-                        subtitle: '扫描并清理重复的歌词文件',
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const LrcDedupScreen(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  _SectionHeader(title: '外观'),
-                  _MinimalCard(children: [_themeModeRow()]),
-                  _SectionHeader(title: '关于'),
-                  _MinimalCard(
-                    children: [
-                      _updateCheckRow(),
-                      FutureBuilder<String>(
-                        future: AppVersion.get(),
-                        builder: (context, snap) => _Row(
-                          title: '关于',
-                          subtitle: '版本 ${snap.data ?? '…'} · 检查更新 · 开源许可',
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const AboutScreen(),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
-            ),
-          ],
-        ),
+              _Row(
+                title: '导出诊断',
+                subtitle: '导出日志与扫描摘要为文本文件，可分享反馈问题',
+                onTap: () async {
+                  final path = await DiagnosticsService.exportAndShare();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(path == null ? '诊断导出失败' : '诊断已导出到 $path'),
+                      ),
+                    );
+                  }
+                },
+              ),
+              const _DataDirTile(),
+              const _BackupTile(),
+              _Row(
+                title: '目录统计',
+                subtitle: '按目录查看重复文件的分布与占用空间',
+                onTap: dirGroups == null
+                    ? null
+                    : () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => DirStatsScreen(
+                            groups: dirGroups!,
+                            totalBytes: totalBytes,
+                          ),
+                        ),
+                      ),
+              ),
+              _Row(
+                title: '歌词去重',
+                subtitle: '扫描并清理重复的歌词文件',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const LrcDedupScreen()),
+                ),
+              ),
+            ],
+          ),
+          _SectionHeader(title: '外观'),
+          _QSettingsCard(children: [_themeModeRow()]),
+          _SectionHeader(title: '关于'),
+          _QSettingsCard(
+            children: [
+              _updateCheckRow(),
+              FutureBuilder<String>(
+                future: AppVersion.get(),
+                builder: (context, snap) => _Row(
+                  title: '关于',
+                  subtitle: '版本 ${snap.data ?? '…'} · 检查更新 · 开源许可',
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AboutScreen()),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -188,7 +149,7 @@ class SettingsScreen extends StatelessWidget {
           subtitle: all
               ? '全部目录'
               : (dirs.isEmpty ? '未勾选任何目录' : '仅扫描：${dirs.join('、')}'),
-          trailing: _MinimalTextAction(
+          trailing: _QTextAction(
             label: '设置',
             onTap: () => _showScanDirDialog(context),
           ),
@@ -205,8 +166,8 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, keepN, _) => _Row(
         title: '每组保留最佳',
         subtitle: '自动勾选时，每组保留 $keepN 个音质最好的版本',
-        trailing: MinimalSegmented<int>(
-          options: const {1: '1', 2: '2', 3: '3'},
+        trailing: QSegmented<int>(
+          segments: const [(1, '1'), (2, '2'), (3, '3')],
           value: keepN,
           onChanged: (v) => SettingsService.keepBestNotifier.value = v,
         ),
@@ -262,14 +223,12 @@ class SettingsScreen extends StatelessWidget {
         subtitle: ignored.isEmpty
             ? '无，被忽略的分组不再出现在扫描结果中'
             : '${ignored.length} 组被忽略，点击逐条恢复',
-        trailing: _MinimalTextAction(
+        trailing: _QTextAction(
           label: '查看',
           enabled: ignored.isNotEmpty,
           onTap: () => _showIgnoredGroupsDialog(context),
         ),
-        onTap: ignored.isEmpty
-            ? null
-            : () => _showIgnoredGroupsDialog(context),
+        onTap: ignored.isEmpty ? null : () => _showIgnoredGroupsDialog(context),
       ),
     );
   }
@@ -281,7 +240,7 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, days, _) => _Row(
         title: '自动扫描',
         subtitle: enabled ? '已开启：启动时若超过 $days 天未扫描则自动扫描' : '已关闭：仅手动扫描',
-        trailing: MinimalSwitch(
+        trailing: QSwitch(
           value: enabled,
           onChanged: (v) => SettingsService.autoScanNotifier.value = v,
         ),
@@ -295,8 +254,8 @@ class SettingsScreen extends StatelessWidget {
       valueListenable: SettingsService.autoScanDaysNotifier,
       builder: (context, days, _) => _Row(
         title: '扫描间隔',
-        trailing: MinimalSegmented<int>(
-          options: const {7: '7天', 14: '14天', 30: '30天'},
+        trailing: QSegmented<int>(
+          segments: const [(7, '7天'), (14, '14天'), (30, '30天')],
           value: days,
           onChanged: (v) => SettingsService.autoScanDaysNotifier.value = v,
         ),
@@ -311,9 +270,10 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, enabled, _) => _Row(
         title: '文件指纹匹配',
         subtitle: enabled ? '已开启：识别文件名不同但内容相同的副本，扫描稍慢' : '已关闭：跳过文件内容比对，扫描更快',
-        trailing: MinimalSwitch(
+        trailing: QSwitch(
           value: enabled,
-          onChanged: (v) => SettingsService.fingerprintEnabledNotifier.value = v,
+          onChanged: (v) =>
+              SettingsService.fingerprintEnabledNotifier.value = v,
         ),
       ),
     );
@@ -328,9 +288,10 @@ class SettingsScreen extends StatelessWidget {
         subtitle: enabled
             ? '已开启：同名组内用声学指纹区分不同版本/语言，不自动勾选，扫描明显变慢'
             : '已关闭：跳过组内声学比对，扫描更快',
-        trailing: MinimalSwitch(
+        trailing: QSwitch(
           value: enabled,
-          onChanged: (v) => SettingsService.crossLingualEnabledNotifier.value = v,
+          onChanged: (v) =>
+              SettingsService.crossLingualEnabledNotifier.value = v,
         ),
       ),
     );
@@ -345,7 +306,7 @@ class SettingsScreen extends StatelessWidget {
         subtitle: enabled
             ? '已开启：30 秒以下的短音频也进扫描（如游戏 BGM、片段）'
             : '已关闭：短于 30 秒的音频不扫描',
-        trailing: MinimalSwitch(
+        trailing: QSwitch(
           value: enabled,
           onChanged: (v) => SettingsService.includeShortSongsNotifier.value = v,
         ),
@@ -363,7 +324,7 @@ class SettingsScreen extends StatelessWidget {
         subtitle: enabled
             ? '已开启：组内无损文件做频谱分析，疑似假无损降级、不优先保留，扫描变慢'
             : '已关闭：跳过频谱分析，无损文件按标称音质排序',
-        trailing: MinimalSwitch(
+        trailing: QSwitch(
           value: enabled,
           onChanged: (v) => SettingsService.spectralEnabledNotifier.value = v,
         ),
@@ -378,12 +339,11 @@ class SettingsScreen extends StatelessWidget {
       valueListenable: SettingsService.updateCheckOnStartupNotifier,
       builder: (context, enabled, _) => _Row(
         title: '启动时检查更新',
-        subtitle: enabled
-            ? '已开启：启动时自动查新版，有新版弹更新提示'
-            : '已关闭：启动时不检查更新，可在关于页手动检查',
-        trailing: MinimalSwitch(
+        subtitle: enabled ? '已开启：启动时自动查新版，有新版弹更新提示' : '已关闭：启动时不检查更新，可在关于页手动检查',
+        trailing: QSwitch(
           value: enabled,
-          onChanged: (v) => SettingsService.updateCheckOnStartupNotifier.value = v,
+          onChanged: (v) =>
+              SettingsService.updateCheckOnStartupNotifier.value = v,
         ),
       ),
     );
@@ -399,7 +359,8 @@ class SettingsScreen extends StatelessWidget {
         trailing: _M3Dropdown<int>(
           value: days,
           options: const {0: '永不', 7: '7天', 14: '14天', 30: '30天'},
-          onChanged: (v) => SettingsService.trashRetentionDaysNotifier.value = v,
+          onChanged: (v) =>
+              SettingsService.trashRetentionDaysNotifier.value = v,
         ),
       ),
     );
@@ -426,96 +387,74 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-/// 极简设置行：标题 + 副标题 + 右侧控件，无前置图标。
+/// 设置行：新组件层 QRow + 图标块（按标题配图标）。
 class _Row extends StatelessWidget {
   final String title;
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
-
   const _Row({required this.title, this.subtitle, this.trailing, this.onTap});
 
+  IconData get _icon => switch (title) {
+    '扫描范围' => QIcons.radar,
+    '每组保留最佳' => QIcons.star,
+    '保留规则' => QIcons.rule,
+    '忽略的分组' => QIcons.eyeOff,
+    '自动扫描' || '扫描间隔' => QIcons.clock,
+    '文件指纹匹配' => QIcons.fingerprint,
+    '组内版本细分' => QIcons.split,
+    '扫描 30 秒以下短音频' => QIcons.timer,
+    '假无损检测' => QIcons.waveform,
+    '启动时检查更新' => QIcons.update,
+    '回收站自动清理' => QIcons.recycle,
+    '昼夜模式' => QIcons.darkMode,
+    '导出清单' => QIcons.list,
+    '导出诊断' => QIcons.bug,
+    '目录统计' => QIcons.chart,
+    '歌词去重' => QIcons.lyrics,
+    '关于' => QIcons.info,
+    _ => QIcons.settings,
+  };
+
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle!,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (trailing != null) ...[
-              const SizedBox(width: 10),
-              trailing!,
-            ] else if (onTap != null)
-              Icon(
-                Icons.chevron_right_rounded,
-                color: scheme.outline,
-                size: 18,
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => QRow(
+    leading: QIconTile(_icon),
+    title: title,
+    subtitle: subtitle,
+    trailing: trailing ?? (onTap != null ? const QChevron() : null),
+    onTap: onTap,
+  );
 }
 
-/// 极简文字操作：小字按钮，用于"设置/清空"等行内操作。
-class _MinimalTextAction extends StatelessWidget {
+class _QTextAction extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final bool enabled;
-
-  const _MinimalTextAction({
+  const _QTextAction({
     required this.label,
     required this.onTap,
     this.enabled = true,
   });
-
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: enabled ? onTap : null,
-      child: Opacity(
-        opacity: enabled ? 1 : 0.4,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: secondaryFillColor(context),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: scheme.onSurfaceVariant,
+    final t = QTokens.of(context);
+    return Opacity(
+      opacity: enabled ? 1 : 0.4,
+      child: Material(
+        color: t.selected,
+        borderRadius: BorderRadius.circular(999),
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          borderRadius: BorderRadius.circular(999),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: t.selectedText,
+              ),
             ),
           ),
         ),
@@ -524,66 +463,30 @@ class _MinimalTextAction extends StatelessWidget {
   }
 }
 
-/// 极简分组卡片：扁平白卡，1px 细边框，16px 圆角，行间细分隔线。
-class _MinimalCard extends StatelessWidget {
+/// 设置分组卡：QCard 28 圆角，组间 14 间距，标题在卡内。
+class _QSettingsCard extends StatelessWidget {
   final List<Widget> children;
-
-  const _MinimalCard({required this.children});
-
+  const _QSettingsCard({required this.children});
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final divided = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0) {
-        divided.add(
-          Divider(
-            height: 1,
-            thickness: 1,
-            indent: 14,
-            endIndent: 14,
-            color: scheme.outlineVariant.withValues(alpha: 0.5),
-          ),
-        );
-      }
-      divided.add(children[i]);
-    }
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border.all(color: scheme.outlineVariant, width: 1),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(mainAxisSize: MainAxisSize.min, children: divided),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 14),
+    child: QCard(
+      child: Column(mainAxisSize: MainAxisSize.min, children: children),
+    ),
+  );
 }
 
-/// 设置页分组标题：眉题样式（小字/600/字间距/灰字）
 class _SectionHeader extends StatelessWidget {
   final String title;
   const _SectionHeader({required this.title});
-
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 1.5,
-          color: scheme.onSurfaceVariant,
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(6, 6, 6, 10),
+    child: Text(title, style: QTokens.of(context).sectionLabel),
+  );
 }
 
-/// 与极简风统一的下拉框：透明底 + 1px 细边框。
+/// 下拉框：浅蓝胶囊。
 /// 点击弹出自定义极简菜单：白卡 + 1px 细边框 + 14px 圆角，
 /// 选中项黑字加粗 + 右侧对勾，无灰底高亮。
 class _M3Dropdown<T> extends StatelessWidget {
@@ -619,10 +522,7 @@ class _M3Dropdown<T> extends StatelessWidget {
       position: position,
       color: scheme.surface,
       elevation: 8,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: scheme.outlineVariant, width: 1),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       items: [
         for (var i = 0; i < entries.length; i++) ...[
           if (i > 0) const PopupMenuDivider(height: 1),
@@ -646,7 +546,7 @@ class _M3Dropdown<T> extends StatelessWidget {
                 ),
                 if (entries[i].key == value) ...[
                   const SizedBox(width: 8),
-                  Icon(Icons.check_rounded, size: 14, color: scheme.onSurface),
+                  Icon(QIcons.check, size: 14, color: scheme.onSurface),
                 ],
               ],
             ),
@@ -662,12 +562,12 @@ class _M3Dropdown<T> extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return InkWell(
       onTap: () => _showMenu(context),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(999),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          border: Border.all(color: scheme.outlineVariant, width: 1),
-          borderRadius: BorderRadius.circular(12),
+          color: QTokens.of(context).selected,
+          borderRadius: BorderRadius.circular(999),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -681,11 +581,7 @@ class _M3Dropdown<T> extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 2),
-            Icon(
-              Icons.arrow_drop_down_rounded,
-              size: 18,
-              color: scheme.onSurfaceVariant,
-            ),
+            Icon(QIcons.arrowDown, color: scheme.onSurfaceVariant),
           ],
         ),
       ),
@@ -759,7 +655,7 @@ class _CacheTileState extends State<_CacheTile> {
     return _Row(
       title: '清除扫描缓存',
       subtitle: b == null ? '正在统计…' : '当前缓存 ${_fmt(b)}，清除后下次扫描变慢，结果不受影响',
-      trailing: _MinimalTextAction(
+      trailing: _QTextAction(
         label: '清除',
         enabled: b != null && b > 0,
         onTap: _confirmClear,
@@ -938,7 +834,7 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                             setState(() => selected.add(dir));
                           }
                         },
-                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                  icon: const Icon(QIcons.newFolder, size: 18),
                   label: const Text('添加目录…', style: TextStyle(fontSize: 13)),
                 ),
               ),
@@ -953,7 +849,9 @@ Future<void> _showScanDirDialog(BuildContext context) async {
           FilledButton(
             onPressed: () {
               SettingsService.scanAllDirsNotifier.value = scanAll;
-              SettingsService.scanDirsNotifier.value = scanAll ? [] : selected.toList();
+              SettingsService.scanDirsNotifier.value = scanAll
+                  ? []
+                  : selected.toList();
               Navigator.pop(ctx);
             },
             child: const Text('确定'),
@@ -989,8 +887,7 @@ class _DataDirTileState extends State<_DataDirTile> {
 
   void _snack(String msg) {
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(msg)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     }
   }
 
@@ -1025,7 +922,9 @@ class _DataDirTileState extends State<_DataDirTile> {
   }
 
   Future<void> _doSwitch({String? uri, String? path}) async {
-    final targetDesc = uri == null ? DataDir.defaultDisplayPath : (path ?? '自定义目录');
+    final targetDesc = uri == null
+        ? DataDir.defaultDisplayPath
+        : (path ?? '自定义目录');
     final move = await _askMove(targetDesc);
     if (move == null || !mounted) return;
     setState(() => _busy = true);
@@ -1080,9 +979,7 @@ class _DataDirTileState extends State<_DataDirTile> {
   Widget build(BuildContext context) {
     return _Row(
       title: '数据目录',
-      subtitle: _busy
-          ? '正在搬移…'
-          : '回收站、备份、清单存放位置：${_path ?? '…'}，卸载不丢',
+      subtitle: _busy ? '正在搬移…' : '回收站、备份、清单存放位置：${_path ?? '…'}，卸载不丢',
       onTap: _onTap,
     );
   }
@@ -1101,8 +998,7 @@ class _BackupTileState extends State<_BackupTile> {
 
   void _snack(String msg) {
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(msg)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     }
   }
 
@@ -1113,7 +1009,8 @@ class _BackupTileState extends State<_BackupTile> {
       _snack('备份已保存到 $path');
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
-    } catch (e) { AppLog.warn('settings_screen error', e);
+    } catch (e) {
+      AppLog.warn('settings_screen error', e);
       _snack('备份失败');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1157,12 +1054,15 @@ class _BackupTileState extends State<_BackupTile> {
     try {
       final r = await BackupService.importBackup(data);
       await SettingsService.reload();
-      _snack('恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
-          '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
-          '${r.dataDirNote == null ? '' : '。备份中的数据目录为 ${r.dataDirNote!.backupPath}，当前保持 ${r.dataDirNote!.currentPath} 不变'}');
+      _snack(
+        '恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
+        '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
+        '${r.dataDirNote == null ? '' : '。备份中的数据目录为 ${r.dataDirNote!.backupPath}，当前保持 ${r.dataDirNote!.currentPath} 不变'}',
+      );
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
-    } catch (e) { AppLog.warn('settings_screen error', e);
+    } catch (e) {
+      AppLog.warn('settings_screen error', e);
       _snack('恢复失败，当前数据未修改');
     } finally {
       if (mounted) setState(() => _busy = false);
