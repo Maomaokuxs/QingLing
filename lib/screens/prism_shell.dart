@@ -402,16 +402,12 @@ class _LibraryPageState extends State<_LibraryPage>
                                   return Container(
                                     key: ValueKey(s.path),
                                     height: _rowHeight,
+                                    // 无分割线：靠行距留白区分，选中态保留浅底
                                     decoration: BoxDecoration(
                                       color: isCurrent
                                           ? t.accentSofter
                                           : Colors.transparent,
-                                      border: Border(
-                                        bottom: BorderSide(
-                                          color: t.divider,
-                                          width: 1,
-                                        ),
-                                      ),
+                                      borderRadius: BorderRadius.circular(18),
                                     ),
                                     child: GestureDetector(
                                       behavior: HitTestBehavior.opaque,
