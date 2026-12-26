@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- audio_service 通知图标只以字符串 'drawable/ic_stat_music' 引用，
+     release 资源收缩会误删，导致点击播放时 Invalid notification 崩溃。 -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_music" />

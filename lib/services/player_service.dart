@@ -1,0 +1,241 @@
+import 'dart:async';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+
+import '../models/song_file.dart';
+import 'app_log.dart';
+
+/// 播放模式：顺序 / 随机 / 单曲循环，点按循环切换。
+enum PlayMode { sequential, shuffle, repeatOne }
+
+extension PlayModeLabel on PlayMode {
+  String get label => switch (this) {
+    PlayMode.sequential => '顺序播放',
+    PlayMode.shuffle => '随机播放',
+    PlayMode.repeatOne => '单曲循环',
+  };
+
+  PlayMode get next => switch (this) {
+    PlayMode.sequential => PlayMode.shuffle,
+    PlayMode.shuffle => PlayMode.repeatOne,
+    PlayMode.repeatOne => PlayMode.sequential,
+  };
+}
+
+/// 轻量播放器服务：just_audio 引擎 + audio_service 后台/通知栏。
+///
+/// 旧试听（audioplayers 10 秒预览）保留在旧主页里互不干扰；
+/// 这里是曲库正式播放：队列、上一首/下一首、进度、模式切换，
+/// 后台播放与通知栏控制走 audio_service 的媒体会话。
+class PlayerService extends BaseAudioHandler with ChangeNotifier {
+  PlayerService._() {
+    _player.playbackEventStream.listen(
+      _broadcastState,
+      onError: (Object e) => AppLog.warn(
+        'player decoder error fmt=${current?.extension} '
+        'posMs=${_player.position.inMilliseconds}',
+        e,
+      ),
+    );
+    _player.currentIndexStream.listen((i) {
+      if (i != null && i >= 0 && i < _queue.length) {
+        _index = i;
+        mediaItem.add(_mediaItemOf(_queue[i]));
+      }
+      notifyListeners();
+    });
+    _player.playerStateStream.listen((_) => notifyListeners());
+    // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
+    // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
+    _player.positionStream.listen((pos) {
+      if ((pos - _lastNotifiedPosition).abs() >=
+          const Duration(milliseconds: 400)) {
+        _lastNotifiedPosition = pos;
+        notifyListeners();
+      }
+    });
+  }
+
+  static PlayerService? _instance;
+  static PlayerService get instance => _instance ??= PlayerService._();
+
+  /// main 里 runApp 前调一次，注册媒体会话与通知渠道。
+  static Future<void> init() async {
+    _instance = await AudioService.init(
+      builder: () => PlayerService._(),
+      config: const AudioServiceConfig(
+        androidNotificationChannelId: 'com.qingling.app.playback',
+        androidNotificationChannelName: '清聆播放',
+        androidNotificationIcon: 'drawable/ic_stat_music',
+        androidNotificationOngoing: false,
+        // 暂停不退出前台：避免 HyperOS 上反复 startForegroundService
+        // 触发 ForegroundServiceDidNotStartInTime ANR 杀进程。
+        androidStopForegroundOnPause: false,
+      ),
+    );
+  }
+
+  final AudioPlayer _player = AudioPlayer();
+  List<SongFile> _queue = const [];
+  int _index = -1;
+  PlayMode _mode = PlayMode.sequential;
+  bool _intendedPlaying = false;
+  Duration _lastNotifiedPosition = Duration.zero;
+
+  List<SongFile> get songs => _queue;
+  int get index => _index;
+  PlayMode get mode => _mode;
+  SongFile? get current =>
+      (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
+  bool get playing => _player.playing;
+  Duration get position => _player.position;
+  Duration get duration =>
+      _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
+  Stream<Duration> get positionStream => _player.positionStream;
+
+  MediaItem _mediaItemOf(SongFile s) => MediaItem(
+    id: s.path,
+    title: s.title.isEmpty ? s.displayName : s.title,
+    artist: s.artist.isEmpty ? null : s.artist,
+    album: s.album.isEmpty ? null : s.album,
+    duration: Duration(milliseconds: s.durationMs),
+  );
+
+  ProcessingState? _lastLoggedState;
+
+  void _broadcastState(PlaybackEvent event) {
+    // 播放日志：状态变化/播完/解码错误落 app.log（诊断导出可见），
+    // 只记格式/时长/位置/错误码，不记路径与歌名。
+    if (event.processingState != _lastLoggedState) {
+      _lastLoggedState = event.processingState;
+      AppLog.info(
+        'player state=${event.processingState.name} '
+        'index=$_index posMs=${event.updatePosition.inMilliseconds} '
+        'durMs=${event.duration?.inMilliseconds} '
+        'fmt=${current?.extension} playing=$_intendedPlaying',
+      );
+    }
+    playbackState.add(
+      playbackState.value.copyWith(
+        controls: [
+          MediaControl.skipToPrevious,
+          if (_player.playing) MediaControl.pause else MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+        },
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: switch (_player.processingState) {
+          ProcessingState.idle => AudioProcessingState.idle,
+          ProcessingState.loading => AudioProcessingState.loading,
+          ProcessingState.buffering => AudioProcessingState.buffering,
+          ProcessingState.ready => AudioProcessingState.ready,
+          ProcessingState.completed => AudioProcessingState.completed,
+        },
+        playing: _intendedPlaying &&
+            _player.processingState != ProcessingState.completed,
+        // 切歌 loading 期间 just_audio playing 会短暂变 false，
+        // 若如实广播，audio_service 会退出再进入前台服务，
+        // HyperOS 上该循环触发 ANR 杀进程；以意图为准。
+        updatePosition: _player.position,
+        bufferedPosition: _player.bufferedPosition,
+        speed: _player.speed,
+        queueIndex: _index,
+      ),
+    );
+  }
+
+  /// 以 [songs] 为队列从第 [start] 首开始播。
+  Future<void> playQueue(List<SongFile> songs, int start) async {
+    if (songs.isEmpty) return;
+    _intendedPlaying = true;
+    _queue = List.unmodifiable(songs);
+    _index = start.clamp(0, songs.length - 1);
+    try {
+      mediaItem.add(_mediaItemOf(current!));
+      await _player.setAudioSources([
+        for (final s in songs) AudioSource.file(s.path),
+      ], initialIndex: _index);
+      await _applyMode();
+      mediaItem.add(_mediaItemOf(current!));
+      notifyListeners();
+      AppLog.info('player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}');
+      await _player.play();
+    } catch (e) {
+      AppLog.warn('player playQueue failed', e);
+      rethrow;
+    }
+  }
+
+  /// 模式→just_audio 循环方式。顺序/随机播到队列末尾就停住
+  /// （LoopMode.off，just_audio 队列内自动切下一首），
+  /// 不整队循环；只有单曲循环才 LoopMode.one。
+  static LoopMode loopModeFor(PlayMode mode) =>
+      mode == PlayMode.repeatOne ? LoopMode.one : LoopMode.off;
+
+  Future<void> _applyMode() async {
+    await _player.setShuffleModeEnabled(_mode == PlayMode.shuffle);
+    await _player.setLoopMode(loopModeFor(_mode));
+  }
+
+  Future<void> cycleMode() async {
+    _mode = _mode.next;
+    await _applyMode();
+    notifyListeners();
+  }
+
+  Future<void> toggle() async {
+    if (current == null) return;
+    if (_player.playing) {
+      _intendedPlaying = false;
+      AppLog.info('player pause index=$_index posMs=${_player.position.inMilliseconds}');
+      await _player.pause();
+    } else {
+      // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
+      if (_player.processingState == ProcessingState.completed) {
+        await _player.seek(Duration.zero, index: _index);
+      }
+      _intendedPlaying = true;
+      await _player.play();
+    }
+    notifyListeners();
+  }
+
+  Future<void> seekTo(Duration pos) => _player.seek(pos);
+
+  @override
+  Future<void> play() async {
+    _intendedPlaying = true;
+    if (_player.processingState == ProcessingState.completed) {
+      await _player.seek(Duration.zero, index: _index);
+    }
+    await _player.play();
+  }
+
+  @override
+  Future<void> pause() {
+    _intendedPlaying = false;
+    return _player.pause();
+  }
+
+  @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
+  Future<void> skipToNext() => _player.seekToNext();
+
+  @override
+  Future<void> skipToPrevious() => _player.seekToPrevious();
+
+  @override
+  Future<void> stop() async {
+    _intendedPlaying = false;
+    await _player.stop();
+    await super.stop();
+  }
+}
