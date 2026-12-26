@@ -41,6 +41,9 @@ class ScanCoordinator extends ChangeNotifier {
   Object? lastScanError;
   double scanProgress = 0;
   String scanPhase = '';
+
+  /// 本次扫描已找到的歌曲数（媒体扫描 processed），整理页原地显示。
+  int scanFound = 0;
   List<DuplicateGroup> groups = [];
   List<SongFile> allSongs = [];
   final Map<String, Set<String>> selections = {};
@@ -147,9 +150,13 @@ class ScanCoordinator extends ChangeNotifier {
   }
 
   /// 节流更新扫描进度：变化超过 1% 或阶段变化时才通知界面。
+  int _lastNotifiedFound = 0;
   void _updateScanProgress(double p, String phase) {
     final np = p.clamp(0.0, 1.0);
-    if ((np - scanProgress).abs() >= 0.01 || scanPhase != phase) {
+    if ((np - scanProgress).abs() >= 0.01 ||
+        scanPhase != phase ||
+        scanFound != _lastNotifiedFound) {
+      _lastNotifiedFound = scanFound;
       scanProgress = np;
       scanPhase = phase;
       notifyListeners();
@@ -259,6 +266,8 @@ class ScanCoordinator extends ChangeNotifier {
     lastScanError = null;
     status = '正在扫描媒体库...';
     scanProgress = 0;
+    scanFound = 0;
+    _lastNotifiedFound = 0;
     scanPhase = '扫描媒体库';
     groups = [];
     selections.clear();
@@ -286,6 +295,7 @@ class ScanCoordinator extends ChangeNotifier {
               ? 0.5 * fraction
               : 0.5 + 0.1 * fraction;
           final label = stage == 'walk' ? '正在查找文件' : '扫描媒体库';
+          if (processed > scanFound) scanFound = processed;
           _updateScanProgress(overall, label);
         },
       );

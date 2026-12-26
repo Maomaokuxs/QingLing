@@ -1212,3 +1212,170 @@ class QAccentDots extends StatelessWidget {
     );
   }
 }
+
+/// 整理页仪表盘几何图案（dashboard-dynamic mock 定版）：
+/// 右上实心圆贴右上角只露四分之一，扫描时收缩到最小时同步释放
+/// 一圈波纹扩散（同一 3.2s 周期）；底部空心渐变圆环圆心在
+/// 「重新扫描」按钮中心正下方、卡片底边外，只露顶部小段，
+/// 扫描时旋转靠渐变深浅流动看出来、不砍断。
+/// 扫完两路动画减速走完当前周期，停回静态原样。
+class QDashboardGeo extends StatefulWidget {
+  const QDashboardGeo({super.key, required this.scanning});
+  final bool scanning;
+  @override
+  State<QDashboardGeo> createState() => _QDashboardGeoState();
+}
+
+class _QDashboardGeoState extends State<QDashboardGeo>
+    with TickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 3200),
+  );
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 7),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.scanning) _start();
+  }
+
+  @override
+  void didUpdateWidget(QDashboardGeo old) {
+    super.didUpdateWidget(old);
+    if (widget.scanning && !old.scanning) _start();
+    if (!widget.scanning && old.scanning) _settle();
+  }
+
+  void _start() {
+    _pulse.repeat();
+    _spin.repeat();
+  }
+
+  /// 减速停回静态：走完当前周期（波纹散尽、圆环转满一圈回原朝向）。
+  void _settle() {
+    for (final c in [_pulse, _spin]) {
+      if (!c.isAnimating) continue;
+      final remain = (1 - c.value) * c.duration!.inMilliseconds;
+      c
+          .animateTo(
+            1,
+            duration: Duration(milliseconds: remain.round().clamp(240, 3200)),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() {
+            if (mounted && !widget.scanning) c.reset();
+          });
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: Listenable.merge([_pulse, _spin]),
+        builder: (context, _) => CustomPaint(
+          painter: _DashboardGeoPainter(
+            pulse: _pulse.value,
+            spin: _spin.value,
+            solid: t.accentSoft,
+            primary: t.primary,
+          ),
+          size: Size.infinite,
+        ),
+      ),
+    );
+  }
+}
+
+class _DashboardGeoPainter extends CustomPainter {
+  const _DashboardGeoPainter({
+    required this.pulse,
+    required this.spin,
+    required this.solid,
+    required this.primary,
+  });
+  final double pulse;
+  final double spin;
+  final Color solid;
+  final Color primary;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    // 右上实心圆：圆心贴右上角，半径卡片宽四分之一。
+    final corner = Offset(w, 0);
+    final r = w / 4;
+    // 收缩：0→18% 缩到 0.72，18%→32% 回弹 1.04，其后 settle 回 1。
+    double scale;
+    if (pulse <= 0.18) {
+      scale = 1 - 0.28 * Curves.easeInOut.transform(pulse / 0.18);
+    } else if (pulse <= 0.32) {
+      scale = 0.72 + 0.32 * Curves.easeOut.transform((pulse - 0.18) / 0.14);
+    } else {
+      scale = 1.04 - 0.04 * Curves.easeOut.transform((pulse - 0.32) / 0.68);
+    }
+    if (pulse == 0) scale = 1;
+    canvas.drawCircle(corner, r * scale, Paint()..color = solid);
+    // 波纹：收缩到最小时（18%）同步释放一圈，扩散到周期末散尽。
+    if (pulse > 0.18) {
+      final k = (pulse - 0.18) / 0.82;
+      final rr = r * (0.72 + (1.65 - 0.72) * Curves.easeOut.transform(k));
+      canvas.drawCircle(
+        corner,
+        rr,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 15 * w / 400
+          ..color = primary.withValues(alpha: 0.55 * (1 - k)),
+      );
+    }
+    // 底部空心渐变圆环：圆心对齐「重新扫描」按钮中心
+    // （卡片内边距 20、两按钮等宽、间距 10），底边外只露顶部小段。
+    final buttonW = (w - 40 - 10) / 2;
+    final cx = 20 + buttonW + 10 + buttonW / 2;
+    final ringR = 54 * w / 400;
+    final center = Offset(cx, h + ringR - 6);
+    final rect = Rect.fromCircle(center: center, radius: ringR);
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(spin * 6.283185307179586);
+    canvas.translate(-center.dx, -center.dy);
+    canvas.drawCircle(
+      center,
+      ringR,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 20 * w / 400
+        ..shader = SweepGradient(
+          colors: [
+            primary.withValues(alpha: 0.85),
+            primary.withValues(alpha: 0.35),
+            solid.withValues(alpha: 0.05),
+            primary.withValues(alpha: 0.85),
+          ],
+          stops: const [0, 0.55, 0.85, 1],
+        ).createShader(rect),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_DashboardGeoPainter old) =>
+      old.pulse != pulse ||
+      old.spin != spin ||
+      old.solid != solid ||
+      old.primary != primary;
+}

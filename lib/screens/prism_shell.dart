@@ -310,29 +310,8 @@ class _OrganizePage extends StatelessWidget {
             color: t.card,
             child: Stack(
               children: [
-                Positioned(
-                  right: -92,
-                  top: -112,
-                  child: Container(
-                    width: 220,
-                    height: 220,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: t.accentSoft,
-                    ),
-                  ),
-                ),
-                Positioned(
-                  right: 34,
-                  bottom: -76,
-                  child: Container(
-                    width: 118,
-                    height: 118,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: t.accentSofter, width: 20),
-                    ),
-                  ),
+                Positioned.fill(
+                  child: QDashboardGeo(scanning: coordinator.scanning),
                 ),
                 Padding(
                   padding: const EdgeInsets.all(20),
@@ -340,7 +319,9 @@ class _OrganizePage extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '曲库状态 · ${coordinator.scanning ? '${coordinator.scanPhase} ${(coordinator.scanProgress * 100).round()}%' : coordinator.status}',
+                        coordinator.scanning
+                            ? '正在扫描 · 已找到 ${coordinator.scanFound} 首'
+                            : '曲库状态 · ${coordinator.status}',
                         style: TextStyle(fontSize: 13, color: t.muted),
                       ),
                       const SizedBox(height: 6),
@@ -349,7 +330,8 @@ class _OrganizePage extends StatelessWidget {
                           style: TextStyle(color: t.text),
                           children: [
                             TextSpan(
-                              text: '${coordinator.totalSongs}',
+                              text:
+                                  '${coordinator.scanning ? coordinator.scanFound : coordinator.totalSongs}',
                               style: const TextStyle(
                                 fontSize: 44,
                                 fontWeight: FontWeight.w800,
@@ -429,10 +411,12 @@ class _OrganizePage extends StatelessWidget {
                           Expanded(
                             child: QButton(
                               label: '开始整理',
-                              onTap: () => _push(
-                                context,
-                                HomeScreen(coordinator: coordinator),
-                              ),
+                              onTap: coordinator.scanning
+                                  ? null
+                                  : () => _push(
+                                      context,
+                                      HomeScreen(coordinator: coordinator),
+                                    ),
                             ),
                           ),
                           const SizedBox(width: 10),
