@@ -85,6 +85,31 @@ void main() {
     coordinator.dispose();
   });
 
+
+  test('重扫剔除已删歌：缓存有旧歌、新清单无旧歌 → 结果不含旧歌', () async {
+    final oldSong = mk('/music/旧测试曲.mp3', '旧测试曲', '测试', 60000, 'mp3', 1000000);
+    final keepA = mk('/music/夜曲.flac', '夜曲', '周杰伦', 210000, 'flac', 30000000);
+    final keepB = mk('/music/夜曲.mp3', '夜曲', '周杰伦', 211000, 'mp3', 8000000);
+    var round = 0;
+    final coordinator = ScanCoordinator(
+      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+          ++round == 1 ? [oldSong, keepA, keepB] : [keepA, keepB],
+    );
+    await coordinator.scan();
+    expect(coordinator.allSongs.map((s) => s.path), contains(oldSong.path));
+    expect(coordinator.totalSongs, 3);
+
+    await coordinator.scan();
+    expect(coordinator.allSongs.map((s) => s.path),
+        isNot(contains(oldSong.path)));
+    expect(coordinator.totalSongs, 2);
+    expect(
+      coordinator.groups.expand((g) => g.songs).map((s) => s.path),
+      isNot(contains(oldSong.path)),
+    );
+    coordinator.dispose();
+  });
+
   test('扫描失败：状态落失败文案并回调界面', () async {
     Object? reported;
     final coordinator = ScanCoordinator(
