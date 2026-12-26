@@ -303,140 +303,182 @@ class _OrganizePage extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(20, 22, 20, _pageBottomInset()),
       children: [
         const QPageTitle('整理'),
-        // mock .hero：白卡 + 高亮色柔光圆装饰，数据全部真实。
-        ClipRRect(
-          borderRadius: BorderRadius.circular(QTokens.heroRadius),
-          child: Container(
-            color: t.card,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: QDashboardGeo(scanning: coordinator.scanning),
+        // mock .hero：仪表盘卡，样式由外观「仪表盘样式」决定，数据全部真实。
+        ValueListenableBuilder<String>(
+          valueListenable: SettingsService.dashboardStyleNotifier,
+          builder: (context, dashStyle, _) {
+            final night = dashStyle == 'night';
+            final vinyl = dashStyle == 'vinyl';
+            final heroText = night ? Colors.white : t.text;
+            final heroMuted = night
+                ? Colors.white.withValues(alpha: 0.72)
+                : t.muted;
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(QTokens.heroRadius),
+              child: Container(
+                color: night ? const Color(0xFF0E4D8F) : t.card,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: QDashboardGeo(
+                        scanning: coordinator.scanning,
+                        style: dashStyle,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            coordinator.scanning
+                                ? '正在扫描 · 已找到 ${coordinator.scanFound} 首'
+                                : '曲库状态 · ${coordinator.status}',
+                            style: TextStyle(fontSize: 13, color: heroMuted),
+                          ),
+                          const SizedBox(height: 6),
+                          RichText(
+                            text: TextSpan(
+                              style: TextStyle(color: heroText),
+                              children: [
+                                TextSpan(
+                                  text:
+                                      '${coordinator.scanning ? coordinator.scanFound : coordinator.totalSongs}',
+                                  style: const TextStyle(
+                                    fontSize: 44,
+                                    fontWeight: FontWeight.w800,
+                                    height: 1.04,
+                                    letterSpacing: -2,
+                                  ),
+                                ),
+                                const TextSpan(
+                                  text: ' 首歌曲',
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '占用 ${qFmtBytes(totalBytes)}',
+                            style: TextStyle(fontSize: 13, color: heroMuted),
+                          ),
+                          const SizedBox(height: 14),
+                          // 统计格固定行高 74：数字 21 + 间距 3 + 标签 12 + 上下内边距 20
+                          // 实测需 70，旧 GridView childAspectRatio 3.1 把格压到约 50，
+                          // 标签溢出到胶囊外与下一行重叠。固定高度不随屏宽漂移。
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: 74,
+                                  child: _stat(
+                                    context,
+                                    night: night,
+                                    '${coordinator.groups.length} 组',
+                                    '重复歌曲待处理',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 74,
+                                  child: _stat(
+                                    context,
+                                    night: night,
+                                    qFmtBytes(coordinator.totalSelectedBytes),
+                                    '预计可释放',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: 74,
+                                  child: _stat(
+                                    context,
+                                    '$fakeCount 首',
+                                    '疑似假无损',
+                                    night: night,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 74,
+                                  child: _stat(
+                                    context,
+                                    night: night,
+                                    '${coordinator.totalSelected} 首',
+                                    '已选待删除',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 13),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: QButton(
+                                  label: '开始整理',
+                                  bgOverride: night
+                                      ? Colors.white
+                                      : vinyl
+                                      ? const Color(0xFF17212B)
+                                      : null,
+                                  fgOverride: night
+                                      ? const Color(0xFF0E4D8F)
+                                      : vinyl
+                                      ? Colors.white
+                                      : null,
+                                  onTap: coordinator.scanning
+                                      ? null
+                                      : () => _push(
+                                          context,
+                                          HomeScreen(coordinator: coordinator),
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: QButton(
+                                  label: coordinator.scanning ? '扫描中' : '重新扫描',
+                                  secondary: true,
+                                  bgOverride: night
+                                      ? Colors.white.withValues(alpha: 0.18)
+                                      : vinyl
+                                      ? const Color(0xFFEEF3F8)
+                                      : null,
+                                  fgOverride: night
+                                      ? Colors.white
+                                      : vinyl
+                                      ? const Color(0xFF17212B)
+                                      : null,
+                                  onTap: coordinator.scanning
+                                      ? null
+                                      : coordinator.scan,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        coordinator.scanning
-                            ? '正在扫描 · 已找到 ${coordinator.scanFound} 首'
-                            : '曲库状态 · ${coordinator.status}',
-                        style: TextStyle(fontSize: 13, color: t.muted),
-                      ),
-                      const SizedBox(height: 6),
-                      RichText(
-                        text: TextSpan(
-                          style: TextStyle(color: t.text),
-                          children: [
-                            TextSpan(
-                              text:
-                                  '${coordinator.scanning ? coordinator.scanFound : coordinator.totalSongs}',
-                              style: const TextStyle(
-                                fontSize: 44,
-                                fontWeight: FontWeight.w800,
-                                height: 1.04,
-                                letterSpacing: -2,
-                              ),
-                            ),
-                            const TextSpan(
-                              text: ' 首歌曲',
-                              style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '占用 ${qFmtBytes(totalBytes)}',
-                        style: TextStyle(fontSize: 13, color: t.muted),
-                      ),
-                      const SizedBox(height: 14),
-                      // 统计格固定行高 74：数字 21 + 间距 3 + 标签 12 + 上下内边距 20
-                      // 实测需 70，旧 GridView childAspectRatio 3.1 把格压到约 50，
-                      // 标签溢出到胶囊外与下一行重叠。固定高度不随屏宽漂移。
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 74,
-                              child: _stat(
-                                context,
-                                '${coordinator.groups.length} 组',
-                                '重复歌曲待处理',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: SizedBox(
-                              height: 74,
-                              child: _stat(
-                                context,
-                                qFmtBytes(coordinator.totalSelectedBytes),
-                                '预计可释放',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 74,
-                              child: _stat(context, '$fakeCount 首', '疑似假无损'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: SizedBox(
-                              height: 74,
-                              child: _stat(
-                                context,
-                                '${coordinator.totalSelected} 首',
-                                '已选待删除',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 13),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: QButton(
-                              label: '开始整理',
-                              onTap: coordinator.scanning
-                                  ? null
-                                  : () => _push(
-                                      context,
-                                      HomeScreen(coordinator: coordinator),
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: QButton(
-                              label: coordinator.scanning ? '扫描中' : '重新扫描',
-                              secondary: true,
-                              onTap: coordinator.scanning
-                                  ? null
-                                  : coordinator.scan,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
         // 空状态：四格统计保留显示 0（状态信息）；待处理队列无数据整段隐藏，
         // 不留空白占位；工具入口是功能入口，始终保留。
@@ -543,12 +585,17 @@ class _OrganizePage extends StatelessWidget {
     );
   }
 
-  Widget _stat(BuildContext context, String value, String label) {
+  Widget _stat(
+    BuildContext context,
+    String value,
+    String label, {
+    bool night = false,
+  }) {
     final t = QTokens.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: t.page,
+        color: night ? Colors.white.withValues(alpha: 0.13) : t.page,
         borderRadius: BorderRadius.circular(QTokens.statRadius),
       ),
       child: Column(
@@ -562,11 +609,17 @@ class _OrganizePage extends StatelessWidget {
             style: TextStyle(
               fontSize: 21,
               fontWeight: FontWeight.w800,
-              color: t.text,
+              color: night ? Colors.white : t.text,
             ),
           ),
           const SizedBox(height: 3),
-          Text(label, style: TextStyle(fontSize: 12, color: t.muted)),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: night ? Colors.white.withValues(alpha: 0.72) : t.muted,
+            ),
+          ),
         ],
       ),
     );
@@ -608,6 +661,7 @@ class _MinePage extends StatelessWidget {
               const AccentColorTile(),
               const ThemeModeTile(),
               const FontFamilyTile(),
+              const DashboardStyleTile(),
             ],
           ),
         ),

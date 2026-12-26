@@ -117,10 +117,10 @@ void main() {
     expect(prefs.getString('font_family'), 'system');
   });
 
-  test('备份导出 16 键全写出、缺失补默认', () async {
+  test('备份导出 17 键全写出、缺失补默认', () async {
     SharedPreferences.setMockInitialValues({'keep_best': 2});
     final settings = await SettingsService.exportSettings();
-    expect(settings.length, 16);
+    expect(settings.length, 17);
     expect(settings['keep_best'], 2);
     expect(settings['fingerprint_enabled'], isTrue);
     expect(settings['scan_dirs'], isEmpty);
@@ -137,7 +137,7 @@ void main() {
       'keep_best': 2,
       'theme_mode': 'dark',
     });
-    expect(applied, 16);
+    expect(applied, 17);
     await SettingsService.reload();
     expect(SettingsService.keepBestNotifier.value, 2);
     expect(SettingsService.themeModeNotifier.value, ThemeMode.dark);

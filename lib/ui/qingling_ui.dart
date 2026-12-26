@@ -637,21 +637,29 @@ class QButton extends StatelessWidget {
     this.icon,
     this.secondary = false,
     this.danger = false,
+    this.bgOverride,
+    this.fgOverride,
   });
   final String label;
   final VoidCallback? onTap;
   final IconData? icon;
   final bool secondary;
   final bool danger;
+
+  /// 仪表盘皮肤（夜空/黑胶）按钮配色覆盖。
+  final Color? bgOverride;
+  final Color? fgOverride;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final bg = danger
-        ? t.danger
-        : secondary
-        ? t.accentSoft
-        : t.primary;
-    final fg = secondary && !danger ? t.primary : Colors.white;
+    final bg =
+        bgOverride ??
+        (danger
+            ? t.danger
+            : secondary
+            ? t.accentSoft
+            : t.primary);
+    final fg = fgOverride ?? (secondary && !danger ? t.primary : Colors.white);
     return prism.ElasticPress(
       enabled: onTap != null,
       child: GestureDetector(
@@ -1220,8 +1228,15 @@ class QAccentDots extends StatelessWidget {
 /// 扫描时旋转靠渐变深浅流动看出来、不砍断。
 /// 扫完两路动画减速走完当前周期，停回静态原样。
 class QDashboardGeo extends StatefulWidget {
-  const QDashboardGeo({super.key, required this.scanning});
+  const QDashboardGeo({
+    super.key,
+    required this.scanning,
+    this.style = 'geometry',
+  });
   final bool scanning;
+
+  /// 'geometry' 默认几何、'night' 深蓝夜空、'vinyl' 黑胶唱片。
+  final String style;
   @override
   State<QDashboardGeo> createState() => _QDashboardGeoState();
 }
@@ -1287,6 +1302,7 @@ class _QDashboardGeoState extends State<QDashboardGeo>
         animation: Listenable.merge([_pulse, _spin]),
         builder: (context, _) => CustomPaint(
           painter: _DashboardGeoPainter(
+            style: widget.style,
             pulse: _pulse.value,
             spin: _spin.value,
             solid: t.accentSoft,
@@ -1301,11 +1317,13 @@ class _QDashboardGeoState extends State<QDashboardGeo>
 
 class _DashboardGeoPainter extends CustomPainter {
   const _DashboardGeoPainter({
+    required this.style,
     required this.pulse,
     required this.spin,
     required this.solid,
     required this.primary,
   });
+  final String style;
   final double pulse;
   final double spin;
   final Color solid;
@@ -1313,6 +1331,8 @@ class _DashboardGeoPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (style == 'night') return _paintNight(canvas, size);
+    if (style == 'vinyl') return _paintVinyl(canvas, size);
     final w = size.width;
     final h = size.height;
     // 右上实心圆：圆心贴右上角，半径卡片宽四分之一。
@@ -1372,8 +1392,113 @@ class _DashboardGeoPainter extends CustomPainter {
     canvas.restore();
   }
 
+  /// 深蓝夜空：整卡深蓝渐变、右上月亮、星点；扫描时星点闪烁、
+  /// 月亮光晕呼吸，静态星月成立。
+  void _paintNight(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0B2A4A), Color(0xFF0E4D8F), Color(0xFF1687FF)],
+          stops: [0, 0.6, 1],
+        ).createShader(rect),
+    );
+    final moon = Offset(size.width - 40, 40);
+    final breathe = pulse == 0
+        ? 1.0
+        : 1 + 0.08 * (0.5 - (pulse - 0.5).abs()) * 2;
+    canvas.drawCircle(
+      moon,
+      92 * breathe,
+      Paint()..color = Colors.white.withValues(alpha: 0.10),
+    );
+    canvas.drawCircle(
+      moon,
+      62,
+      Paint()
+        ..shader = const RadialGradient(
+          center: Alignment(-0.3, -0.3),
+          colors: [Colors.white, Color(0xFFCFE7FF), Color(0xFF8FC6F5)],
+          stops: [0, 0.55, 1],
+        ).createShader(Rect.fromCircle(center: moon, radius: 62)),
+    );
+    const stars = [
+      (40.0, 50.0, 2.0),
+      (300.0, 40.0, 2.0),
+      (340.0, 120.0, 3.0),
+      (90.0, 150.0, 2.0),
+      (200.0, 70.0, 1.6),
+      (140.0, 110.0, 1.6),
+      (60.0, 250.0, 1.8),
+      (330.0, 230.0, 1.8),
+    ];
+    for (var i = 0; i < stars.length; i++) {
+      final (x, y, r) = stars[i];
+      final tw = pulse == 0 ? 0.65 : 0.35 + 0.6 * ((pulse * 3 + i * 0.37) % 1);
+      canvas.drawCircle(
+        Offset(x * size.width / 400, y),
+        r,
+        Paint()
+          ..color = (i == 2 ? const Color(0xFFFDC44A) : Colors.white)
+              .withValues(alpha: tw.clamp(0.0, 1.0)),
+      );
+    }
+  }
+
+  /// 黑胶唱片：右上大唱片纹路 + 金色标贴；扫描时旋转、扫完停。
+  void _paintVinyl(Canvas canvas, Size size) {
+    final center = Offset(size.width - 45, 45);
+    final radius = 102.0 * size.width / 400;
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(spin * 6.283185307179586);
+    canvas.translate(-center.dx, -center.dy);
+    canvas.drawCircle(center, radius, Paint()..color = const Color(0xFF17212B));
+    for (var r = radius - 8; r > radius * 0.42; r -= 7) {
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..color = const Color(0xFF26313C),
+      );
+    }
+    // 高光弧让旋转看得出来
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 0.78),
+      -0.6,
+      1.1,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.white.withValues(alpha: 0.16),
+    );
+    canvas.drawCircle(
+      center,
+      radius * 0.36,
+      Paint()..color = const Color(0xFFFDC44A),
+    );
+    canvas.drawCircle(
+      center,
+      radius * 0.36,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..color = Colors.white,
+    );
+    canvas.drawCircle(center, 5, Paint()..color = Colors.white);
+    canvas.restore();
+  }
+
   @override
   bool shouldRepaint(_DashboardGeoPainter old) =>
+      old.style != style ||
       old.pulse != pulse ||
       old.spin != spin ||
       old.solid != solid ||

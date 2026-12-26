@@ -1038,6 +1038,24 @@ class FontFamilyTile extends StatelessWidget {
   );
 }
 
+/// 我的页外观对象：仪表盘样式直接选择（默认几何 / 深蓝夜空 / 黑胶唱片）。
+class DashboardStyleTile extends StatelessWidget {
+  const DashboardStyleTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: SettingsService.dashboardStyleNotifier,
+    builder: (context, style, _) => _Row(
+      title: '仪表盘样式',
+      subtitle: '整理页仪表盘图案',
+      trailing: QDropdown<String>(
+        value: style,
+        options: const {'geometry': '默认几何', 'night': '深蓝夜空', 'vinyl': '黑胶唱片'},
+        onChanged: (v) => SettingsService.dashboardStyleNotifier.value = v,
+      ),
+    ),
+  );
+}
+
 /// 我的页应用对象：启动检查更新直接操作。
 class UpdateCheckTile extends StatelessWidget {
   const UpdateCheckTile({super.key});

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置服务：16 个设置项的唯一持有者。
+/// 设置服务：17 个设置项的唯一持有者。
 ///
 /// 界面、扫描服务、备份都从这里读写，不再各自 import main.dart
 /// 拿全局变量。每个设置是一个 [ValueNotifier]，改动自动落盘
@@ -21,6 +21,11 @@ class SettingsService {
   /// 字体：'MiSans' 或 'system'（跟随系统字体）。
   static final ValueNotifier<String> fontFamilyNotifier = ValueNotifier(
     'MiSans',
+  );
+
+  /// 仪表盘样式：'geometry' 默认几何、'night' 深蓝夜空、'vinyl' 黑胶唱片。
+  static final ValueNotifier<String> dashboardStyleNotifier = ValueNotifier(
+    'geometry',
   );
 
   /// 声纹开关（设置页可自由开启）
@@ -99,6 +104,7 @@ class SettingsService {
     'keep_dir',
     'accent_color',
     'font_family',
+    'dashboard_style',
   ];
   static const stringListKeys = ['scan_dirs'];
 
@@ -119,12 +125,13 @@ class SettingsService {
     'theme_mode': 'system',
     'accent_color': '#1687FF',
     'font_family': 'MiSans',
+    'dashboard_style': 'geometry',
     'keep_rule': 'quality',
     'keep_dir': '',
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，16 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，17 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -269,6 +276,10 @@ class SettingsService {
     fontFamilyNotifier.value = prefs.getString('font_family') == 'system'
         ? 'system'
         : 'MiSans';
+    final ds = prefs.getString('dashboard_style');
+    dashboardStyleNotifier.value = (ds == 'night' || ds == 'vinyl')
+        ? ds!
+        : 'geometry';
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
@@ -364,6 +375,11 @@ class SettingsService {
     fontFamilyNotifier.addListener(() {
       SharedPreferences.getInstance().then(
         (p) => p.setString('font_family', fontFamilyNotifier.value),
+      );
+    });
+    dashboardStyleNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setString('dashboard_style', dashboardStyleNotifier.value),
       );
     });
   }
