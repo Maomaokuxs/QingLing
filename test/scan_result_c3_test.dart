@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:song_dedup/models/duplicate_group.dart';
 import 'package:song_dedup/models/song_file.dart';
+import 'package:song_dedup/screens/home_screen.dart';
+import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/ui/qingling_ui.dart';
 import 'package:song_dedup/widgets/group_card.dart';
 
@@ -117,6 +119,72 @@ void main() {
     final title = tester.widget<Text>(find.text('夜色练习曲').first);
     expect(title.maxLines, 2);
     expect(find.text('2 首'), findsWidgets);
+    // 首数胶囊浅中性底深灰字（mock .b-gray），不是深灰底
+    final countBadge = badges.firstWhere((b) => b.text == '2 首');
+    expect(countBadge.bg, const Color(0xFFEDF1F4));
+    expect(countBadge.fg, const Color(0xFF6D7D8B));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('顶部可释放大卡满宽，与搜索行同 16 边距', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final coordinator = ScanCoordinator()
+      ..groups = [
+        DuplicateGroup(
+          key: 'a',
+          displayTitle: '林小满 - 夜色练习曲',
+          reason: '标题/歌手一致',
+          songs: [
+            _song('夜色练习曲', '/m/a.flac', 11600000),
+            _song('夜色练习曲', '/d/a.mp3', 2000000),
+            _song('夜色练习曲', '/d/b.mp3', 800000),
+          ],
+        ),
+      ]
+      ..selections['a'] = {'/d/a.mp3', '/d/b.mp3'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => prism.Theme(
+            data: prism.ThemeData(
+              colorScheme: prism.ColorScheme.fromSeed(
+                seedColor: QTokens.accent,
+                brightness: Brightness.light,
+                style: prism.ColorStyle.tinted,
+              ),
+            ),
+            child: prism.ViewScope(
+              size: const Size(390, 844),
+              isMobile: true,
+              child: prism.MeasureScope(
+                measure: prism.Measure.of(context, 1),
+                child: HomeScreen(coordinator: coordinator),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final card = tester.getRect(
+      find
+          .ancestor(of: find.text('可释放空间'), matching: find.byType(Material))
+          .first,
+    );
+    expect(card.left, 16);
+    expect(card.right, 390 - 16);
+    expect(card.width, 390 - 32);
+    // 顶部收窄：大卡/chips/搜索框高度压缩，不占重复项空间
+    expect(card.height, lessThan(105));
+    expect(tester.getRect(find.byType(QChip).first).height, lessThan(34));
+    expect(tester.getRect(find.byType(QSearch)).height, lessThan(42));
+    final countBadge = tester
+        .widgetList<QBadge>(find.byType(QBadge))
+        .firstWhere((b) => b.text == '3 首');
+    expect(countBadge.bg, const Color(0xFFEDF1F4));
+    expect(countBadge.fg, const Color(0xFF6D7D8B));
     expect(tester.takeException(), isNull);
   });
 }

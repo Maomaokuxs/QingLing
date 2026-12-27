@@ -684,41 +684,51 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 副行带已选与组数。点击弹出曲库统计（原汇总行逻辑保留）。
   Widget _buildStatsLine(ColorScheme scheme) {
     final t = QTokens.of(context);
+    // mock .release 满宽（与搜索框同 16 边距）、26 圆角、1px 细边框；
+    // 高度收窄：内边距与字号压缩，不占重复项空间，总数仍醒目。
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-      child: InkWell(
-        onTap: _showStatsSheet,
-        borderRadius: BorderRadius.circular(26),
-        child: QCard(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '可释放空间',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: t.muted,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: Material(
+        color: t.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(26),
+          side: BorderSide(color: t.cardBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _showStatsSheet,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 11, 18, 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '可释放空间',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                    color: t.muted,
+                  ),
                 ),
-              ),
-              Text(
-                _fmt(totalSelectedBytes),
-                style: TextStyle(
-                  fontSize: 38,
-                  fontWeight: FontWeight.w900,
-                  height: 1.15,
-                  color: t.primary,
+                Text(
+                  _fmt(totalSelectedBytes),
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w900,
+                    height: 1.1,
+                    color: t.primary,
+                  ),
+                  maxLines: 1,
                 ),
-                maxLines: 1,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '已选删除 $totalSelected 首 · 共 ${groups.length} 组 · 移入回收站可恢复',
-                style: TextStyle(fontSize: 13, color: t.muted),
-              ),
-            ],
+                const SizedBox(height: 2),
+                Text(
+                  '已选删除 $totalSelected 首 · 共 ${groups.length} 组 · 移入回收站可恢复',
+                  style: TextStyle(fontSize: 12, height: 1.2, color: t.muted),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -729,7 +739,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildChipRow(ColorScheme scheme) {
     const filters = ['全部', '标题一致', '不同版本'];
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
       child: Row(
         children: [
           for (int i = 0; i < filters.length; i++) ...[
@@ -755,11 +765,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildSearchRow(ColorScheme scheme) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Row(
         children: [
           Expanded(
             child: QSearch(
+              dense: true,
               hint: '搜索歌曲、歌手',
               onChanged: (v) => setState(() => searchQuery = v),
             ),
@@ -826,16 +837,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildResults(ColorScheme scheme, List<DuplicateGroup> list) {
     _maybeFocusGroup(list);
-    // 统计/chips/搜索钉在顶部，不随滚动消失（顶栏已在外层）
+    // 统计/chips/搜索钉在顶部，不随滚动消失（顶栏已在外层）。
+    // stretch：大卡/chips/搜索满宽（默认 center 会按内容收缩变窄）。
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildStatsLine(scheme),
         _buildChipRow(scheme),
         _buildSearchRow(scheme),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
         Expanded(
           child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
             itemCount: list.length,
             itemBuilder: (ctx, i) {
               final g = list[i];
@@ -897,8 +910,8 @@ class _SortMenuButton extends StatelessWidget {
         onTap: () => _showMenu(context),
         customBorder: const CircleBorder(),
         child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Icon(QIcons.sort, color: scheme.onSurfaceVariant),
+          padding: const EdgeInsets.all(7),
+          child: Icon(QIcons.sort, size: 22, color: scheme.onSurfaceVariant),
         ),
       ),
     );

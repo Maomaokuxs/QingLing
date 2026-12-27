@@ -100,8 +100,8 @@ class _GroupCardState extends State<GroupCard> {
                     const SizedBox(width: 6),
                     QBadge(
                       '${group.songs.length} 首',
-                      bg: t.divider.withValues(alpha: 0.6),
-                      fg: t.muted,
+                      bg: t.neutralBadgeBg,
+                      fg: t.neutralBadgeText,
                     ),
                     const Spacer(),
                     _CardMenuButton(

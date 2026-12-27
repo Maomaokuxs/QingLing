@@ -145,6 +145,16 @@ class QTokens {
   Color get badgeBg => accentSoft;
   Color get badgeText => primary;
 
+  /// 中性徽章（mock .b-gray）：浅中性底 + 深灰字，如组头首数。
+  Color get neutralBadgeBg =>
+      dark ? const Color(0xFF2A2E34) : const Color(0xFFEDF1F4);
+  Color get neutralBadgeText =>
+      dark ? const Color(0xFF9AA3AD) : const Color(0xFF6D7D8B);
+
+  /// 大卡细边框（mock .release border #e8ebee）。
+  Color get cardBorder =>
+      dark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE8EBEE);
+
   /// 底部操作条：白卡面 + 细描边，与当前风格一致，不用黑底。
   Color get mini => card;
   Color get miniText => text;
@@ -326,10 +336,14 @@ class QSearch extends StatefulWidget {
     required this.hint,
     this.onChanged,
     this.controller,
+    this.dense = false,
   });
   final String hint;
   final ValueChanged<String>? onChanged;
   final TextEditingController? controller;
+
+  /// 紧凑档：重复页顶部控件收窄高度用。
+  final bool dense;
   @override
   State<QSearch> createState() => _QSearchState();
 }
@@ -378,18 +392,25 @@ class _QSearchState extends State<QSearch> {
           onChanged: widget.onChanged,
           style: TextStyle(fontSize: 14, color: t.text),
           decoration: InputDecoration(
+            isDense: widget.dense,
             hintText: widget.hint,
             hintStyle: TextStyle(fontSize: 14, color: t.muted),
             prefixIcon: Padding(
-              padding: const EdgeInsets.only(left: 17, right: 10),
-              child: Icon(QIcons.search, size: 20, color: t.muted),
+              padding: EdgeInsets.only(left: widget.dense ? 15 : 17, right: 10),
+              child: Icon(
+                QIcons.search,
+                size: widget.dense ? 18 : 20,
+                color: t.muted,
+              ),
             ),
             prefixIconConstraints: const BoxConstraints(
               minWidth: 0,
               minHeight: 0,
             ),
             border: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(vertical: 14),
+            contentPadding: EdgeInsets.symmetric(
+              vertical: widget.dense ? 9 : 14,
+            ),
           ),
         ),
       ),
@@ -675,7 +696,7 @@ class QBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
         color: bg ?? t.badgeBg,
         borderRadius: BorderRadius.circular(999),
@@ -690,7 +711,7 @@ class QBadge extends StatelessWidget {
           Text(
             text,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: FontWeight.w800,
               color: fg ?? t.badgeText,
             ),
@@ -933,7 +954,7 @@ class QChip extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 300),
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
             decoration: BoxDecoration(
               color: selected ? t.accentSoft : t.page,
               borderRadius: BorderRadius.circular(999),
