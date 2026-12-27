@@ -15,7 +15,7 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
   if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => QDialog(
       title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
       content: SingleChildScrollView(
         child: Text(
@@ -107,7 +107,7 @@ Future<void> downloadAndInstallUpdate(
           Navigator.pop(c, p);
         }
       });
-      return AlertDialog(
+      return QDialog(
         title: Text('正在下载 ${info.version}'),
         content: ValueListenableBuilder<double>(
           valueListenable: progressNotifier,

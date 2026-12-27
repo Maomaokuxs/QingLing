@@ -121,7 +121,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   '音质：${s.effectiveQualityLabel} · ${s.formattedBitrate}${s.isFakeLossless ? ' · 疑似假无损（频谱截止 ${(s.spectral!.cutoffHz / 1000).toStringAsFixed(1)}kHz，约 ${s.spectral!.estimatedTrueBitrateKbps}kbps 来源）' : ''}',
                   style: TextStyle(fontSize: 12, color: t.muted),
                 ),
-                const Divider(height: 24),
+                const SizedBox(height: 16),
                 _row('标题', s.title.isNotEmpty ? s.title : '—'),
                 _row('歌手', s.artist.isNotEmpty ? s.artist : '—'),
                 _row('专辑', s.album.isNotEmpty ? s.album : '—'),
@@ -234,7 +234,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       case LyricoEditResult.notInstalled:
         final go = await showDialog<bool>(
           context: context,
-          builder: (c) => AlertDialog(
+          builder: (c) => QDialog(
             title: const Text('未安装 Lyrico'),
             content: const Text('编辑标签、歌词需要安装 Lyrico（开源免费），去 GitHub 下载吗？'),
             actions: [
