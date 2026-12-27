@@ -120,9 +120,10 @@ class QTokens {
   Color get badgeBg => accentSoft;
   Color get badgeText => primary;
 
-  /// 底部操作条（深色块）：浅色模式墨黑、深色模式白，与迷你播放条无关。
-  Color get mini => dark ? const Color(0xFFF2F3F5) : const Color(0xFF15181C);
-  Color get miniText => dark ? const Color(0xFF15181C) : Colors.white;
+  /// 底部操作条：白卡面 + 细描边，与当前风格一致，不用黑底。
+  Color get mini => card;
+  Color get miniText => text;
+  Color get miniBorder => divider;
   Color get miniMuted =>
       dark ? const Color(0xFF5B6672) : const Color(0xFF9AA3AD);
   Color get divider => text.withValues(alpha: dark ? 0.08 : 0.06);
@@ -1254,11 +1255,14 @@ class QDialog extends StatelessWidget {
             ],
             if (actions.isNotEmpty) ...[
               const SizedBox(height: 18),
-              Wrap(
-                alignment: WrapAlignment.end,
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
                 spacing: 8,
                 runSpacing: 8,
-                children: actions,
+                  children: actions,
+                ),
               ),
             ],
           ],

@@ -587,6 +587,7 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                     ),
                   ),
                 ),
+              const SizedBox(height: 18),
               Align(
                 alignment: Alignment.centerLeft,
                 child: QButton(
@@ -877,49 +878,78 @@ class _BackupTileState extends State<BackupTile> {
     }
   }
 
-  Future<void> _onTap() async {
-    if (_busy) return;
-    final action = await showDialog<String>(
-      context: context,
-      builder: (c) => QDialog(
-        title: const Text('备份与恢复'),
-        content: const Text(
-          '备份包含全部设置、忽略分组、导出清单与回收站记录，'
-          '存放在数据目录的备份子目录中。',
-        ),
-        actions: [
-          QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
-          QButton(
-            label: '选择文件恢复',
-            secondary: true,
-            onTap: () => Navigator.pop(c, 'file'),
-          ),
-          QButton(
-            label: '从备份恢复',
-            secondary: true,
-            onTap: () => Navigator.pop(c, 'list'),
-          ),
-          QButton(label: '导出备份', onTap: () => Navigator.pop(c, 'export')),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'export':
-        await _export();
-      case 'list':
-        await _importFromList();
-      case 'file':
-        await _importFromFile();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return _Row(
       title: '备份与恢复',
       subtitle: _busy ? '正在处理…' : '导出或恢复设置、忽略分组、清单与回收站记录',
-      onTap: _onTap,
+      trailing: const QChevron(),
+      onTap: _busy
+          ? null
+          : () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => BackupScreen(
+                  onExport: _export,
+                  onImportList: _importFromList,
+                  onImportFile: _importFromFile,
+                ),
+              ),
+            ),
+    );
+  }
+}
+
+/// 备份与恢复二级页：导出/恢复四入口 + 数据目录，我的页只留入口。
+class BackupScreen extends StatelessWidget {
+  const BackupScreen({
+    super.key,
+    required this.onExport,
+    required this.onImportList,
+    required this.onImportFile,
+  });
+  final Future<void> Function() onExport;
+  final Future<void> Function() onImportList;
+  final Future<void> Function() onImportFile;
+  @override
+  Widget build(BuildContext context) {
+    return QPage(
+      title: '备份与恢复',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        children: [
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('备份'),
+                _Row(
+                  title: '导出备份',
+                  subtitle: '全部设置、忽略分组、导出清单与回收站记录',
+                  onTap: onExport,
+                ),
+                _Row(
+                  title: '从备份恢复',
+                  subtitle: '从数据目录的备份子目录选择',
+                  onTap: onImportList,
+                ),
+                _Row(
+                  title: '选择文件恢复',
+                  subtitle: '从其他位置选择备份 JSON',
+                  onTap: onImportFile,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [const QSection('存放位置'), const DataDirTile()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

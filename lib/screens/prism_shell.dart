@@ -1022,9 +1022,8 @@ class _MinePage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const QSection('备份与恢复'),
+              const QSection('数据'),
               const BackupTile(),
-              const DataDirTile(),
             ],
           ),
         ),
