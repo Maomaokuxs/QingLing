@@ -904,15 +904,37 @@ internal class ScanChannel(private val activity: Activity) {
         }.start()
     }
 
+    /// 歌词文件名模糊匹配分：归一（去符号空格、转小写）后相等最高，
+    /// 互为前缀次之（短边至少 4 字符防误配），其余 0。
+    private fun lrcMatchScore(audioBase: String, lrcBase: String): Int {
+        fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+        val a = norm(audioBase)
+        val l = norm(lrcBase)
+        if (a.isEmpty() || l.isEmpty()) return 0
+        if (a == l) return 1000 + l.length
+        val short = minOf(a.length, l.length)
+        if (short >= 4 && (a.startsWith(l) || l.startsWith(a))) return short
+        return 0
+    }
+
     private fun doLyricsText(id: Long, path: String): String? {
-        // 1. 同目录同名 .lrc（大小写两种扩展名都试）
+        // 1. 同目录 .lrc：先同名，再模糊匹配（音频名带 _320k/_假无损
+        // 等后缀、歌词名与音频名符号差异如 & 与 _，归一后互为前缀）。
         try {
-            val dot = path.lastIndexOf('.')
-            val base = if (dot > 0) path.substring(0, dot) else path
-            for (ext in listOf(".lrc", ".LRC")) {
-                val f = File(base + ext)
+            val audio = File(path)
+            val dir = audio.parentFile
+            val base = audio.nameWithoutExtension
+            val exact = listOf(File(dir, "$base.lrc"), File(dir, "$base.LRC"))
+            val fuzzy = dir?.listFiles()
+                ?.filter { it.isFile && it.extension.equals("lrc", true) }
+                ?.map { it to lrcMatchScore(base, it.nameWithoutExtension) }
+                ?.filter { it.second > 0 }
+                ?.sortedByDescending { it.second }
+                ?.map { it.first }
+                ?: emptyList()
+            for (f in exact + fuzzy) {
                 if (f.isFile && f.length() in 1..2_000_000) {
-                    val text = decodeText(f.readBytes())
+                    val text = try { decodeText(f.readBytes()) } catch (_: Exception) { null }
                     if (!text.isNullOrBlank()) return text
                 }
             }

@@ -24,6 +24,15 @@ void main() {
     expect(lines.first.time, isNull);
   });
 
+  test('逐字时间戳一行只取首戳拼接', () {
+    final lines = LyricsService.parseLrc(
+      '[00:01.516]1376[00:01.753] - [00:02.001]ANU\n[00:05.000]下一行\n',
+    );
+    expect(lines.length, 2);
+    expect(lines.first.text, '1376 - ANU');
+    expect(lines.first.time, const Duration(milliseconds: 1516));
+  });
+
   test('当前行下标', () {
     final lines = LyricsService.parseLrc('[00:10]a\n[00:20]b\n[00:30]c');
     expect(LyricsService.currentIndex(lines, const Duration(seconds: 5)), -1);

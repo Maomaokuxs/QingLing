@@ -28,16 +28,12 @@ class HomeScreen extends StatefulWidget {
   /// 页内触发重扫时退回整理页原地扫描；为空（旧入口）才本页扫。
   final VoidCallback? onRescanInOrganize;
 
-  /// 嵌入整理页下方展开（无独立页标题/返回），底部操作随列表走。
-  final bool embedded;
-
   /// 要定位到的重复组 key（详情页重复检查跳组）。
   final String? focusGroupKey;
   const HomeScreen({
     super.key,
     this.coordinator,
     this.onRescanInOrganize,
-    this.embedded = false,
     this.focusGroupKey,
   });
   @override
@@ -694,60 +690,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final list = filtered;
-    if (widget.embedded) {
-      _maybeFocusGroup(list);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (scanning)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
-              child: Text(
-                '正在扫描，扫完重复列表在这里展开…',
-                style: TextStyle(color: QTokens.of(context).muted),
-              ),
-            )
-          else if (groups.isEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
-              child: Text(
-                '没有重复项目，曲库很干净',
-                style: TextStyle(color: QTokens.of(context).muted),
-              ),
-            )
-          else ...[
-            _buildStatsLine(scheme),
-            _buildChipRow(scheme),
-            _buildSearchRow(scheme),
-            const SizedBox(height: 8),
-            for (final g in list)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 0),
-                child: GroupCard(
-                  key: _groupKeys.putIfAbsent(g.key, () => GlobalKey()),
-                  group: g,
-                  selectedPaths: selections[g.key] ?? {},
-                  onToggle: (song, v) => _toggle(song, g.key, v),
-                  onSelectWorst: () => coordinator.selectWorst(g),
-                  onInvert: () => coordinator.invertSelection(g),
-                  onIgnore: () => _ignoreGroup(g),
-                  onShowDetails: (song) => _showDetailsSheet(song),
-                  playingPath: _playingPath,
-                  playProgress: _playProgress,
-                  onPreview: _togglePreview,
-                  onCompare: () => _showCompareSheet(g),
-                  freeBytes: coordinator.freeBytesOf(g),
-                  hasCover: coordinator.hasCoverMap,
-                  hasLyrics: coordinator.hasLyricsMap,
-                  multiSelectMode: multiSelectMode,
-                  onEnterMultiSelect: _enterMultiSelect,
-                ),
-              ),
-            _buildBottomBar(scheme),
-          ],
-        ],
-      );
-    }
     // 返回直接回上级整理页；多选时先退多选。
     // 不再拦截返回清结果停在旧扫描空页。
     return PopScope(
@@ -995,6 +937,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildResults(ColorScheme scheme, List<DuplicateGroup> list) {
+    _maybeFocusGroup(list);
     // 统计/chips/搜索钉在顶部，不随滚动消失（顶栏已在外层）
     return Column(
       children: [
@@ -1010,7 +953,7 @@ class _HomeScreenState extends State<HomeScreen> {
               final g = list[i];
               final sel = selections[g.key] ?? {};
               return GroupCard(
-                key: ValueKey(g.key),
+                key: _groupKeys.putIfAbsent(g.key, () => GlobalKey()),
                 group: g,
                 selectedPaths: sel,
                 onToggle: (s, v) => _toggle(s, g.key, v),

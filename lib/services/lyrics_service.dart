@@ -68,6 +68,27 @@ class LyricsService {
         plain.add(LyricLine(null, line));
         continue;
       }
+      // 逐字时间戳：[00:01.000]词[00:01.200]词… 一行内多个戳且
+      // 戳间有文字，整行只取首戳、文字拼接，避免同行重复多遍。
+      if (matches.length > 1) {
+        final segments = line.split(stamp);
+        final between = segments.sublist(1, segments.length - 1);
+        if (between.any((e) => e.trim().isNotEmpty)) {
+          final text = segments.skip(1).join().trim();
+          if (text.isEmpty) continue;
+          final m = matches.first;
+          final min = int.parse(m.group(1)!);
+          final sec = int.parse(m.group(2)!);
+          final frac = m.group(3) ?? '0';
+          final ms = int.parse(frac.padRight(3, '0').substring(0, 3));
+          final total = ((min * 60 + sec) * 1000 + ms - offsetMs).clamp(
+            0,
+            1 << 62,
+          );
+          timed.add(LyricLine(Duration(milliseconds: total), text));
+          continue;
+        }
+      }
       final content = line.replaceAll(stamp, '').trim();
       if (content.isEmpty) continue;
       for (final m in matches) {

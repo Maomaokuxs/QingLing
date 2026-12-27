@@ -34,7 +34,6 @@ class _PrismShellState extends State<PrismShell> {
   final coordinator = ScanCoordinator();
   final _pageController = PageController();
   int _tab = 0;
-  String? _focusGroupKey;
   bool _hasMini = PlayerService.instance.current != null;
 
   void _playerChanged() {
@@ -111,25 +110,11 @@ class _PrismShellState extends State<PrismShell> {
               _KeepAlivePage(
                 child: _LibraryPage(
                   coordinator: coordinator,
-                  onOpenDecisionGroup: (key) {
-                    setState(() {
-                      _focusGroupKey = key;
-                      _tab = 1;
-                    });
-                    _pageController.animateToPage(
-                      1,
-                      duration: const Duration(milliseconds: 420),
-                      curve: Curves.easeOutCubic,
-                    );
-                  },
+                  onOpenDecisionGroup: (key) =>
+                      _pushDecision(context, coordinator, focusGroupKey: key),
                 ),
               ),
-              _KeepAlivePage(
-                child: _OrganizePage(
-                  coordinator: coordinator,
-                  focusGroupKey: _focusGroupKey,
-                ),
-              ),
+              _KeepAlivePage(child: _OrganizePage(coordinator: coordinator)),
               _KeepAlivePage(child: _MinePage(coordinator: coordinator)),
             ],
           ),
@@ -191,6 +176,28 @@ double _pageBottomInset() => PlayerService.instance.current == null ? 104 : 182;
 
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+/// 重复歌曲二级页：开始整理/待处理/详情跳组都进这里，
+/// 一级整理页不展开结果列表。页内重扫退回整理页原地扫描。
+void _pushDecision(
+  BuildContext context,
+  ScanCoordinator coordinator, {
+  String? focusGroupKey,
+}) {
+  Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (ctx) => HomeScreen(
+        coordinator: coordinator,
+        focusGroupKey: focusGroupKey,
+        onRescanInOrganize: () {
+          Navigator.pop(ctx);
+          coordinator.scan();
+        },
+      ),
+    ),
+  );
+}
 
 /// 播放页进入自下而上滑入，收回向下退出。
 void _pushPlayer(BuildContext context) {
@@ -591,50 +598,9 @@ class _LibraryPageState extends State<_LibraryPage>
 
 // ---------------- 整理（仪表盘） ----------------
 
-class _OrganizePage extends StatefulWidget {
-  const _OrganizePage({required this.coordinator, this.focusGroupKey});
+class _OrganizePage extends StatelessWidget {
+  const _OrganizePage({required this.coordinator});
   final ScanCoordinator coordinator;
-  final String? focusGroupKey;
-  @override
-  State<_OrganizePage> createState() => _OrganizePageState();
-}
-
-class _OrganizePageState extends State<_OrganizePage> {
-  bool _showDecision = false;
-  final _scroll = ScrollController();
-  final _decisionKey = GlobalKey();
-
-  ScanCoordinator get coordinator => widget.coordinator;
-
-  @override
-  void didUpdateWidget(_OrganizePage old) {
-    super.didUpdateWidget(old);
-    if (widget.focusGroupKey != null &&
-        widget.focusGroupKey != old.focusGroupKey) {
-      setState(() => _showDecision = true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  void _expandDecision() {
-    setState(() => _showDecision = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = _decisionKey.currentContext;
-      if (ctx != null) {
-        Scrollable.ensureVisible(
-          ctx,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeOutCubic,
-          alignment: 0.05,
-        );
-      }
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -647,7 +613,6 @@ class _OrganizePageState extends State<_OrganizePage> {
         .where((s) => s.isFakeLossless)
         .length;
     return ListView(
-      controller: _scroll,
       padding: EdgeInsets.fromLTRB(
         20,
         MediaQuery.paddingOf(context).top + 20,
@@ -779,27 +744,50 @@ class _OrganizePageState extends State<_OrganizePage> {
                             ],
                           ),
                           const SizedBox(height: 13),
-                          SizedBox(
-                            width: double.infinity,
-                            child: QButton(
-                              label: coordinator.scanning ? '扫描中' : '开始整理',
-                              bgOverride: night
-                                  ? Colors.white
-                                  : vinyl
-                                  ? const Color(0xFF17212B)
-                                  : null,
-                              fgOverride: night
-                                  ? const Color(0xFF0E4D8F)
-                                  : vinyl
-                                  ? Colors.white
-                                  : null,
-                              onTap: coordinator.scanning
-                                  ? null
-                                  : () {
-                                      setState(() => _showDecision = true);
-                                      coordinator.scan();
-                                    },
-                            ),
+                          // 原分工：开始整理不扫描、进重复歌曲二级页；
+                          // 重新扫描原地查曲库，扫完停在整理页。
+                          Row(
+                            children: [
+                              Expanded(
+                                child: QButton(
+                                  label: '开始整理',
+                                  bgOverride: night
+                                      ? Colors.white
+                                      : vinyl
+                                      ? const Color(0xFF17212B)
+                                      : null,
+                                  fgOverride: night
+                                      ? const Color(0xFF0E4D8F)
+                                      : vinyl
+                                      ? Colors.white
+                                      : null,
+                                  onTap: coordinator.scanning
+                                      ? null
+                                      : () =>
+                                            _pushDecision(context, coordinator),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: QButton(
+                                  label: coordinator.scanning ? '扫描中' : '重新扫描',
+                                  secondary: true,
+                                  bgOverride: night
+                                      ? Colors.white.withValues(alpha: 0.18)
+                                      : vinyl
+                                      ? const Color(0xFFEEF3F8)
+                                      : null,
+                                  fgOverride: night
+                                      ? Colors.white
+                                      : vinyl
+                                      ? const Color(0xFF17212B)
+                                      : null,
+                                  onTap: coordinator.scanning
+                                      ? null
+                                      : coordinator.scan,
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -837,7 +825,9 @@ class _OrganizePageState extends State<_OrganizePage> {
                     title: '重复歌曲',
                     subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
                     trailing: const QChevron(),
-                    onTap: coordinator.scanning ? null : _expandDecision,
+                    onTap: coordinator.scanning
+                        ? null
+                        : () => _pushDecision(context, coordinator),
                   ),
                 if (fakeCount > 0)
                   QRow(
@@ -848,24 +838,11 @@ class _OrganizePageState extends State<_OrganizePage> {
                     title: '假无损检测',
                     subtitle: '$fakeCount 首疑似转制 FLAC',
                     trailing: const QChevron(),
-                    onTap: coordinator.scanning ? null : _expandDecision,
+                    onTap: coordinator.scanning
+                        ? null
+                        : () => _pushDecision(context, coordinator),
                   ),
               ],
-            ),
-          ),
-        ],
-        if (_showDecision) ...[
-          const SizedBox(height: 14),
-          KeyedSubtree(
-            key: _decisionKey,
-            child: HomeScreen(
-              coordinator: coordinator,
-              embedded: true,
-              focusGroupKey: widget.focusGroupKey,
-              onRescanInOrganize: () {
-                setState(() => _showDecision = true);
-                coordinator.scan();
-              },
             ),
           ),
         ],
@@ -1458,43 +1435,54 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             ],
           ),
           const SizedBox(height: 20),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: t.card,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: _lyrics.isEmpty
-                ? Text('暂无歌词', style: TextStyle(color: t.muted, fontSize: 15))
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final i in [
-                        lyricIndex,
-                        lyricIndex + 1,
-                        lyricIndex + 2,
-                      ])
-                        if (i >= 0 && i < _lyrics.length)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Text(
-                              _lyrics[i].text,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: i == lyricIndex
-                                  ? TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w900,
-                                      color: t.text,
-                                    )
-                                  : TextStyle(color: t.muted, fontSize: 15),
+          // 歌词区填满标题以下、控制条以上的整块中间区域。
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: t.card,
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: _lyrics.isEmpty
+                  ? Center(
+                      child: Text(
+                        '暂无歌词',
+                        style: TextStyle(color: t.muted, fontSize: 15),
+                      ),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (final i in [
+                          lyricIndex - 2,
+                          lyricIndex - 1,
+                          lyricIndex,
+                          lyricIndex + 1,
+                          lyricIndex + 2,
+                          lyricIndex + 3,
+                        ])
+                          if (i >= 0 && i < _lyrics.length)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Text(
+                                _lyrics[i].text,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: i == lyricIndex
+                                    ? TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w900,
+                                        color: t.text,
+                                      )
+                                    : TextStyle(color: t.muted, fontSize: 15),
+                              ),
                             ),
-                          ),
-                    ],
-                  ),
+                      ],
+                    ),
+            ),
           ),
-          const Spacer(),
         ],
       );
     }
@@ -1551,7 +1539,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
               : ListView.builder(
                   controller: _lyricScroll,
                   physics: const ClampingScrollPhysics(),
-                  padding: const EdgeInsets.symmetric(vertical: 120),
+                  padding: const EdgeInsets.symmetric(vertical: 24),
                   itemCount: _lyrics.length,
                   itemBuilder: (context, i) => SizedBox(
                     height: _lyricRowHeight,
