@@ -59,7 +59,6 @@ class _HomeScreenState extends State<HomeScreen> {
   String searchQuery = '';
   String sortBy = 'count'; // count | size | free
   String reasonFilter = '全部'; // 全部 | 标题一致 | 不同版本
-  bool multiSelectMode = false; // 长按进入的多选模式
   final _groupKeys = <String, GlobalKey>{};
   String? _focusedKey;
 
@@ -336,18 +335,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _toggle(SongFile s, String key, bool v) {
-    // 点复选框选中时自动进入多选模式；取消选中不退出
-    if (v && !multiSelectMode) setState(() => multiSelectMode = true);
+    // 左侧复选框即多选，无独立多选模式
     coordinator.toggleSelection(s, key, v);
-  }
-
-  /// 长按进入多选模式
-  void _enterMultiSelect() {
-    if (!multiSelectMode) setState(() => multiSelectMode = true);
-  }
-
-  void _exitMultiSelect() {
-    if (multiSelectMode) setState(() => multiSelectMode = false);
   }
 
   Future<void> _ignoreGroup(DuplicateGroup g) async {
@@ -643,33 +632,25 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final list = filtered;
-    // 返回直接回上级整理页；多选时先退多选。
-    // 不再拦截返回清结果停在旧扫描空页。
-    return PopScope(
-      canPop: !multiSelectMode,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (multiSelectMode) _exitMultiSelect();
-      },
-      child: QPage(
-        title: '重复歌曲',
-        actions: [
-          QIconButton(
-            icon: QIcons.recycle,
-            tooltip: '回收站',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const TrashScreen()),
-            ),
+    // 返回直接回上级整理页，不拦截。
+    return QPage(
+      title: '重复歌曲',
+      actions: [
+        QIconButton(
+          icon: QIcons.recycle,
+          tooltip: '回收站',
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const TrashScreen()),
           ),
-        ],
-        bottom: (groups.isEmpty || scanning) ? null : _buildBottomBar(scheme),
-        child: scanning
-            ? _buildScanning()
-            : groups.isEmpty
-            ? _buildEmpty(scheme)
-            : _buildResults(scheme, list),
-      ),
+        ),
+      ],
+      bottom: (groups.isEmpty || scanning) ? null : _buildBottomBar(scheme),
+      child: scanning
+          ? _buildScanning()
+          : groups.isEmpty
+          ? _buildEmpty(scheme)
+          : _buildResults(scheme, list),
     );
   }
 
@@ -699,81 +680,56 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// 顶部汇总三卡（C3）：组数 / 已选 / 可释放总数，可释放只此一处。
-  /// 点击弹出曲库统计（原汇总行逻辑保留）。
+  /// 顶部大卡（v7 V1）：可释放总数醒目只此一处，
+  /// 副行带已选与组数。点击弹出曲库统计（原汇总行逻辑保留）。
   Widget _buildStatsLine(ColorScheme scheme) {
     final t = QTokens.of(context);
-    Widget sum(String value, String label, {bool accent = false}) {
-      return Expanded(
-        flex: accent ? 3 : 2,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: InkWell(
+        onTap: _showStatsSheet,
+        borderRadius: BorderRadius.circular(26),
         child: QCard(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          padding: const EdgeInsets.all(20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                value,
-                style: t.statNumber.copyWith(
-                  color: accent ? t.primary : t.text,
+                '可释放空间',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: t.muted,
+                ),
+              ),
+              Text(
+                _fmt(totalSelectedBytes),
+                style: TextStyle(
+                  fontSize: 38,
+                  fontWeight: FontWeight.w900,
+                  height: 1.15,
+                  color: t.primary,
                 ),
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
-              const SizedBox(height: 2),
-              Text(label, style: TextStyle(fontSize: 13, color: t.muted)),
+              const SizedBox(height: 4),
+              Text(
+                '已选删除 $totalSelected 首 · 共 ${groups.length} 组 · 移入回收站可恢复',
+                style: TextStyle(fontSize: 13, color: t.muted),
+              ),
             ],
           ),
-        ),
-      );
-    }
-
-    return InkWell(
-      onTap: _showStatsSheet,
-      borderRadius: BorderRadius.circular(20),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-        child: Row(
-          children: [
-            sum('${groups.length} 组', '重复组'),
-            const SizedBox(width: 10),
-            sum('$totalSelected 首', '已选删除'),
-            const SizedBox(width: 10),
-            sum('可释放 ${_fmt(totalSelectedBytes)}', '移入回收站可恢复', accent: true),
-          ],
         ),
       ),
     );
   }
 
-  /// 标签排：普通模式=筛选 chips；多选模式=智能选中/清空/退出多选（同一样式）
+  /// 标签排：筛选 chips；有已选时尾随清空（复选框即多选）
   Widget _buildChipRow(ColorScheme scheme) {
-    if (multiSelectMode) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        child: Row(
-          children: [
-            QChip(
-              label: '智能选中',
-              selected: true,
-              onTap: coordinator.smartSelect,
-            ),
-            const SizedBox(width: 8),
-            QChip(
-              label: '清空',
-              selected: false,
-              enabled: totalSelected > 0,
-              onTap: coordinator.clearSelections,
-            ),
-            const SizedBox(width: 8),
-            QChip(label: '退出多选', selected: false, onTap: _exitMultiSelect),
-          ],
-        ),
-      );
-    }
     const filters = ['全部', '标题一致', '不同版本'];
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: Row(
         children: [
           for (int i = 0; i < filters.length; i++) ...[
@@ -782,6 +738,14 @@ class _HomeScreenState extends State<HomeScreen> {
               label: filters[i],
               selected: reasonFilter == filters[i],
               onTap: () => setState(() => reasonFilter = filters[i]),
+            ),
+          ],
+          if (totalSelected > 0) ...[
+            const SizedBox(width: 8),
+            QChip(
+              label: '清空',
+              selected: false,
+              onTap: coordinator.clearSelections,
             ),
           ],
         ],
@@ -824,23 +788,23 @@ class _HomeScreenState extends State<HomeScreen> {
             borderRadius: BorderRadius.circular(28),
           ),
           child: Row(
-          children: [
-            Expanded(
-              child: QButton(
-                label: '智能选中',
-                secondary: true,
-                onTap: coordinator.smartSelect,
+            children: [
+              Expanded(
+                child: QButton(
+                  label: '智能选中',
+                  secondary: true,
+                  onTap: coordinator.smartSelect,
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              flex: 2,
-              child: QButton(
-                // 可释放只在顶部汇总统计总数，底栏不重复
-                label: '删除已选 $totalSelected 首',
-                onTap: totalSelected > 0 ? _confirmDelete : null,
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 2,
+                child: QButton(
+                  // 可释放只在顶部汇总统计总数，底栏不重复
+                  label: '删除已选 $totalSelected 首',
+                  onTap: totalSelected > 0 ? _confirmDelete : null,
+                ),
               ),
-            ),
             ],
           ),
         ),
@@ -892,8 +856,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 freeBytes: coordinator.freeBytesOf(g),
                 hasCover: coordinator.hasCoverMap,
                 hasLyrics: coordinator.hasLyricsMap,
-                multiSelectMode: multiSelectMode,
-                onEnterMultiSelect: _enterMultiSelect,
               );
             },
           ),

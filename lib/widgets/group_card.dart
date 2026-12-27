@@ -4,10 +4,11 @@ import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../ui/qingling_ui.dart';
 
-/// 重复组（扫描结果页 C3 样式）：
-/// 组头在白卡外：歌名 + 带色原因徽章；白底列表统一不整段染色，
+/// 重复组（扫描结果页 v7 V1 样式）：
+/// 组头在白卡外：组名两行完整可读，下行带色原因徽章 + 首数徽章；
+/// 白底列表统一不整段染色，选中行不染底，左侧复选框即多选。
 /// 确定组勾选圈与徽章走高亮色（蓝），需确认组（noAutoSelect）走黄色。
-/// 无组别说明句；可释放只在页面顶部汇总统计总数，本卡不显示。
+/// 无组别说明句；可释放只在页面顶部大卡统计总数，本卡不显示。
 /// 组内歌曲多时默认收起只显示前 3 首，避免长组把页面拉得过长。
 class GroupCard extends StatefulWidget {
   final DuplicateGroup group;
@@ -25,10 +26,6 @@ class GroupCard extends StatefulWidget {
   final Map<String, bool> hasCover;
   final Map<String, bool> hasLyrics;
 
-  /// 多选模式：卡片描边加深，点歌曲行直接切换勾选
-  final bool multiSelectMode;
-  final VoidCallback onEnterMultiSelect;
-
   const GroupCard({
     super.key,
     required this.group,
@@ -45,8 +42,6 @@ class GroupCard extends StatefulWidget {
     required this.freeBytes,
     this.hasCover = const {},
     this.hasLyrics = const {},
-    this.multiSelectMode = false,
-    required this.onEnterMultiSelect,
   });
 
   @override
@@ -74,77 +69,84 @@ class _GroupCardState extends State<GroupCard> {
         .where((s) => widget.selectedPaths.contains(s.path))
         .length;
 
-    return GestureDetector(
-      onLongPress: widget.onEnterMultiSelect,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 组头：歌名 + 带色原因徽章（确定蓝 / 需确认黄），无说明句
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 0, 9),
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      group.displayTitle,
-                      style: t.titleLg.copyWith(fontWeight: FontWeight.w900),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 组头：组名两行可读，下行原因徽章 + 首数，菜单靠右
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 0, 9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  group.displayTitle,
+                  style: t.titleLg.copyWith(
+                    fontWeight: FontWeight.w900,
+                    height: 1.35,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    QBadge(
+                      group.reason,
+                      bg: group.noAutoSelect ? _amberBg : null,
+                      fg: group.noAutoSelect ? _amberText : null,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  QBadge(
-                    group.reason,
-                    bg: group.noAutoSelect ? _amberBg : null,
-                    fg: group.noAutoSelect ? _amberText : null,
-                  ),
-                  const Spacer(),
-                  _CardMenuButton(
-                    onSelectWorst: widget.onSelectWorst,
-                    onInvert: widget.onInvert,
-                    onIgnore: widget.onIgnore,
-                    onCompare: widget.onCompare,
-                  ),
-                ],
-              ),
-            ),
-            QCard(
-              fill: widget.multiSelectMode ? t.selected : null,
-              padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var i = 0; i < songs.length; i++) ...[
-                    if (i > 0)
-                      Divider(height: 1, thickness: 1, color: t.divider),
-                    _buildSongRow(context, scheme, songs[i]),
+                    const SizedBox(width: 6),
+                    QBadge(
+                      '${group.songs.length} 首',
+                      bg: t.divider.withValues(alpha: 0.6),
+                      fg: t.muted,
+                    ),
+                    const Spacer(),
+                    _CardMenuButton(
+                      onSelectWorst: widget.onSelectWorst,
+                      onInvert: widget.onInvert,
+                      onIgnore: widget.onIgnore,
+                      onCompare: widget.onCompare,
+                    ),
                   ],
-                  if (!_expanded && group.songs.length > _collapsedCount)
-                    Center(
-                      child: QButton(
-                        label:
-                            '展开全部 ${group.songs.length} 首（已选 $selectedInGroup）',
-                        icon: QIcons.expandMore,
-                        secondary: true,
-                        onTap: () => setState(() => _expanded = true),
-                      ),
-                    )
-                  else if (_expanded && group.songs.length > _collapsedCount)
-                    Center(
-                      child: QButton(
-                        label: '收起',
-                        icon: QIcons.expandLess,
-                        secondary: true,
-                        onTap: () => setState(() => _expanded = false),
-                      ),
-                    ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+          QCard(
+            padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < songs.length; i++) ...[
+                  if (i > 0) Divider(height: 1, thickness: 1, color: t.divider),
+                  _buildSongRow(context, scheme, songs[i]),
+                ],
+                if (!_expanded && group.songs.length > _collapsedCount)
+                  Center(
+                    child: QButton(
+                      label:
+                          '展开全部 ${group.songs.length} 首（已选 $selectedInGroup）',
+                      icon: QIcons.expandMore,
+                      secondary: true,
+                      onTap: () => setState(() => _expanded = true),
+                    ),
+                  )
+                else if (_expanded && group.songs.length > _collapsedCount)
+                  Center(
+                    child: QButton(
+                      label: '收起',
+                      icon: QIcons.expandLess,
+                      secondary: true,
+                      onTap: () => setState(() => _expanded = false),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -154,48 +156,59 @@ class _GroupCardState extends State<GroupCard> {
     final checked = widget.selectedPaths.contains(s.path);
     final isBest = s.path == widget.group.best.path;
     final playing = widget.playingPath == s.path;
-    // C3：勾选圈颜色分档，确定组高亮色、需确认组黄
+    // 勾选圈颜色分档，确定组高亮色、需确认组黄；选中行不染底
     final tierColor = widget.group.noAutoSelect ? _amber : t.primary;
 
     void toggle() => widget.onToggle(s, !checked);
 
     return GestureDetector(
-      onLongPress: () {
-        widget.onEnterMultiSelect();
-        if (!checked) widget.onToggle(s, true);
-      },
       onTap: toggle,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 14),
         color: Colors.transparent,
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            QCheckbox(checked: checked, onTap: toggle, color: tierColor),
-            const SizedBox(width: 13),
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: QCheckbox(
+                checked: checked,
+                onTap: toggle,
+                color: tierColor,
+              ),
+            ),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  // 歌名两行完整可读，徽章与大小下移不占名字宽度
                   Text(
-                    '${s.displayName} · ${s.extension.toUpperCase()}',
+                    s.displayName,
                     style: TextStyle(
-                      fontSize: 15,
+                      fontSize: 15.5,
                       fontWeight: FontWeight.w700,
+                      height: 1.4,
                       color: t.text,
                     ),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     [
                       if (s.artist.isNotEmpty) s.artist,
-                      s.formattedBitrate,
+                      if (s.album.isNotEmpty) s.album,
+                      '${s.extension.toUpperCase()} ${s.formattedBitrate}',
                       s.formattedDuration,
                     ].join(' · '),
-                    style: TextStyle(fontSize: 13, color: t.muted),
-                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: t.muted,
+                      height: 1.4,
+                    ),
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
@@ -207,29 +220,45 @@ class _GroupCardState extends State<GroupCard> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (s.isFakeLossless ||
-                      widget.hasCover[s.path] == true ||
-                      widget.hasLyrics[s.path] == true)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (s.isFakeLossless)
-                            QBadge('疑似假无损', icon: QIcons.warning),
-                          if (widget.hasCover[s.path] == true)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 6),
-                              child: QBadge('封面', icon: QIcons.image),
-                            ),
-                          if (widget.hasLyrics[s.path] == true)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 6),
-                              child: QBadge('歌词', icon: QIcons.lyrics),
-                            ),
-                        ],
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      if (isBest)
+                        const QBadge('建议保留')
+                      else if (checked)
+                        QBadge(
+                          '已选删除',
+                          bg: t.danger.withValues(alpha: 0.12),
+                          fg: t.danger,
+                        ),
+                      if (s.isFakeLossless) ...[
+                        const SizedBox(width: 6),
+                        QBadge('疑似假无损', icon: QIcons.warning),
+                      ],
+                      if (widget.hasCover[s.path] == true) ...[
+                        const SizedBox(width: 6),
+                        QBadge('封面', icon: QIcons.image),
+                      ],
+                      if (widget.hasLyrics[s.path] == true) ...[
+                        const SizedBox(width: 6),
+                        QBadge('歌词', icon: QIcons.lyrics),
+                      ],
+                      const Spacer(),
+                      Text(
+                        s.formattedSize,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: t.text.withValues(alpha: 0.8),
+                        ),
                       ),
-                    ),
+                      QIconButton(
+                        icon: playing ? QIcons.stop : QIcons.play,
+                        onTap: () => widget.onPreview(s),
+                        tooltip: playing ? '停止试听' : '试听 10 秒',
+                      ),
+                    ],
+                  ),
                   if (playing)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
@@ -240,30 +269,6 @@ class _GroupCardState extends State<GroupCard> {
                     ),
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            if (isBest)
-              const QBadge('建议保留')
-            else if (checked)
-              QBadge(
-                '已选删除',
-                bg: t.danger.withValues(alpha: 0.12),
-                fg: t.danger,
-              ),
-            const SizedBox(width: 8),
-            Text(
-              s.formattedSize,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w800,
-                color: t.text.withValues(alpha: 0.8),
-              ),
-            ),
-            // 试听
-            QIconButton(
-              icon: playing ? QIcons.stop : QIcons.play,
-              onTap: () => widget.onPreview(s),
-              tooltip: playing ? '停止试听' : '试听 10 秒',
             ),
           ],
         ),

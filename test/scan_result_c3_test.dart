@@ -54,11 +54,10 @@ GroupCard _card(DuplicateGroup g, Set<String> sel) => GroupCard(
   onPreview: (_) {},
   onCompare: () {},
   freeBytes: 1234567,
-  onEnterMultiSelect: () {},
 );
 
 void main() {
-  testWidgets('C3 确定组蓝圈蓝徽章，需确认组黄圈黄徽章，无可释放与说明句', (tester) async {
+  testWidgets('V1 确定组蓝圈蓝徽章，需确认组黄圈黄徽章，无可释放与说明句', (tester) async {
     final certain = DuplicateGroup(
       key: 'a',
       displayTitle: '夜色练习曲',
@@ -114,6 +113,10 @@ void main() {
     expect(find.textContaining('只是相像'), findsNothing);
     expect(find.text('建议保留'), findsWidgets);
     expect(find.text('已选删除'), findsOneWidget);
+    // 组名/歌名两行可读，首数徽章在组头
+    final title = tester.widget<Text>(find.text('夜色练习曲').first);
+    expect(title.maxLines, 2);
+    expect(find.text('2 首'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 }
