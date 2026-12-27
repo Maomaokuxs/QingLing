@@ -258,7 +258,17 @@ class _Row extends StatelessWidget {
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
-  const _Row({required this.title, this.subtitle, this.trailing, this.onTap});
+
+  /// 整行靠行尾控件操作（开关/下拉/分段/按钮）时整行也要膨大；
+  /// 不传时有行尾控件即默认膨大。
+  final bool? pressable;
+  const _Row({
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    this.onTap,
+    this.pressable,
+  });
 
   IconData get _icon => switch (title) {
     '扫描范围' => QIcons.radar,
@@ -293,6 +303,7 @@ class _Row extends StatelessWidget {
     subtitle: subtitle,
     trailing: trailing ?? (onTap != null ? const QChevron() : null),
     onTap: onTap,
+    pressable: pressable ?? trailing != null,
   );
 }
 
@@ -1007,7 +1018,7 @@ class AccentColorTile extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const _Row(title: '高亮色', subtitle: '点色点全界面跟随'),
+      const _Row(title: '高亮色', subtitle: '点色点全界面跟随', pressable: true),
       const Padding(
         padding: EdgeInsets.fromLTRB(12, 2, 12, 14),
         child: QAccentDots(),

@@ -572,6 +572,7 @@ class QRow extends StatelessWidget {
     this.onTap,
     this.selected = false,
     this.titleColor,
+    this.pressable = false,
   });
   final Widget? leading;
   final String title;
@@ -580,6 +581,10 @@ class QRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool selected;
   final Color? titleColor;
+
+  /// 整行无 onTap、靠行尾开关/下拉/分段操作的选项行：
+  /// 也走 QPress 膨大，点按手感与可点行一致。
+  final bool pressable;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -622,13 +627,15 @@ class QRow extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null) return row;
+    if (onTap == null && !pressable) return row;
     return QPress(
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: row,
-      ),
+      child: onTap == null
+          ? row
+          : GestureDetector(
+              onTap: onTap,
+              behavior: HitTestBehavior.opaque,
+              child: row,
+            ),
     );
   }
 }
@@ -1570,48 +1577,50 @@ Future<T?> qShowMenu<T>(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (final e in items)
-                            InkWell(
-                              onTap: () =>
-                                  Navigator.pop(dialogContext, e.value),
-                              borderRadius: BorderRadius.circular(
-                                QTokens.menuItemRadius,
-                              ),
-                              child: Container(
-                                height: 48,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
+                            QPress(
+                              child: InkWell(
+                                onTap: () =>
+                                    Navigator.pop(dialogContext, e.value),
+                                borderRadius: BorderRadius.circular(
+                                  QTokens.menuItemRadius,
                                 ),
-                                decoration: BoxDecoration(
-                                  color: e.selected
-                                      ? t.accentSofter
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(
-                                    QTokens.menuItemRadius,
+                                child: Container(
+                                  height: 48,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
                                   ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        e.label,
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w800,
-                                          color: e.danger
-                                              ? t.danger
-                                              : e.selected
-                                              ? t.primary
-                                              : t.text,
+                                  decoration: BoxDecoration(
+                                    color: e.selected
+                                        ? t.accentSofter
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(
+                                      QTokens.menuItemRadius,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          e.label,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            color: e.danger
+                                                ? t.danger
+                                                : e.selected
+                                                ? t.primary
+                                                : t.text,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    if (e.selected)
-                                      Icon(
-                                        QIcons.check,
-                                        size: 16,
-                                        color: t.primary,
-                                      ),
-                                  ],
+                                      if (e.selected)
+                                        Icon(
+                                          QIcons.check,
+                                          size: 16,
+                                          color: t.primary,
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
