@@ -73,6 +73,31 @@ class QIcons {
 /// ui-mock/flclash-motion-optimized.html。
 /// 白色表面 + 单一摄取高亮色：accent 为当前高亮色，
 /// soft/softer/selected/iconTile/badge 全部由它派生，不再有蓝金双色。
+/// 静态滚动物理：内容不满屏完全不可拖（不接受用户位移），
+/// 内容超屏才可滚，到边钳制不拉伸不回弹。全应用经
+/// MaterialApp.scrollBehavior 统一生效。
+class QScrollPhysics extends ClampingScrollPhysics {
+  const QScrollPhysics({super.parent});
+
+  @override
+  QScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      QScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  bool shouldAcceptUserOffset(ScrollMetrics position) =>
+      position.maxScrollExtent > 0.5;
+}
+
+/// 选项行统一按压：轻微膨大（约 1.02）增触感，松手回弹，
+/// 不跟手拖动（maxPull 0）。QRow、重复组行、曲库行共用。
+class QPress extends StatelessWidget {
+  const QPress({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) =>
+      prism.ElasticPress(maxPull: 0, maxGrowth: 7, child: child);
+}
+
 class QTokens {
   const QTokens._(this.dark);
   final bool dark;
@@ -241,7 +266,8 @@ class QBackButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    return prism.ElasticPress(maxPull: 0, 
+    return prism.ElasticPress(
+      maxPull: 0,
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
@@ -482,7 +508,7 @@ class QRow extends StatelessWidget {
       ),
     );
     if (onTap == null) return row;
-    return prism.ElasticPress(maxPull: 0, 
+    return QPress(
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
@@ -754,7 +780,8 @@ class QIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final btn = prism.ElasticPress(maxPull: 0, 
+    final btn = prism.ElasticPress(
+      maxPull: 0,
       enabled: onTap != null,
       child: GestureDetector(
         onTap: onTap,
@@ -835,7 +862,8 @@ class QButton extends StatelessWidget {
             ? t.accentSoft
             : t.primary);
     final fg = fgOverride ?? (secondary && !danger ? t.primary : Colors.white);
-    return prism.ElasticPress(maxPull: 0, 
+    return prism.ElasticPress(
+      maxPull: 0,
       enabled: onTap != null,
       child: GestureDetector(
         onTap: onTap,
@@ -897,7 +925,8 @@ class QChip extends StatelessWidget {
     final t = QTokens.of(context);
     return Opacity(
       opacity: enabled ? 1 : 0.4,
-      child: prism.ElasticPress(maxPull: 0, 
+      child: prism.ElasticPress(
+        maxPull: 0,
         enabled: enabled,
         child: GestureDetector(
           onTap: enabled ? onTap : null,
@@ -1173,7 +1202,8 @@ class QFloatingNav extends StatelessWidget {
                     children: [
                       for (var i = 0; i < _items.length; i++)
                         Expanded(
-                          child: prism.ElasticPress(maxPull: 0, 
+                          child: prism.ElasticPress(
+                            maxPull: 0,
                             child: GestureDetector(
                               onTap: () => onChanged(i),
                               behavior: HitTestBehavior.opaque,
@@ -1259,8 +1289,8 @@ class QDialog extends StatelessWidget {
                 width: double.infinity,
                 child: Wrap(
                   alignment: WrapAlignment.end,
-                spacing: 8,
-                runSpacing: 8,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: actions,
                 ),
               ),
@@ -1545,7 +1575,8 @@ class QDropdown<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    return prism.ElasticPress(maxPull: 0, 
+    return prism.ElasticPress(
+      maxPull: 0,
       child: GestureDetector(
         onTap: () => _open(context),
         behavior: HitTestBehavior.opaque,
@@ -1591,7 +1622,8 @@ class QAccentDots extends StatelessWidget {
         runSpacing: 12,
         children: [
           for (final c in QTokens.accentChoices)
-            prism.ElasticPress(maxPull: 0, 
+            prism.ElasticPress(
+              maxPull: 0,
               child: GestureDetector(
                 onTap: () => SettingsService.accentColorNotifier.value = c,
                 behavior: HitTestBehavior.opaque,

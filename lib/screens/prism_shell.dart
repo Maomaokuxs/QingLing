@@ -506,114 +506,119 @@ class _LibraryPageState extends State<_LibraryPage>
                                   final s = songs[i];
                                   final isCurrent =
                                       player.current?.path == s.path;
-                                  return Container(
-                                    key: ValueKey(s.path),
-                                    height: _rowHeight,
-                                    // 无分割线：靠行距留白区分，选中态保留浅底
-                                    decoration: BoxDecoration(
-                                      color: isCurrent
-                                          ? t.accentSofter
-                                          : Colors.transparent,
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () async {
-                                        try {
-                                          await player.playQueue(songs, i);
-                                        } catch (_) {
-                                          if (ctx.mounted) {
-                                            qSnack(ctx, '无法播放这首歌');
-                                          }
-                                        }
-                                      },
-                                      onLongPress: () => showSongDetailsSheet(
-                                        ctx,
-                                        s,
-                                        onPlay: () =>
-                                            player.playQueue(songs, i),
-                                        coordinator: widget.coordinator,
-                                        onOpenDecision:
-                                            widget.onOpenDecisionGroup,
+                                  return QPress(
+                                    child: Container(
+                                      key: ValueKey(s.path),
+                                      height: _rowHeight,
+                                      // 无分割线：靠行距留白区分，选中态保留浅底
+                                      decoration: BoxDecoration(
+                                        color: isCurrent
+                                            ? t.accentSofter
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(18),
                                       ),
-                                      child: Padding(
-                                        // 右侧留索引栏空间
-                                        padding: const EdgeInsets.fromLTRB(
-                                          20,
-                                          11,
-                                          48,
-                                          11,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () async {
+                                          try {
+                                            await player.playQueue(songs, i);
+                                          } catch (_) {
+                                            if (ctx.mounted) {
+                                              qSnack(ctx, '无法播放这首歌');
+                                            }
+                                          }
+                                        },
+                                        onLongPress: () => showSongDetailsSheet(
+                                          ctx,
+                                          s,
+                                          onPlay: () =>
+                                              player.playQueue(songs, i),
+                                          coordinator: widget.coordinator,
+                                          onOpenDecision:
+                                              widget.onOpenDecisionGroup,
                                         ),
-                                        child: Row(
-                                          children: [
-                                            QSongCover(song: s, size: 52),
-                                            const SizedBox(width: 14),
-                                            Expanded(
-                                              child: Column(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment.center,
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    _nameOf(s),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 17,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      color: isCurrent
-                                                          ? t.primary
-                                                          : t.text,
+                                        child: Padding(
+                                          // 右侧留索引栏空间
+                                          padding: const EdgeInsets.fromLTRB(
+                                            20,
+                                            11,
+                                            48,
+                                            11,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              QSongCover(song: s, size: 52),
+                                              const SizedBox(width: 14),
+                                              Expanded(
+                                                child: Column(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      _nameOf(s),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 17,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: isCurrent
+                                                            ? t.primary
+                                                            : t.text,
+                                                      ),
                                                     ),
-                                                  ),
-                                                  const SizedBox(height: 3),
-                                                  Text(
-                                                    _subtitle(s),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 13,
-                                                      color: t.muted,
+                                                    const SizedBox(height: 3),
+                                                    Text(
+                                                      _subtitle(s),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        color: t.muted,
+                                                      ),
                                                     ),
+                                                  ],
+                                                ),
+                                              ),
+                                              if (isCurrent && player.playing)
+                                                const Padding(
+                                                  padding: EdgeInsets.only(
+                                                    right: 6,
                                                   ),
-                                                ],
-                                              ),
-                                            ),
-                                            if (isCurrent && player.playing)
-                                              const Padding(
-                                                padding: EdgeInsets.only(
-                                                  right: 6,
+                                                  child: QEqBars(),
                                                 ),
-                                                child: QEqBars(),
-                                              ),
-                                            // 裸三点：实心图标无圆形包裹
-                                            GestureDetector(
-                                              behavior: HitTestBehavior.opaque,
-                                              onTap: () => showSongDetailsSheet(
-                                                ctx,
-                                                s,
-                                                onPlay: () =>
-                                                    player.playQueue(songs, i),
-                                                coordinator: widget.coordinator,
-                                                onOpenDecision:
-                                                    widget.onOpenDecisionGroup,
-                                              ),
-                                              child: Padding(
-                                                padding: const EdgeInsets.all(
-                                                  8,
-                                                ),
-                                                child: Icon(
-                                                  QIcons.more,
-                                                  size: 22,
-                                                  color: t.muted,
+                                              // 裸三点：实心图标无圆形包裹
+                                              GestureDetector(
+                                                behavior:
+                                                    HitTestBehavior.opaque,
+                                                onTap: () =>
+                                                    showSongDetailsSheet(
+                                                      ctx,
+                                                      s,
+                                                      onPlay: () => player
+                                                          .playQueue(songs, i),
+                                                      coordinator:
+                                                          widget.coordinator,
+                                                      onOpenDecision: widget
+                                                          .onOpenDecisionGroup,
+                                                    ),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(
+                                                    8,
+                                                  ),
+                                                  child: Icon(
+                                                    QIcons.more,
+                                                    size: 22,
+                                                    color: t.muted,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1021,10 +1026,7 @@ class _MinePage extends StatelessWidget {
         QCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const QSection('数据'),
-              const BackupTile(),
-            ],
+            children: [const QSection('数据'), const BackupTile()],
           ),
         ),
         const SizedBox(height: 14),
@@ -1112,7 +1114,8 @@ class QMiniPlayer extends StatelessWidget {
             : 0.0;
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
-          child: prism.ElasticPress(maxPull: 0, 
+          child: prism.ElasticPress(
+            maxPull: 0,
             child: GestureDetector(
               onTap: () => _pushPlayer(context),
               behavior: HitTestBehavior.opaque,
@@ -1191,7 +1194,8 @@ class QMiniPlayer extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            prism.ElasticPress(maxPull: 0, 
+                            prism.ElasticPress(
+                              maxPull: 0,
                               child: GestureDetector(
                                 onTap: player.toggle,
                                 behavior: HitTestBehavior.opaque,
@@ -1220,7 +1224,8 @@ class QMiniPlayer extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 6),
-                            prism.ElasticPress(maxPull: 0, 
+                            prism.ElasticPress(
+                              maxPull: 0,
                               child: GestureDetector(
                                 onTap: player.skipToNext,
                                 behavior: HitTestBehavior.opaque,
@@ -1629,7 +1634,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           onPressed: player.skipToPrevious,
           icon: Icon(QIcons.previous, color: t.text),
         ),
-        prism.ElasticPress(maxPull: 0, 
+        prism.ElasticPress(
+          maxPull: 0,
           child: GestureDetector(
             onTap: player.toggle,
             behavior: HitTestBehavior.opaque,

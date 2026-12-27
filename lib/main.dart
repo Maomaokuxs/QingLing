@@ -80,13 +80,13 @@ void main() async {
   runApp(const SongDedupApp());
 }
 
-/// 列表到顶/到底直接停住：去掉 Android 拉伸 overscroll 与回弹，
+/// 列表静态：不满屏不可拖，超屏到顶/到底直接停住，去掉拉伸与回弹，
 /// 避免列表脱离背景。页面横向平移与按钮弹性按压不受影响。
 class _NoStretchScrollBehavior extends MaterialScrollBehavior {
   const _NoStretchScrollBehavior();
   @override
   ScrollPhysics getScrollPhysics(BuildContext context) =>
-      const ClampingScrollPhysics();
+      const QScrollPhysics();
   @override
   Widget buildOverscrollIndicator(
     BuildContext context,

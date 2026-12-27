@@ -161,116 +161,118 @@ class _GroupCardState extends State<GroupCard> {
 
     void toggle() => widget.onToggle(s, !checked);
 
-    return GestureDetector(
-      onTap: toggle,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 14),
-        color: Colors.transparent,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: QCheckbox(
-                checked: checked,
-                onTap: toggle,
-                color: tierColor,
+    return QPress(
+      child: GestureDetector(
+        onTap: toggle,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 14),
+          color: Colors.transparent,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: QCheckbox(
+                  checked: checked,
+                  onTap: toggle,
+                  color: tierColor,
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 歌名两行完整可读，徽章与大小下移不占名字宽度
-                  Text(
-                    s.displayName,
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.4,
-                      color: t.text,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 歌名两行完整可读，徽章与大小下移不占名字宽度
+                    Text(
+                      s.displayName,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.4,
+                        color: t.text,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    [
-                      if (s.artist.isNotEmpty) s.artist,
-                      if (s.album.isNotEmpty) s.album,
-                      '${s.extension.toUpperCase()} ${s.formattedBitrate}',
-                      s.formattedDuration,
-                    ].join(' · '),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: t.muted,
-                      height: 1.4,
+                    const SizedBox(height: 3),
+                    Text(
+                      [
+                        if (s.artist.isNotEmpty) s.artist,
+                        if (s.album.isNotEmpty) s.album,
+                        '${s.extension.toUpperCase()} ${s.formattedBitrate}',
+                        s.formattedDuration,
+                      ].join(' · '),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: t.muted,
+                        height: 1.4,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    s.path,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: t.muted.withValues(alpha: 0.75),
+                    Text(
+                      s.path,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: t.muted.withValues(alpha: 0.75),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      if (isBest)
-                        const QBadge('建议保留')
-                      else if (checked)
-                        QBadge(
-                          '已选删除',
-                          bg: t.danger.withValues(alpha: 0.12),
-                          fg: t.danger,
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        if (isBest)
+                          const QBadge('建议保留')
+                        else if (checked)
+                          QBadge(
+                            '已选删除',
+                            bg: t.danger.withValues(alpha: 0.12),
+                            fg: t.danger,
+                          ),
+                        if (s.isFakeLossless) ...[
+                          const SizedBox(width: 6),
+                          QBadge('疑似假无损', icon: QIcons.warning),
+                        ],
+                        if (widget.hasCover[s.path] == true) ...[
+                          const SizedBox(width: 6),
+                          QBadge('封面', icon: QIcons.image),
+                        ],
+                        if (widget.hasLyrics[s.path] == true) ...[
+                          const SizedBox(width: 6),
+                          QBadge('歌词', icon: QIcons.lyrics),
+                        ],
+                        const Spacer(),
+                        Text(
+                          s.formattedSize,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: t.text.withValues(alpha: 0.8),
+                          ),
                         ),
-                      if (s.isFakeLossless) ...[
-                        const SizedBox(width: 6),
-                        QBadge('疑似假无损', icon: QIcons.warning),
+                        QIconButton(
+                          icon: playing ? QIcons.stop : QIcons.play,
+                          onTap: () => widget.onPreview(s),
+                          tooltip: playing ? '停止试听' : '试听 10 秒',
+                        ),
                       ],
-                      if (widget.hasCover[s.path] == true) ...[
-                        const SizedBox(width: 6),
-                        QBadge('封面', icon: QIcons.image),
-                      ],
-                      if (widget.hasLyrics[s.path] == true) ...[
-                        const SizedBox(width: 6),
-                        QBadge('歌词', icon: QIcons.lyrics),
-                      ],
-                      const Spacer(),
-                      Text(
-                        s.formattedSize,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: t.text.withValues(alpha: 0.8),
+                    ),
+                    if (playing)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: widget.playProgress,
+                          builder: (_, p, _) => QProgress(value: p),
                         ),
                       ),
-                      QIconButton(
-                        icon: playing ? QIcons.stop : QIcons.play,
-                        onTap: () => widget.onPreview(s),
-                        tooltip: playing ? '停止试听' : '试听 10 秒',
-                      ),
-                    ],
-                  ),
-                  if (playing)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: ValueListenableBuilder<double>(
-                        valueListenable: widget.playProgress,
-                        builder: (_, p, _) => QProgress(value: p),
-                      ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
