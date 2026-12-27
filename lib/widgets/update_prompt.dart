@@ -16,13 +16,11 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => QDialog(
+      // 限高屏高 70%：标题与底部按钮固定，更新说明在中间滑动，
+      // 说明再长也不把弹窗撑满屏、按钮不被挤出背景。
+      maxHeightFraction: 0.7,
       title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
-      content: SingleChildScrollView(
-        child: Text(
-          notes.isEmpty ? '本次更新没有附带说明。' : notes,
-          style: const TextStyle(fontSize: 13, height: 1.6),
-        ),
-      ),
+      content: _UpdateNotes(notes.isEmpty ? '本次更新没有附带说明。' : notes),
       actions: [
         QButton(
           label: '稍后',
@@ -35,6 +33,38 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
   );
   if (ok != true || !context.mounted) return;
   await downloadAndInstallUpdate(context, info);
+}
+
+/// 更新说明滚动区：自带控制器配滚动条，内容超高时可滑动查看。
+class _UpdateNotes extends StatefulWidget {
+  const _UpdateNotes(this.notes);
+  final String notes;
+  @override
+  State<_UpdateNotes> createState() => _UpdateNotesState();
+}
+
+class _UpdateNotesState extends State<_UpdateNotes> {
+  final _controller = ScrollController();
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scrollbar(
+      controller: _controller,
+      thumbVisibility: true,
+      child: SingleChildScrollView(
+        controller: _controller,
+        child: Text(
+          widget.notes,
+          style: const TextStyle(fontSize: 13, height: 1.6),
+        ),
+      ),
+    );
+  }
 }
 
 /// 下载 APK（带进度弹窗）后调系统安装器。
