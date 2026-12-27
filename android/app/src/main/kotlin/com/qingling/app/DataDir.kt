@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
@@ -110,6 +111,34 @@ object DataDir {
             }
         } catch (e: Exception) {
             Log.w(TAG, "datadir variant cleanup $sub/$name: ${e.message}")
+        }
+    }
+
+    /// 打开数据目录内文件的只读 FD（回收站封面读取用）。
+    fun openFileDescriptor(
+        ctx: Context, root: Root, sub: String, name: String
+    ): ParcelFileDescriptor? {
+        return try {
+            when (root) {
+                is Root.Default -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val q = defaultQuery(ctx, sub, name) ?: return null
+                        ctx.contentResolver.openFileDescriptor(q.first, "r")
+                    } else {
+                        val f = defaultFile(sub, name)
+                        if (f.exists()) ParcelFileDescriptor.open(
+                            f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+                    }
+                }
+                is Root.Custom -> {
+                    val uri = safFindFile(ctx, root.treeUri, sub, name)
+                        ?: return null
+                    ctx.contentResolver.openFileDescriptor(uri, "r")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "datadir openFd $sub/$name: ${e.message}")
+            null
         }
     }
 

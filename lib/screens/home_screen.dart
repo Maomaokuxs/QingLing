@@ -7,6 +7,7 @@ import '../services/settings_service.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/delete_service.dart';
+import '../services/player_service.dart';
 import '../services/scan_coordinator.dart';
 import '../services/export_list_service.dart';
 import '../services/share_service.dart';
@@ -569,6 +570,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _playProgress.value = 0;
     setState(() => _playingPath = null);
     coordinator.applyDeletion(deleted.toSet(), deleted.length);
+    await PlayerService.instance.removePaths(deleted.toSet());
     final exportPath = await TrashService.exportList(trashRecords);
     if (!mounted) return;
     final deletedSet = deleted.toSet();

@@ -88,6 +88,17 @@ internal class ScanChannel(private val activity: Activity) {
                 } else {
                     result.error("ARG_ERROR", "path null", null)
                 }
+            } else if (call.method == "trashCoverArt") {
+                val maxSize = call.argument<Int>("maxSize") ?: 160
+                @Suppress("UNCHECKED_CAST")
+                val rootDesc = call.argument<Map<String, Any?>>("root")
+                trashCoverArt(
+                    rootDesc,
+                    call.argument<String>("sub") ?: "",
+                    call.argument<String>("name") ?: "",
+                    call.argument<String>("path"),
+                    maxSize, result
+                )
             } else if (call.method == "lyricsText") {
                 val id = call.argument<Number>("id")?.toLong() ?: 0L
                 val path = call.argument<String>("path")
@@ -909,6 +920,46 @@ internal class ScanChannel(private val activity: Activity) {
             } catch (_: Exception) { }
         }
         val bytes = raw ?: return null
+        return thumbnail(bytes, maxSize)
+    }
+
+    /// 回收站封面：按数据目录定位打开回收站文件，只读内嵌图
+    /// （不查同目录图，回收站目录没有专辑图）。走同一 4 线程池。
+    private fun trashCoverArt(
+        rootDesc: Map<String, Any?>?, sub: String, name: String,
+        path: String?, maxSize: Int, result: MethodChannel.Result
+    ) {
+        metadataExecutor.execute {
+            try {
+                val pfd = if (path != null) {
+                    val f = File(path)
+                    if (f.isFile) ParcelFileDescriptor.open(
+                        f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+                } else {
+                    DataDir.openFileDescriptor(
+                        activity, DataDir.parseRoot(rootDesc), sub, name)
+                }
+                var raw: ByteArray? = null
+                if (pfd != null) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(pfd.fileDescriptor)
+                        raw = mmr.embeddedPicture
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                        try { pfd.close() } catch (_: Exception) {}
+                    }
+                }
+                result.success(
+                    raw?.let { thumbnail(it, maxSize.coerceIn(64, 1024)) })
+            } catch (e: Throwable) {
+                result.success(null)
+            }
+        }
+    }
+
+    /// 内嵌原图缩到 maxSize 内转 JPEG；异常大的图直接放弃。
+    private fun thumbnail(bytes: ByteArray, maxSize: Int): ByteArray? {
         // 异常大的内嵌图直接放弃：原图字节本身就占堆，解码更甚。
         if (bytes.size > 12_000_000) return null
         // 解码缩图：先读尺寸算采样率，再转 JPEG

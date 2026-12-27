@@ -1,4 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+
+import '../services/media_tags_service.dart';
 
 import '../services/trash_service.dart';
 import '../ui/qingling_ui.dart';
@@ -118,7 +122,7 @@ class _TrashScreenState extends State<TrashScreen> {
                   itemBuilder: (c, i) {
                     final r = records[i];
                     return QRow(
-                      leading: QCover(seed: r.originalPath.hashCode),
+                      leading: _TrashCover(record: r),
                       title: r.name,
                       subtitle:
                           '${TrashService.formatSize(r.size)} · ${_fmtTime(r.time)}\n${r.originalPath}',
@@ -144,6 +148,48 @@ class _TrashScreenState extends State<TrashScreen> {
                 ),
               ),
             ),
+    );
+  }
+}
+
+/// 回收站封面：读回收站文件内嵌图，走封面限流与磁盘缩略图缓存，
+/// 无图回退占位。
+class _TrashCover extends StatefulWidget {
+  const _TrashCover({required this.record});
+  final TrashRecord record;
+  @override
+  State<_TrashCover> createState() => _TrashCoverState();
+}
+
+class _TrashCoverState extends State<_TrashCover> {
+  late Future<Uint8List?> _future;
+
+  Future<Uint8List?> _load() async {
+    final r = widget.record;
+    final source = await TrashService.coverSource(r);
+    return CoverArtService.loadTrash(source, '${r.trashName}|${r.size}');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  @override
+  void didUpdateWidget(_TrashCover old) {
+    super.didUpdateWidget(old);
+    if (old.record.trashName != widget.record.trashName) {
+      _future = _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List?>(
+      future: _future,
+      builder: (_, snap) =>
+          QCover(seed: widget.record.originalPath.hashCode, bytes: snap.data),
     );
   }
 }

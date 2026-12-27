@@ -8,6 +8,7 @@ import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
 import '../services/delete_service.dart';
 import '../services/lyrico_service.dart';
+import '../services/player_service.dart';
 import '../services/scan_coordinator.dart';
 import '../services/similarity_service.dart';
 import '../services/trash_service.dart';
@@ -403,6 +404,9 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       if (mounted) qSnack(context, '已取消，文件未动');
       return;
     }
+    // 列表立马消失：同步曲库/分组/计数与播放队列，不等重扫。
+    widget.coordinator?.applyDeletion({widget.song.path}, 1);
+    await PlayerService.instance.removePaths({widget.song.path});
     if (!mounted) return;
     Navigator.pop(context);
     widget.onTrashed?.call();

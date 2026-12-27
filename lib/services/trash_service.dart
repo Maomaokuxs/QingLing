@@ -251,6 +251,16 @@ class TrashService {
     return (await store.list(sub)).map((e) => e.name).toSet();
   }
 
+  /// 回收站文件封面定位描述（给原生 trashCoverArt）：
+  /// 通道存储给 {root, sub, name}，本地存储给 {path}。
+  static Future<Map<String, dynamic>> coverSource(TrashRecord r) async {
+    final (:store, :sub) = await _ctx();
+    if (store is LocalDataStore) {
+      return {'path': '${store.root.path}/$sub/${r.trashName}'};
+    }
+    return {'root': DataDir.rootDesc, 'sub': sub, 'name': r.trashName};
+  }
+
   static Future<List<TrashRecord>> loadLog() async {
     final (:store, :sub) = await _ctx();
     final list = await _readLogRaw(store, sub);

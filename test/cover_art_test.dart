@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/services/media_tags_service.dart';
+import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/services/native_channels.dart';
 
 void main() {
@@ -67,5 +69,122 @@ void main() {
       () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
     );
     expect(await CoverArtService.load(2, '/x/b.mp3', 200), isNull);
+  });
+
+  test('磁盘缩略图缓存：清内存后命中磁盘不再读原生，mtime 变失效', () async {
+    final dir = await Directory.systemTemp.createTemp('cover_thumbs');
+    addTearDown(() => dir.delete(recursive: true));
+    CoverArtService.debugDiskDir = dir;
+    addTearDown(() => CoverArtService.debugDiskDir = null);
+    CoverArtService.debugReset();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var calls = 0;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      calls++;
+      return Uint8List.fromList([9, 9, 9]);
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    await CoverArtService.load(1, '/x/c.mp3', 100, maxSize: 156, mtime: 111);
+    expect(calls, 1);
+    CoverArtService.debugReset(); // 模拟冷启动清内存
+    final hit = await CoverArtService.load(
+      1,
+      '/x/c.mp3',
+      100,
+      maxSize: 156,
+      mtime: 111,
+    );
+    expect(hit, [9, 9, 9]);
+    expect(calls, 1, reason: '磁盘命中不应再读原生');
+    await CoverArtService.load(1, '/x/c.mp3', 100, maxSize: 156, mtime: 222);
+    expect(calls, 2, reason: 'mtime 变了键失效重读');
+  });
+
+  test('无封面负缓存：冷启动不重复读原生', () async {
+    final dir = await Directory.systemTemp.createTemp('cover_thumbs');
+    addTearDown(() => dir.delete(recursive: true));
+    CoverArtService.debugDiskDir = dir;
+    addTearDown(() => CoverArtService.debugDiskDir = null);
+    CoverArtService.debugReset();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var calls = 0;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      calls++;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    expect(await CoverArtService.load(1, '/x/n.mp3', 100, mtime: 1), isNull);
+    CoverArtService.debugReset();
+    expect(await CoverArtService.load(1, '/x/n.mp3', 100, mtime: 1), isNull);
+    expect(calls, 1);
+  });
+
+  test('回收站封面走 trashCoverArt 且进磁盘缓存', () async {
+    final dir = await Directory.systemTemp.createTemp('cover_thumbs');
+    addTearDown(() => dir.delete(recursive: true));
+    CoverArtService.debugDiskDir = dir;
+    addTearDown(() => CoverArtService.debugDiskDir = null);
+    CoverArtService.debugReset();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var calls = 0;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      expect(call.method, 'trashCoverArt');
+      calls++;
+      return Uint8List.fromList([7, 7]);
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    final src = {
+      'root': {'type': 'default'},
+      'sub': '回收站',
+      'name': 'a.mp3',
+    };
+    expect(await CoverArtService.loadTrash(src, 'a.mp3|100'), [7, 7]);
+    CoverArtService.debugReset();
+    expect(await CoverArtService.loadTrash(src, 'a.mp3|100'), [7, 7]);
+    expect(calls, 1);
+  });
+
+  test('预建全库缩略图后跳字母直接命中磁盘', () async {
+    final dir = await Directory.systemTemp.createTemp('cover_thumbs');
+    addTearDown(() => dir.delete(recursive: true));
+    CoverArtService.debugDiskDir = dir;
+    addTearDown(() => CoverArtService.debugDiskDir = null);
+    CoverArtService.debugReset();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var calls = 0;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      calls++;
+      return Uint8List.fromList([5]);
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    SongFile song(int i) => SongFile(
+      id: i,
+      path: '/x/$i.mp3',
+      displayName: '$i.mp3',
+      title: '$i',
+      artist: '',
+      album: '',
+      durationMs: 1000,
+      sizeBytes: 100 + i,
+      extension: 'mp3',
+      dateModified: 42,
+    );
+    await CoverArtService.prebuild([for (var i = 0; i < 20; i++) song(i)]);
+    expect(calls, 20);
+    CoverArtService.debugReset();
+    await CoverArtService.load(3, '/x/3.mp3', 103, maxSize: 156, mtime: 42);
+    expect(calls, 20, reason: '预建后列表行只读磁盘');
   });
 }

@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
+import '../models/song_file.dart';
 import 'cache_service.dart';
 import 'app_log.dart';
 import 'native_channels.dart';
@@ -89,83 +92,194 @@ class MediaTagsCache {
   }
 }
 
-/// 封面图读取：native 内嵌图/同目录图，内存 LRU 缓存 + 在途去重。
-/// 无封面返回 null（界面回退占位图）；日志只记成功/无图，不记歌名路径。
+/// 封面图读取：native 内嵌图/同目录图，内存 LRU + 磁盘缩略图缓存
+/// + 在途去重。无封面返回 null（界面回退占位图）。
 ///
 /// 并发必须限流：冷启动字母跳转会瞬间构建几百行，未限流时每行一个
 /// native 线程读内嵌原图 + 解码位图，Java 堆（256MB）直接 OOM 崩溃
 /// （2026-12-27 小米 15 点 O 再点 A 三次崩溃实证）。最多 4 个在途，
-/// 排队后进先出：当前可见行优先，滚过去的旧请求靠后。
-/// 缓存按字节封顶，不只按条数（300 张 512px JPEG 可达几十 MB）。
+/// 排队后进先出：当前可见行优先，滚过去的旧请求靠后；后台预建走
+/// 低优先级队列，永远让可见行先行。
+///
+/// 磁盘缩略图：cache/cover_thumbs/，键含路径+mtime+size（文件一变
+/// 自动失效），按尺寸分档（160/256/512），总量封顶约 50MB 按最旧
+/// 淘汰；无封面写 .none 负缓存，冷启动不重复读。启动空闲/扫描完成
+/// 后台预建全库 160 档，跳字母直接出图不再等加载。
 class CoverArtService {
   static final _cache = <String, Uint8List?>{};
   static final _inflight = <String, Future<Uint8List?>>{};
   static const _maxEntries = 300;
   static const _maxCacheBytes = 24 * 1024 * 1024;
   static const maxConcurrent = 4;
+
+  /// 磁盘缩略图总量上限（约 50MB），超限淘汰到 45MB。
+  static const maxDiskBytes = 50 * 1024 * 1024;
   static var _cacheBytes = 0;
   static var _active = 0;
   static final _waiters = <Completer<void>>[];
+  static final _lowWaiters = <Completer<void>>[];
+  static var _writesSincePrune = 0;
+  static var _prebuildGen = 0;
 
   /// 测试观测：历史最大并发。
   static var debugMaxConcurrent = 0;
+
+  /// 测试注入磁盘缓存目录；生产为 null 走 cache/cover_thumbs。
+  static Directory? debugDiskDir;
 
   static void debugReset() {
     _cache.clear();
     _inflight.clear();
     _cacheBytes = 0;
     debugMaxConcurrent = 0;
+    _prebuildGen++;
   }
 
-  static Future<void> _acquire() {
+  static Future<void> _acquire({bool lowPriority = false}) {
     if (_active < maxConcurrent) {
       _active++;
       if (_active > debugMaxConcurrent) debugMaxConcurrent = _active;
       return Future.value();
     }
     final c = Completer<void>();
-    _waiters.add(c);
+    (lowPriority ? _lowWaiters : _waiters).add(c);
     return c.future;
   }
 
   static void _release() {
     if (_waiters.isNotEmpty) {
-      // 后进先出：名额直接转给最新请求，_active 不变。
+      // 后进先出：名额直接转给最新可见请求，_active 不变。
       _waiters.removeLast().complete();
+    } else if (_lowWaiters.isNotEmpty) {
+      _lowWaiters.removeAt(0).complete();
     } else {
       _active--;
     }
   }
 
-  static Future<Uint8List?> load(
-    int id,
-    String path,
-    int sizeBytes, {
-    int maxSize = 512,
+  /// 尺寸分档：列表行 156→160，详情 216→256，大封面 512。
+  static int bucketOf(int maxSize) =>
+      maxSize <= 160 ? 160 : (maxSize <= 256 ? 256 : 512);
+
+  static String _diskName(String key) =>
+      sha1.convert(utf8.encode(key)).toString();
+
+  static Future<Directory?> _diskDir() async {
+    try {
+      final dir =
+          debugDiskDir ??
+          Directory('${(await CacheService.cacheDir()).path}/cover_thumbs');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      return dir;
+    } catch (e) {
+      AppLog.warn('cover thumb dir failed', e);
+      return null;
+    }
+  }
+
+  /// 读磁盘缩略图：命中返回字节，负缓存返回 (null,true)，未命中 (null,false)。
+  static Future<(Uint8List?, bool)> _diskRead(String key) async {
+    final dir = await _diskDir();
+    if (dir == null) return (null, false);
+    final name = _diskName(key);
+    try {
+      final none = File('${dir.path}/$name.none');
+      if (await none.exists()) return (null, true);
+      final f = File('${dir.path}/$name.jpg');
+      if (await f.exists()) {
+        final bytes = await f.readAsBytes();
+        if (bytes.isNotEmpty) {
+          // LRU 触碰节流：一周没碰才更新 mtime，避免每行一次写。
+          try {
+            final mt = await f.lastModified();
+            if (DateTime.now().difference(mt).inDays >= 7) {
+              await f.setLastModified(DateTime.now());
+            }
+          } catch (_) {}
+          return (bytes, true);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('cover thumb read failed', e);
+    }
+    return (null, false);
+  }
+
+  static Future<void> _diskWrite(String key, Uint8List? bytes) async {
+    final dir = await _diskDir();
+    if (dir == null) return;
+    final name = _diskName(key);
+    try {
+      if (bytes == null || bytes.isEmpty) {
+        await File('${dir.path}/$name.none').writeAsBytes(const []);
+      } else {
+        final tmp = File('${dir.path}/$name.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename('${dir.path}/$name.jpg');
+      }
+      if (++_writesSincePrune >= 200) {
+        _writesSincePrune = 0;
+        unawaited(pruneDisk());
+      }
+    } catch (e) {
+      AppLog.warn('cover thumb write failed', e);
+    }
+  }
+
+  /// 磁盘缩略图总量封顶：超 50MB 按 mtime 最旧淘汰到 45MB。
+  static Future<void> pruneDisk() async {
+    final dir = await _diskDir();
+    if (dir == null) return;
+    try {
+      final files = <(File, int, DateTime)>[];
+      var total = 0;
+      await for (final e in dir.list()) {
+        if (e is File && !e.path.endsWith('.tmp')) {
+          final len = await e.length();
+          total += len;
+          files.add((e, len, await e.lastModified()));
+        }
+      }
+      if (total <= maxDiskBytes) return;
+      files.sort((a, b) => a.$3.compareTo(b.$3));
+      for (final (f, len, _) in files) {
+        if (total <= maxDiskBytes - 5 * 1024 * 1024) break;
+        await f.delete();
+        total -= len;
+      }
+      AppLog.info('cover thumbs pruned to $total bytes');
+    } catch (e) {
+      AppLog.warn('cover thumb prune failed', e);
+    }
+  }
+
+  static Future<Uint8List?> _load(
+    String key,
+    Future<Uint8List?> Function(int bucket) fetchNative,
+    int bucket, {
+    bool lowPriority = false,
   }) {
-    final size = maxSize.clamp(64, 512);
-    final key = '$path|$sizeBytes|$size';
     if (_cache.containsKey(key)) {
       final hit = _cache.remove(key);
       _cache[key] = hit; // LRU 触碰
       return Future.value(hit);
     }
     return _inflight.putIfAbsent(key, () async {
-      await _acquire();
+      await _acquire(lowPriority: lowPriority);
       Uint8List? bytes;
       try {
-        final r = await ScanChannel.channel
-            .invokeMethod('coverArt', {'id': id, 'path': path, 'maxSize': size})
-            .timeout(const Duration(seconds: 15));
-        if (r is Uint8List && r.isNotEmpty) bytes = r;
+        final (disk, hit) = await _diskRead(key);
+        if (hit) {
+          bytes = disk;
+        } else {
+          bytes = await fetchNative(bucket);
+          await _diskWrite(key, bytes);
+        }
       } catch (e) {
         AppLog.warn('cover art load failed', e);
       } finally {
         _release();
       }
-      AppLog.info(
-        'cover art ${bytes == null ? 'none' : 'ok ${bytes.length}B'}',
-      );
       _cache[key] = bytes;
       _cacheBytes += bytes?.length ?? 0;
       while (_cache.length > _maxEntries || _cacheBytes > _maxCacheBytes) {
@@ -175,5 +289,86 @@ class CoverArtService {
       _inflight.remove(key);
       return bytes;
     });
+  }
+
+  static Future<Uint8List?> load(
+    int id,
+    String path,
+    int sizeBytes, {
+    int maxSize = 512,
+    int mtime = 0,
+    bool lowPriority = false,
+  }) {
+    final bucket = bucketOf(maxSize.clamp(64, 512));
+    final key = '$path|$mtime|$sizeBytes|$bucket';
+    return _load(
+      key,
+      (b) async {
+        final r = await ScanChannel.channel
+            .invokeMethod('coverArt', {'id': id, 'path': path, 'maxSize': b})
+            .timeout(const Duration(seconds: 15));
+        return (r is Uint8List && r.isNotEmpty) ? r : null;
+      },
+      bucket,
+      lowPriority: lowPriority,
+    );
+  }
+
+  /// 回收站封面：读回收站文件内嵌图，走同一限流与磁盘缓存。
+  /// [source] 为 TrashService.coverSource 给的原生定位描述
+  /// （{root,sub,name} 或本地 {path}），[cacheKey] 含文件名+大小。
+  static Future<Uint8List?> loadTrash(
+    Map<String, dynamic> source,
+    String cacheKey, {
+    int maxSize = 160,
+  }) {
+    final bucket = bucketOf(maxSize.clamp(64, 512));
+    return _load('trash|$cacheKey|$bucket', (b) async {
+      final r = await ScanChannel.channel
+          .invokeMethod('trashCoverArt', {...source, 'maxSize': b})
+          .timeout(const Duration(seconds: 15));
+      return (r is Uint8List && r.isNotEmpty) ? r : null;
+    }, bucket);
+  }
+
+  /// 后台预建全库 160 档缩略图：2 路低优先级，可见行永远先行；
+  /// 新一轮（扫描完成/启动）自动作废旧一轮。已缓存的只查磁盘跳过。
+  static Future<void> prebuild(
+    List<SongFile> songs, {
+    Duration delay = Duration.zero,
+  }) async {
+    final gen = ++_prebuildGen;
+    if (delay > Duration.zero) await Future<void>.delayed(delay);
+    if (gen != _prebuildGen || songs.isEmpty) return;
+    final list = List<SongFile>.of(songs);
+    var next = 0;
+    var done = 0;
+    Future<void> worker() async {
+      while (gen == _prebuildGen) {
+        final i = next++;
+        if (i >= list.length) return;
+        final s = list[i];
+        try {
+          await load(
+            s.id,
+            s.path,
+            s.sizeBytes,
+            maxSize: 160,
+            mtime: s.dateModified,
+            lowPriority: true,
+          );
+        } catch (_) {}
+        if (++done % 100 == 0) {
+          // 让帧：预建绝不抢 UI
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+      }
+    }
+
+    await Future.wait([worker(), worker()]);
+    if (gen == _prebuildGen) {
+      AppLog.info('cover thumbs prebuilt for ${list.length} songs');
+      await pruneDisk();
+    }
   }
 }

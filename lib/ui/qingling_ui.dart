@@ -788,6 +788,7 @@ class _QSongCoverState extends State<QSongCover> {
     widget.song.path,
     widget.song.sizeBytes,
     maxSize: _maxSize,
+    mtime: widget.song.dateModified,
   );
 
   @override

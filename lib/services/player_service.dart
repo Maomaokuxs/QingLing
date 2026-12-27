@@ -117,7 +117,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   Future<void> _attachCover(SongFile s) async {
     try {
-      final bytes = await CoverArtService.load(s.id, s.path, s.sizeBytes);
+      final bytes = await CoverArtService.load(
+        s.id,
+        s.path,
+        s.sizeBytes,
+        mtime: s.dateModified,
+      );
       if (bytes == null || bytes.isEmpty) return;
       final dir = await CacheService.cacheDir();
       final coverDir = Directory('${dir.path}/notification_cover');
@@ -225,6 +230,48 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_mode == mode) return;
     _mode = mode;
     await _applyMode();
+    notifyListeners();
+  }
+
+  /// 删除歌曲后同步播放队列：被删的从队列剔除；正在播的被删则
+  /// 停播并指向下一首（不自动播），队列空则清空当前曲目。
+  Future<void> removePaths(Set<String> paths) async {
+    if (_queue.isEmpty || paths.isEmpty) return;
+    final removedIdx = <int>[
+      for (var i = 0; i < _queue.length; i++)
+        if (paths.contains(_queue[i].path)) i,
+    ];
+    if (removedIdx.isEmpty) return;
+    final curRemoved = removedIdx.contains(_index);
+    final removedBeforeCur = removedIdx.where((i) => i < _index).length;
+    try {
+      for (final i in removedIdx.reversed) {
+        await _player.removeAudioSourceAt(i);
+      }
+    } catch (e) {
+      AppLog.warn('player removePaths failed', e);
+    }
+    _queue = List.unmodifiable(
+      _queue.where((s) => !paths.contains(s.path)).toList(),
+    );
+    if (_queue.isEmpty) {
+      _index = -1;
+      _intendedPlaying = false;
+      try {
+        await _player.stop();
+      } catch (_) {}
+      mediaItem.add(null);
+    } else if (curRemoved) {
+      _index = (_index - removedBeforeCur).clamp(0, _queue.length - 1);
+      _intendedPlaying = false;
+      try {
+        await _player.pause();
+        await _player.seek(Duration.zero, index: _index);
+      } catch (_) {}
+      _publishMediaItem(_queue[_index]);
+    } else {
+      _index -= removedBeforeCur;
+    }
     notifyListeners();
   }
 

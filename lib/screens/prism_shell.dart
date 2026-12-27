@@ -190,7 +190,7 @@ class _PrismShellState extends State<PrismShell> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const QMiniPlayer(),
+                QMiniPlayer(coordinator: coordinator),
                 QFloatingNav(
                   index: _tab,
                   onChanged: (i) {
@@ -242,11 +242,11 @@ void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
 
 /// 播放页进入自下而上滑入，收回向下退出。
-void _pushPlayer(BuildContext context) {
+void _pushPlayer(BuildContext context, [ScanCoordinator? coordinator]) {
   Navigator.push(
     context,
     PageRouteBuilder(
-      pageBuilder: (_, _, _) => const NowPlayingPage(),
+      pageBuilder: (_, _, _) => NowPlayingPage(coordinator: coordinator),
       transitionDuration: const Duration(milliseconds: 380),
       reverseTransitionDuration: const Duration(milliseconds: 320),
       transitionsBuilder: (_, animation, _, child) => SlideTransition(
@@ -1154,7 +1154,8 @@ class _MinePage extends StatelessWidget {
 /// 迷你播放条：prism 液态玻璃白条（mock .mini），
 /// 顶部高亮色进度线，封面大圆角方形，播放钮高亮色圆形。
 class QMiniPlayer extends StatelessWidget {
-  const QMiniPlayer({super.key});
+  const QMiniPlayer({super.key, this.coordinator});
+  final ScanCoordinator? coordinator;
   @override
   Widget build(BuildContext context) {
     final player = PlayerService.instance;
@@ -1174,7 +1175,7 @@ class QMiniPlayer extends StatelessWidget {
           child: prism.ElasticPress(
             maxPull: 0,
             child: GestureDetector(
-              onTap: () => _pushPlayer(context),
+              onTap: () => _pushPlayer(context, coordinator),
               behavior: HitTestBehavior.opaque,
               child: prism.LiquidGlass(
                 style: prism.LiquidGlassStyle.regular(scheme),
@@ -1317,7 +1318,8 @@ class QMiniPlayer extends StatelessWidget {
 /// 关掉点封面直接进全屏歌词）；横滑翻页进样式一全屏歌词。
 /// 进入自下而上滑入，下滑或点收起向下收回。
 class NowPlayingPage extends StatefulWidget {
-  const NowPlayingPage({super.key});
+  const NowPlayingPage({super.key, this.coordinator});
+  final ScanCoordinator? coordinator;
   @override
   State<NowPlayingPage> createState() => _NowPlayingPageState();
 }
@@ -1458,6 +1460,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                               context,
                               song,
                               onPlay: player.toggle,
+                              coordinator: widget.coordinator,
                             ),
                           ),
                         ],

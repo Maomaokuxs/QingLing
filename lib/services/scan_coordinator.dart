@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -210,6 +211,10 @@ class ScanCoordinator extends ChangeNotifier {
         status = '未发现重复（共 $totalSongs 首）';
       }
       notifyListeners();
+      // 启动空闲后台预建封面缩略图，跳字母直接出图。
+      unawaited(
+        CoverArtService.prebuild(allSongs, delay: const Duration(seconds: 2)),
+      );
     } catch (e) {
       AppLog.warn('scan_coordinator ignored error', e);
     }
@@ -467,6 +472,7 @@ class ScanCoordinator extends ChangeNotifier {
             ? '未发现重复（共 $totalSongs 首）'
             : '发现 ${groups.length} 组重复';
         AppLog.info('[song_dedup] scan reuse: zero diff, $totalSongs songs');
+        unawaited(CoverArtService.prebuild(allSongs));
         _recordScanTime();
         return ScanOutcome.reused;
       }
@@ -588,6 +594,8 @@ class ScanCoordinator extends ChangeNotifier {
       needsRescan = false;
       status = g.isEmpty ? '未发现重复（共 $totalSongs 首）' : '发现 ${g.length} 组重复';
       notifyListeners();
+      // 扫描完成后台预建封面缩略图（低优先级，不卡 UI）。
+      unawaited(CoverArtService.prebuild(allSongs));
       // 扫描后后台批量检测封面/歌词
       _batchMediaTagsCheck();
       AppLog.info(
