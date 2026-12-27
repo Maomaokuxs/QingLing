@@ -95,23 +95,17 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     }
     if (record == null) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('该歌曲已不在回收站，无法恢复')));
+      qSnack(context, '该歌曲已不在回收站，无法恢复');
       return;
     }
     final ok = await TrashService.restoreOne(record);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? '已恢复 ${s.displayName}' : '恢复失败')),
-    );
+    qSnack(context, ok ? '已恢复 ${s.displayName}' : '恢复失败');
     if (ok) _load();
   }
 
   void _onTapGone(SongFile s) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('${s.displayName} 已不在回收站，无法恢复')));
+    qSnack(context, '${s.displayName} 已不在回收站，无法恢复');
   }
 
   String _fmtTime(DateTime t) =>
@@ -160,7 +154,7 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
             Expanded(
               child: QCard(
                 child: loading
-                    ? const Center(child: CircularProgressIndicator())
+                    ? const QLoading()
                     : songs.isEmpty
                     ? const QEmpty('这条清单里没有歌曲')
                     : ListView.builder(

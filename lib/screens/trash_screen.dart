@@ -29,9 +29,7 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _restore(TrashRecord r) async {
     final ok = await TrashService.restoreOne(r);
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(ok ? '已恢复 ${r.name}' : '恢复失败')));
+    qSnack(context, ok ? '已恢复 ${r.name}' : '恢复失败');
     if (ok) _load();
   }
 
@@ -42,9 +40,10 @@ class _TrashScreenState extends State<TrashScreen> {
         title: const Text('永久删除'),
         content: Text('将永久删除 ${r.name}\n${r.originalPath}\n此操作不可撤销'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
           QButton(
             label: '永久删除',
@@ -57,9 +56,7 @@ class _TrashScreenState extends State<TrashScreen> {
     if (ok != true) return;
     final res = await TrashService.deletePermanentOne(r);
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(res ? '已永久删除' : '删除失败')));
+    qSnack(context, res ? '已永久删除' : '删除失败');
     if (res) _load();
   }
 
@@ -71,9 +68,10 @@ class _TrashScreenState extends State<TrashScreen> {
         title: const Text('清空回收站'),
         content: Text('将永久删除回收站内 ${records.length} 个文件，不可恢复'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
           QButton(
             label: '清空',
@@ -86,9 +84,7 @@ class _TrashScreenState extends State<TrashScreen> {
     if (ok != true) return;
     await TrashService.clearAll();
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('回收站已清空')));
+    qSnack(context, '回收站已清空');
     _load();
   }
 
@@ -111,7 +107,7 @@ class _TrashScreenState extends State<TrashScreen> {
           ),
       ],
       child: loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const QLoading()
           : records.isEmpty
           ? const QEmpty('回收站为空\n删除的歌曲将移至此处，可恢复或永久删除', icon: QIcons.recycle)
           : Padding(

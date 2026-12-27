@@ -48,21 +48,17 @@ Future<void> downloadAndInstallUpdate(
   final sha = await UpdateService.fetchExpectedSha256(info);
   if (!context.mounted) return;
   if (sha.missing) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('此版本无校验文件，无法校验，已取消自动安装，请手动下载'),
-        duration: Duration(seconds: 5),
-      ),
+    qSnack(
+      context,
+      '此版本无校验文件，无法校验，已取消自动安装，请手动下载',
+      duration: Duration(seconds: 5),
     );
     return;
   }
   if (sha.value == null) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '获取校验文件失败：${sha.error == null ? '' : serviceErrorText(sha.error!)}',
-        ),
-      ),
+    qSnack(
+      context,
+      '获取校验文件失败：${sha.error == null ? '' : serviceErrorText(sha.error!)}',
     );
     return;
   }
@@ -115,13 +111,7 @@ Future<void> downloadAndInstallUpdate(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              LinearProgressIndicator(
-                value: totalKnown ? p : null,
-                minHeight: 8,
-                borderRadius: BorderRadius.circular(999),
-                color: QTokens.of(c2).primary,
-                backgroundColor: QTokens.of(c2).selected,
-              ),
+              QProgress(value: totalKnown ? p : null),
               const SizedBox(height: 8),
               Text(
                 totalKnown ? '已下载 ${(p * 100).toStringAsFixed(0)}%' : '正在下载…',
@@ -149,16 +139,11 @@ Future<void> downloadAndInstallUpdate(
   if (!context.mounted) return;
   if (path == null) {
     if (cancelled) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已取消下载')));
+      qSnack(context, '已取消下载');
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '下载失败：${serviceErrorText(UpdateService.describeDownloadError(downloadError))}',
-          ),
-        ),
+      qSnack(
+        context,
+        '下载失败：${serviceErrorText(UpdateService.describeDownloadError(downloadError))}',
       );
     }
     return;
@@ -166,16 +151,12 @@ Future<void> downloadAndInstallUpdate(
   final okSha = await UpdateService.verifyApkSha256(path, expected);
   if (!context.mounted) return;
   if (!okSha) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('校验不通过，安装包可能损坏，请重新下载')));
+    qSnack(context, '校验不通过，安装包可能损坏，请重新下载');
     return;
   }
   final installed = await UpdateService.installApk(path);
   if (!context.mounted) return;
   if (!installed) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('无法调起安装，请检查存储权限')));
+    qSnack(context, '无法调起安装，请检查存储权限');
   }
 }

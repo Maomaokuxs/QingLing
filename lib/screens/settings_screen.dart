@@ -68,8 +68,10 @@ class SettingsScreen extends StatelessWidget {
           subtitle: all
               ? '全部目录'
               : (dirs.isEmpty ? '未勾选任何目录' : '仅扫描：${dirs.join('、')}'),
-          trailing: _QTextAction(
+          trailing: QButton(
             label: '设置',
+            secondary: true,
+            compact: true,
             onTap: () => _showScanDirDialog(context),
           ),
           onTap: () => _showScanDirDialog(context),
@@ -142,10 +144,13 @@ class SettingsScreen extends StatelessWidget {
         subtitle: ignored.isEmpty
             ? '无，被忽略的分组不再出现在扫描结果中'
             : '${ignored.length} 组被忽略，点击逐条恢复',
-        trailing: _QTextAction(
+        trailing: QButton(
           label: '查看',
-          enabled: ignored.isNotEmpty,
-          onTap: () => _showIgnoredGroupsDialog(context),
+          secondary: true,
+          compact: true,
+          onTap: ignored.isEmpty
+              ? null
+              : () => _showIgnoredGroupsDialog(context),
         ),
         onTap: ignored.isEmpty ? null : () => _showIgnoredGroupsDialog(context),
       ),
@@ -267,26 +272,6 @@ class SettingsScreen extends StatelessWidget {
       ),
     );
   }
-
-  /// 昼夜模式：下拉选择（跟随系统/浅色/深色）
-  Widget _themeModeRow() {
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: SettingsService.themeModeNotifier,
-      builder: (context, mode, _) => _Row(
-        title: '昼夜模式',
-        subtitle: '跟随系统 / 浅色 / 深色',
-        trailing: QDropdown<ThemeMode>(
-          value: mode,
-          options: const {
-            ThemeMode.system: '跟随系统',
-            ThemeMode.light: '浅色',
-            ThemeMode.dark: '深色',
-          },
-          onChanged: (v) => SettingsService.themeModeNotifier.value = v,
-        ),
-      ),
-    );
-  }
 }
 
 /// 设置行：新组件层 QRow + 图标块（按标题配图标）。
@@ -330,43 +315,6 @@ class _Row extends StatelessWidget {
     trailing: trailing ?? (onTap != null ? const QChevron() : null),
     onTap: onTap,
   );
-}
-
-class _QTextAction extends StatelessWidget {
-  final String label;
-  final VoidCallback onTap;
-  final bool enabled;
-  const _QTextAction({
-    required this.label,
-    required this.onTap,
-    this.enabled = true,
-  });
-  @override
-  Widget build(BuildContext context) {
-    final t = QTokens.of(context);
-    return Opacity(
-      opacity: enabled ? 1 : 0.4,
-      child: Material(
-        color: t.selected,
-        borderRadius: BorderRadius.circular(999),
-        child: InkWell(
-          onTap: enabled ? onTap : null,
-          borderRadius: BorderRadius.circular(999),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: t.selectedText,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// 设置分组卡：QCard 28 圆角，组间 14 间距，标题在卡内。
@@ -431,13 +379,15 @@ class _CacheTileState extends State<_CacheTile> {
           '回收站和各项设置不会被清除。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('清除'),
+          QButton(
+            label: '清除',
+            danger: true,
+            onTap: () => Navigator.pop(c, true),
           ),
         ],
       ),
@@ -446,9 +396,7 @@ class _CacheTileState extends State<_CacheTile> {
     final freed = await CacheService.clearAll();
     await _reload();
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已清除扫描缓存，释放 ${_fmt(freed)}')));
+      qSnack(context, '已清除扫描缓存，释放 ${_fmt(freed)}');
     }
   }
 
@@ -458,10 +406,11 @@ class _CacheTileState extends State<_CacheTile> {
     return _Row(
       title: '清除扫描缓存',
       subtitle: b == null ? '正在统计…' : '当前缓存 ${_fmt(b)}，清除后下次扫描变慢，结果不受影响',
-      trailing: _QTextAction(
+      trailing: QButton(
         label: '清除',
-        enabled: b != null && b > 0,
-        onTap: _confirmClear,
+        secondary: true,
+        compact: true,
+        onTap: b != null && b > 0 ? _confirmClear : null,
       ),
     );
   }
@@ -482,7 +431,7 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                 valueListenable: IgnoreService.labels,
                 builder: (context, labels, _) {
                   if (ignored.isEmpty) {
-                    return const Text('没有被忽略的分组。');
+                    return const QEmpty('没有被忽略的分组。', compact: true);
                   }
                   final keys = ignored.toList()
                     ..sort((a, b) {
@@ -502,9 +451,11 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                         return QRow(
                           title: IgnoreService.labelFor(key),
                           subtitle: '恢复后，下次开始整理扫描时会再次出现',
-                          trailing: TextButton(
-                            onPressed: () => IgnoreService.unignore(key),
-                            child: const Text('恢复'),
+                          trailing: QButton(
+                            label: '恢复',
+                            secondary: true,
+                            compact: true,
+                            onTap: () => IgnoreService.unignore(key),
                           ),
                         );
                       },
@@ -517,17 +468,16 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
       actions: [
         ValueListenableBuilder<Set<String>>(
           valueListenable: IgnoreService.ignored,
-          builder: (context, ignored, _) => TextButton(
-            onPressed: ignored.isEmpty
+          builder: (context, ignored, _) => QButton(
+            label: '全部清除',
+            secondary: true,
+            danger: true,
+            onTap: ignored.isEmpty
                 ? null
                 : () => _confirmClearIgnored(dialogContext),
-            child: const Text('全部清除'),
           ),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialogContext),
-          child: const Text('关闭'),
-        ),
+        QButton(label: '关闭', onTap: () => Navigator.pop(dialogContext)),
       ],
     ),
   );
@@ -540,13 +490,15 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
       title: const Text('全部清除忽略分组'),
       content: const Text('全部清除后，这些分组在下次扫描时会重新出现。'),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c, false),
-          child: const Text('取消'),
+        QButton(
+          label: '取消',
+          secondary: true,
+          onTap: () => Navigator.pop(c, false),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(c, true),
-          child: const Text('全部清除'),
+        QButton(
+          label: '全部清除',
+          danger: true,
+          onTap: () => Navigator.pop(c, true),
         ),
       ],
     ),
@@ -554,9 +506,7 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
   if (ok == true) {
     await IgnoreService.clear();
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已全部清除，请开始整理扫描')));
+      qSnack(context, '已全部清除，请开始整理扫描');
     }
   }
 }
@@ -639,8 +589,11 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                 ),
               Align(
                 alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: scanAll
+                child: QButton(
+                  label: '添加目录…',
+                  secondary: true,
+                  icon: QIcons.newFolder,
+                  onTap: scanAll
                       ? null
                       : () async {
                           final dir = await FilePicker.platform
@@ -649,27 +602,26 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                             setState(() => selected.add(dir));
                           }
                         },
-                  icon: const Icon(QIcons.newFolder, size: 18),
-                  label: const Text('添加目录…', style: TextStyle(fontSize: 13)),
                 ),
               ),
             ],
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(ctx),
           ),
-          FilledButton(
-            onPressed: () {
+          QButton(
+            label: '确定',
+            onTap: () {
               SettingsService.scanAllDirsNotifier.value = scanAll;
               SettingsService.scanDirsNotifier.value = scanAll
                   ? []
                   : selected.toList();
               Navigator.pop(ctx);
             },
-            child: const Text('确定'),
           ),
         ],
       ),
@@ -702,7 +654,7 @@ class _DataDirTileState extends State<DataDirTile> {
 
   void _snack(String msg) {
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      qSnack(context, msg);
     }
   }
 
@@ -719,18 +671,13 @@ class _DataDirTileState extends State<DataDirTile> {
           '只切换则旧文件留在原地，新文件存到新位置。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('取消'),
+          QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
+          QButton(
+            label: '只切换',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('只切换'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('搬移并切换'),
-          ),
+          QButton(label: '搬移并切换', onTap: () => Navigator.pop(c, true)),
         ],
       ),
     );
@@ -760,19 +707,14 @@ class _DataDirTileState extends State<DataDirTile> {
           '回收站、备份、清单都存放在这里，卸载应用不会删除。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('取消'),
-          ),
+          QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
           if (DataDir.isCustom)
-            TextButton(
-              onPressed: () => Navigator.pop(c, 'default'),
-              child: const Text('恢复默认'),
+            QButton(
+              label: '恢复默认',
+              secondary: true,
+              onTap: () => Navigator.pop(c, 'default'),
             ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, 'pick'),
-            child: const Text('更换目录'),
-          ),
+          QButton(label: '更换目录', onTap: () => Navigator.pop(c, 'pick')),
         ],
       ),
     );
@@ -813,7 +755,7 @@ class _BackupTileState extends State<BackupTile> {
 
   void _snack(String msg) {
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      qSnack(context, msg);
     }
   }
 
@@ -853,14 +795,12 @@ class _BackupTileState extends State<BackupTile> {
           '导出清单与回收站记录会与现有记录合并。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('恢复'),
-          ),
+          QButton(label: '恢复', onTap: () => Navigator.pop(c, true)),
         ],
       ),
     );
@@ -893,14 +833,23 @@ class _BackupTileState extends State<BackupTile> {
     }
     final picked = await showDialog<String>(
       context: context,
-      builder: (c) => SimpleDialog(
+      builder: (c) => QDialog(
         title: const Text('选择备份文件'),
-        children: [
-          for (final n in names)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, n),
-              child: Text(n),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 420),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final n in names)
+                  QRow(title: n, onTap: () => Navigator.pop(c, n)),
+              ],
             ),
+          ),
+        ),
+        actions: [
+          QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
         ],
       ),
     );
@@ -939,22 +888,18 @@ class _BackupTileState extends State<BackupTile> {
           '存放在数据目录的备份子目录中。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('取消'),
+          QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
+          QButton(
+            label: '选择文件恢复',
+            secondary: true,
+            onTap: () => Navigator.pop(c, 'file'),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(c, 'file'),
-            child: const Text('选择文件恢复'),
+          QButton(
+            label: '从备份恢复',
+            secondary: true,
+            onTap: () => Navigator.pop(c, 'list'),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(c, 'list'),
-            child: const Text('从备份恢复'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, 'export'),
-            child: const Text('导出备份'),
-          ),
+          QButton(label: '导出备份', onTap: () => Navigator.pop(c, 'export')),
         ],
       ),
     );
@@ -1116,10 +1061,11 @@ class IgnoredGroupsTile extends StatelessWidget {
       subtitle: ignored.isEmpty
           ? '无，被忽略的分组不再出现在扫描结果中'
           : '${ignored.length} 组被忽略，点击逐条恢复',
-      trailing: _QTextAction(
+      trailing: QButton(
         label: '查看',
-        enabled: ignored.isNotEmpty,
-        onTap: () => _showIgnoredGroupsDialog(context),
+        secondary: true,
+        compact: true,
+        onTap: ignored.isEmpty ? null : () => _showIgnoredGroupsDialog(context),
       ),
       onTap: ignored.isEmpty ? null : () => _showIgnoredGroupsDialog(context),
     ),

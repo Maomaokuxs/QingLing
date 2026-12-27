@@ -89,11 +89,7 @@ class _GroupCardState extends State<GroupCard> {
                   Flexible(
                     child: Text(
                       group.displayTitle,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 17,
-                        color: t.text,
-                      ),
+                      style: t.titleLg.copyWith(fontWeight: FontWeight.w900),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -220,19 +216,16 @@ class _GroupCardState extends State<GroupCard> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (s.isFakeLossless)
-                            _TagBadge(icon: QIcons.warning, label: '疑似假无损'),
+                            QBadge('疑似假无损', icon: QIcons.warning),
                           if (widget.hasCover[s.path] == true)
                             Padding(
                               padding: const EdgeInsets.only(left: 6),
-                              child: _TagBadge(icon: QIcons.image, label: '封面'),
+                              child: QBadge('封面', icon: QIcons.image),
                             ),
                           if (widget.hasLyrics[s.path] == true)
                             Padding(
                               padding: const EdgeInsets.only(left: 6),
-                              child: _TagBadge(
-                                icon: QIcons.lyrics,
-                                label: '歌词',
-                              ),
+                              child: QBadge('歌词', icon: QIcons.lyrics),
                             ),
                         ],
                       ),
@@ -242,11 +235,7 @@ class _GroupCardState extends State<GroupCard> {
                       padding: const EdgeInsets.only(top: 6),
                       child: ValueListenableBuilder<double>(
                         valueListenable: widget.playProgress,
-                        builder: (_, p, _) => LinearProgressIndicator(
-                          value: p,
-                          minHeight: 2,
-                          backgroundColor: scheme.surfaceContainerHighest,
-                        ),
+                        builder: (_, p, _) => QProgress(value: p),
                       ),
                     ),
                 ],
@@ -283,8 +272,7 @@ class _GroupCardState extends State<GroupCard> {
   }
 }
 
-/// 分组卡右上角"..."菜单：极简风 showMenu，与排序菜单/设置下拉框统一。
-/// 白卡 + 1px 细边框 + 14px 圆角，选项 12px 灰字，细分隔线，无灰底高亮。
+/// 分组卡右上角"..."菜单：统一玻璃菜单 QMenu，与下拉框同款浮层。
 /// 四个选项均为动作项（无选中态，不显示对勾）。
 class _CardMenuButton extends StatelessWidget {
   final VoidCallback onSelectWorst;
@@ -307,40 +295,9 @@ class _CardMenuButton extends StatelessWidget {
   ];
 
   Future<void> _showMenu(BuildContext context) async {
-    final scheme = Theme.of(context).colorScheme;
-    final button = context.findRenderObject() as RenderBox?;
-    final overlay =
-        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
-    if (button == null || overlay == null) return;
-    final position = RelativeRect.fromRect(
-      Rect.fromPoints(
-        button.localToGlobal(Offset.zero, ancestor: overlay),
-        button.localToGlobal(
-          button.size.bottomRight(Offset.zero),
-          ancestor: overlay,
-        ),
-      ),
-      Offset.zero & overlay.size,
-    );
-    final result = await showMenu<String>(
-      context: context,
-      position: position,
-      color: QTokens.of(context).card,
-      elevation: 8,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      items: [
-        for (var i = 0; i < _options.length; i++) ...[
-          if (i > 0) const PopupMenuDivider(height: 1),
-          PopupMenuItem<String>(
-            value: _options[i].$1,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Text(
-              _options[i].$2,
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
-          ),
-        ],
-      ],
+    final result = await qShowMenu<String>(
+      context,
+      items: [for (final o in _options) QMenuItem(o.$1, o.$2)],
     );
     if (result == null) return;
     switch (result) {
@@ -368,26 +325,6 @@ class _CardMenuButton extends StatelessWidget {
           child: Icon(QIcons.more, color: scheme.onSurfaceVariant),
         ),
       ),
-    );
-  }
-}
-
-/// 小标签：封面 / 歌词，中性配色。
-class _TagBadge extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  const _TagBadge({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = Theme.of(context).colorScheme.onSurfaceVariant;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 10, color: c),
-        const SizedBox(width: 2),
-        Text(label, style: TextStyle(fontSize: 10, color: c)),
-      ],
     );
   }
 }

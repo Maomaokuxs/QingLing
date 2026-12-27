@@ -76,10 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
     coordinator.addListener(_onCoordinatorChanged);
     coordinator.onScanError = (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('扫描失败: ${errorDisplayText(e)}')));
+      qSnack(context, '扫描失败: ${errorDisplayText(e)}');
     };
     if (widget.coordinator == null) {
       coordinator.loadCachedSongs();
@@ -148,10 +145,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('无法试听: $e')));
+      qSnack(context, '无法试听: $e');
     }
   }
 
@@ -161,10 +155,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _playFromStart(s);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('无法试听: $e')));
+      qSnack(context, '无法试听: $e');
     }
   }
 
@@ -174,27 +165,13 @@ class _HomeScreenState extends State<HomeScreen> {
     SongFile? pickA;
     SongFile? pickB;
 
-    Widget abChip(String label, Color color) {
-      return Container(
-        margin: const EdgeInsets.only(left: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
-            color: color,
-          ),
-        ),
-      );
-    }
+    Widget abChip(String label, Color color) => Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: QBadge(label, bg: color.withValues(alpha: 0.15), fg: color),
+    );
 
-    await showModalBottomSheet(
-      context: context,
+    await showQSheet(
+      context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx2, setState) {
@@ -224,71 +201,64 @@ class _HomeScreenState extends State<HomeScreen> {
           }
 
           final scheme = Theme.of(ctx2).colorScheme;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'AB 对比试听',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          return QSheet(
+            title: 'AB 对比试听',
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  g.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    g.displayTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Flexible(
-                    child: ListView(
-                      shrinkWrap: true,
-                      children: [
-                        for (final s in g.songs)
-                          QRow(
-                            title: s.displayName,
-                            subtitle:
-                                '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize}',
-                            selected:
-                                pickA?.path == s.path || pickB?.path == s.path,
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (pickA?.path == s.path)
-                                  abChip('A', scheme.primary),
-                                if (pickB?.path == s.path)
-                                  abChip('B', const Color(0xFF15181C)),
-                              ],
-                            ),
-                            onTap: () => assign(s),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
                     children: [
-                      playButton('A', pickA, scheme.primary),
-                      const SizedBox(width: 8),
-                      playButton('B', pickB, const Color(0xFF15181C)),
+                      for (final s in g.songs)
+                        QRow(
+                          title: s.displayName,
+                          subtitle:
+                              '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize}',
+                          selected:
+                              pickA?.path == s.path || pickB?.path == s.path,
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (pickA?.path == s.path)
+                                abChip('A', scheme.primary),
+                              if (pickB?.path == s.path)
+                                abChip('B', const Color(0xFF15181C)),
+                            ],
+                          ),
+                          onTap: () => assign(s),
+                        ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '点歌曲设为 A / B（再点取消），选好后点下方按钮来回试听，每次都从头播放',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: scheme.onSurfaceVariant,
-                    ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    playButton('A', pickA, scheme.primary),
+                    const SizedBox(width: 8),
+                    playButton('B', pickB, const Color(0xFF15181C)),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '点歌曲设为 A / B（再点取消），选好后点下方按钮来回试听，每次都从头播放',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: scheme.onSurfaceVariant,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           );
         },
@@ -383,10 +353,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _ignoreGroup(DuplicateGroup g) async {
     await coordinator.ignoreGroup(g);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('已忽略该组，可在设置中恢复')));
+    qSnack(context, '已忽略该组，可在设置中恢复');
   }
 
   void _showDetailsSheet(SongFile s) {
@@ -415,34 +382,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     const order = ['无损', '高音质', '标准', '较差'];
     final totalBytes = allSongs.fold(0, (p, e) => p + e.sizeBytes);
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                '曲库统计',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              _statRow('总歌曲', '$totalSongs 首 · ${_fmt(totalBytes)}'),
-              _statRow('重复组', '${groups.length} 组'),
-              const SizedBox(height: 12),
-              for (final label in order)
-                if (byLabel.containsKey(label))
-                  _statRow(
-                    label,
-                    '${byLabel[label]!.length} 首 · ${_fmt(byLabel[label]!.fold(0, (p, e) => p + e.sizeBytes))}',
-                  ),
-              const SizedBox(height: 12),
-              _statRow('已选删除', '$totalSelected 首'),
-            ],
-          ),
+    showQSheet(
+      context,
+      builder: (ctx) => QSheet(
+        title: '曲库统计',
+        scrollable: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _statRow('总歌曲', '$totalSongs 首 · ${_fmt(totalBytes)}'),
+            _statRow('重复组', '${groups.length} 组'),
+            const SizedBox(height: 12),
+            for (final label in order)
+              if (byLabel.containsKey(label))
+                _statRow(
+                  label,
+                  '${byLabel[label]!.length} 首 · ${_fmt(byLabel[label]!.fold(0, (p, e) => p + e.sizeBytes))}',
+                ),
+            const SizedBox(height: 12),
+            _statRow('已选删除', '$totalSelected 首'),
+          ],
         ),
       ),
     );
@@ -498,9 +458,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (ds.isNotEmpty) toDelete[gg] = ds;
     }
     if (toDelete.isEmpty) return;
-    final ok = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
+    final ok = await showQSheet<bool>(
+      context,
+      draggable: true,
       builder: (c) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.7,
@@ -516,15 +476,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: Text(
                       '待删清单（${toDelete.values.fold(0, (p, e) => p + e.length)} 个，'
                       '释放 ${_fmt(totalSelectedBytes)}）',
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                      ),
+                      style: QTokens.of(context).titleSm,
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(c2, false),
-                    child: const Text('取消'),
+                  QButton(
+                    label: '取消',
+                    secondary: true,
+                    onTap: () => Navigator.pop(c2, false),
                   ),
                   QButton(
                     label: '移至回收站',
@@ -639,29 +597,25 @@ class _HomeScreenState extends State<HomeScreen> {
           '\n删除备份已保存，可在导出清单中查看并恢复。',
         ),
         actions: [
-          TextButton(
-            onPressed: () async {
+          QButton(
+            label: '撤销',
+            secondary: true,
+            onTap: () async {
               Navigator.pop(c);
               final n = await TrashService.restoreLastBatch();
               if (!mounted) return;
-              ScaffoldMessenger.of(context).clearSnackBars();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(n > 0 ? '已撤销 $n 个，请再次整理扫描' : '无可撤销')),
-              );
+              qSnack(context, n > 0 ? '已撤销 $n 个，请再次整理扫描' : '无可撤销');
             },
-            child: const Text('撤销'),
           ),
-          TextButton(
-            onPressed: () => ShareService.shareText(
+          QButton(
+            label: '导出报告',
+            secondary: true,
+            onTap: () => ShareService.shareText(
               _buildDeleteReport(deletedRecords),
               title: '分享清理报告',
             ),
-            child: const Text('导出报告'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('完成'),
-          ),
+          QButton(label: '完成', onTap: () => Navigator.pop(c)),
         ],
       ),
     );
@@ -730,18 +684,10 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Text(
               totalSongs > 0 ? '共 $totalSongs 首' : '正在扫描...',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              style: QTokens.of(context).titleMd,
             ),
             const SizedBox(height: 12),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: scanProgress > 0 ? scanProgress : null,
-                minHeight: 8,
-                color: QTokens.of(context).primary,
-                backgroundColor: QTokens.of(context).selected,
-              ),
-            ),
+            QProgress(value: scanProgress > 0 ? scanProgress : null),
             const SizedBox(height: 12),
             Text(
               scanPhase,
@@ -768,9 +714,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Text(
                 value,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
+                style: t.statNumber.copyWith(
                   color: accent ? t.primary : t.text,
                 ),
                 maxLines: 1,
@@ -898,38 +842,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildEmpty(ColorScheme scheme) {
     final bool isNoDup =
         totalSongs > 0 && groups.isEmpty && status.contains('未发现');
-    final t = QTokens.of(context);
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            QCover(seed: isNoDup ? 1 : 0, size: 72),
-            const SizedBox(height: 20),
-            Text(
-              isNoDup ? '没有重复项目' : '发现重复歌曲',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-                color: t.text,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              isNoDup ? '已扫描 $totalSongs 首，未发现重复歌曲。' : status,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: t.muted, fontSize: 12),
-            ),
-            const SizedBox(height: 28),
-            QButton(
-              label: isNoDup ? '再次整理' : '开始整理',
-              icon: isNoDup ? QIcons.refresh : QIcons.radar,
-              onTap: widget.onRescanInOrganize ?? coordinator.scan,
-            ),
-          ],
-        ),
-      ),
+    return QEmpty(
+      isNoDup ? '已扫描 $totalSongs 首，未发现重复歌曲。' : status,
+      title: isNoDup ? '没有重复项目' : '发现重复歌曲',
+      coverSeed: isNoDup ? 1 : 0,
+      actionLabel: isNoDup ? '再次整理' : '开始整理',
+      onAction: widget.onRescanInOrganize ?? coordinator.scan,
     );
   }
 
@@ -976,8 +894,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// 极简排序菜单按钮：点击弹出白卡菜单（1px 细边框 + 14px 圆角），
-/// 选中项黑字加粗 + 右侧对勾，无灰底高亮。与设置页下拉框统一。
+/// 排序菜单按钮：统一玻璃菜单 QMenu，与下拉框同款浮层，选中项高亮加对勾。
 class _SortMenuButton extends StatelessWidget {
   final String value;
   final ValueChanged<String> onChanged;
@@ -991,57 +908,11 @@ class _SortMenuButton extends StatelessWidget {
   };
 
   Future<void> _showMenu(BuildContext context) async {
-    final scheme = Theme.of(context).colorScheme;
-    final button = context.findRenderObject() as RenderBox?;
-    final overlay =
-        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
-    if (button == null || overlay == null) return;
-    final position = RelativeRect.fromRect(
-      Rect.fromPoints(
-        button.localToGlobal(Offset.zero, ancestor: overlay),
-        button.localToGlobal(
-          button.size.bottomRight(Offset.zero),
-          ancestor: overlay,
-        ),
-      ),
-      Offset.zero & overlay.size,
-    );
-    final entries = _options.entries.toList();
-    final result = await showMenu<String>(
-      context: context,
-      position: position,
-      color: QTokens.of(context).card,
-      elevation: 8,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    final result = await qShowMenu<String>(
+      context,
       items: [
-        for (var i = 0; i < entries.length; i++) ...[
-          if (i > 0) const PopupMenuDivider(height: 1),
-          PopupMenuItem<String>(
-            value: entries[i].key,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  entries[i].value,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: entries[i].key == value
-                        ? FontWeight.w700
-                        : FontWeight.normal,
-                    color: entries[i].key == value
-                        ? scheme.onSurface
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-                if (entries[i].key == value) ...[
-                  const SizedBox(width: 8),
-                  Icon(QIcons.check, size: 14, color: scheme.onSurface),
-                ],
-              ],
-            ),
-          ),
-        ],
+        for (final e in _options.entries)
+          QMenuItem(e.key, e.value, selected: e.key == value),
       ],
     );
     if (result != null) onChanged(result);

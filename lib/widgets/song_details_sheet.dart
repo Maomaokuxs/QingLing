@@ -25,10 +25,9 @@ Future<void> showSongDetailsSheet(
   VoidCallback? onLyricoSaved,
   VoidCallback? onTrashed,
 }) {
-  return showModalBottomSheet(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
+  return showQSheet(
+    context,
+    draggable: true,
     builder: (_) => DraggableScrollableSheet(
       initialChildSize: 0.72,
       minChildSize: 0.45,
@@ -337,14 +336,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '重复检查',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-              color: t.text,
-            ),
-          ),
+          Text('重复检查', style: t.titleMd),
           const SizedBox(height: 5),
           Text(desc, style: TextStyle(fontSize: 14, color: t.muted)),
           if (!_checking && g != null && widget.onOpenDecision != null) ...[
@@ -421,9 +413,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       result = await LyricoService.editSong(widget.song);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('打开 Lyrico 失败：$e')));
+      qSnack(context, '打开 Lyrico 失败：$e');
       return;
     }
     if (!mounted) return;
@@ -440,9 +430,10 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
             title: const Text('未安装 Lyrico'),
             content: const Text('编辑标签、歌词需要安装 Lyrico（开源免费），去 GitHub 下载吗？'),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: const Text('取消'),
+              QButton(
+                label: '取消',
+                secondary: true,
+                onTap: () => Navigator.pop(c, false),
               ),
               QButton(label: '去下载', onTap: () => Navigator.pop(c, true)),
             ],

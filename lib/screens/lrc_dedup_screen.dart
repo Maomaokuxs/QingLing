@@ -77,9 +77,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
     }
     final success = await LrcScanner.deleteFiles(toDel);
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(success ? '已删除' : '删除失败或已取消')));
+    qSnack(context, success ? '已删除' : '删除失败或已取消');
     if (success) _scan();
   }
 
@@ -164,16 +162,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
               ),
             ),
       child: scanning
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 16),
-                  Text(status, style: TextStyle(color: t.muted)),
-                ],
-              ),
-            )
+          ? QLoading(text: status)
           : groups.isEmpty
           ? QEmpty(status, icon: QIcons.lyrics)
           : ListView.builder(

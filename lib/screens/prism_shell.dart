@@ -860,12 +860,9 @@ class _OrganizePage extends StatelessWidget {
         // 不留空白占位；工具入口是功能入口，始终保留。
         if (coordinator.groups.isEmpty && fakeCount == 0) ...[
           const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text(
-              '曲库很干净，没有待处理项',
-              style: TextStyle(fontSize: 13, color: t.muted),
-            ),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: QEmpty('曲库很干净，没有待处理项', compact: true),
           ),
         ] else ...[
           const SizedBox(height: 14),
@@ -1499,12 +1496,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 borderRadius: BorderRadius.circular(24),
               ),
               child: _lyrics.isEmpty
-                  ? Center(
-                      child: Text(
-                        '暂无歌词',
-                        style: TextStyle(color: t.muted, fontSize: 15),
-                      ),
-                    )
+                  ? const QEmpty('暂无歌词', compact: true)
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -1583,13 +1575,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
         const SizedBox(height: 12),
         Expanded(
           child: _lyrics.isEmpty
-              ? Center(
-                  child: Text(
-                    '暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: t.muted, height: 1.8),
-                  ),
-                )
+              ? const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示')
               : ListView.builder(
                   controller: _lyricScroll,
                   physics: const ClampingScrollPhysics(),

@@ -39,9 +39,7 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
   /// 导出当前清单：本页内选格式，不弹回主页。
   Future<void> _exportCurrent() async {
     if (widget.groups.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('暂无重复清单，请先扫描')));
+      qSnack(context, '暂无重复清单，请先扫描');
       return;
     }
     final fmt = await showDialog<String>(
@@ -79,9 +77,10 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
           '将删除 ${_fmtTime(list.savedAt)} 的清单记录（${list.songs.length} 首），不影响曲库与回收站里的文件',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
           QButton(
             label: '删除',
@@ -115,7 +114,7 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
     return QPage(
       title: '导出清单',
       child: loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const QLoading()
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               children: [

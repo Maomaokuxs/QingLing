@@ -63,20 +63,13 @@ class _AboutScreenState extends State<AboutScreen> {
     setState(() => _checking = false);
     switch (result.status) {
       case UpdateStatus.upToDate:
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('已是最新版本')));
+        qSnack(context, '已是最新版本');
       case UpdateStatus.noReleases:
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('暂无可用更新')));
+        qSnack(context, '暂无可用更新');
       case UpdateStatus.error:
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}',
-            ),
-          ),
+        qSnack(
+          context,
+          '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}',
         );
       case UpdateStatus.available:
         showUpdatePrompt(context, result.info!);
@@ -90,14 +83,11 @@ class _AboutScreenState extends State<AboutScreen> {
     if (!mounted) return;
     setState(() => _redownloading = false);
     if (result.info == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            result.error == null
-                ? '获取最新版本失败，请检查网络'
-                : serviceErrorText(result.error!),
-          ),
-        ),
+      qSnack(
+        context,
+        result.error == null
+            ? '获取最新版本失败，请检查网络'
+            : serviceErrorText(result.error!),
       );
       return;
     }
@@ -111,11 +101,7 @@ class _AboutScreenState extends State<AboutScreen> {
     } catch (e) {
       AppLog.warn('about_screen error', e);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('打不开浏览器，请手动前往 github.com/Maomaokuxs/QingLing/issues'),
-        ),
-      );
+      qSnack(context, '打不开浏览器，请手动前往 github.com/Maomaokuxs/QingLing/issues');
     }
   }
 
@@ -130,10 +116,7 @@ class _AboutScreenState extends State<AboutScreen> {
           child: Text(notes.isEmpty ? '暂时拉不到更新日志，请检查网络。' : notes),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('关闭'),
-          ),
+          QButton(label: '关闭', secondary: true, onTap: () => Navigator.pop(c)),
         ],
       ),
     );
@@ -158,14 +141,7 @@ class _AboutScreenState extends State<AboutScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '应用更新',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    color: t.text,
-                  ),
-                ),
+                Text('应用更新', style: t.titleLg),
                 const SizedBox(height: 4),
                 Text('检查新版本，或重新下载当前版本安装包。', style: t.rowSub),
                 const SizedBox(height: 8),
@@ -228,13 +204,7 @@ class _AboutScreenState extends State<AboutScreen> {
                   onTap: () async {
                     final path = await DiagnosticsService.exportAndShare();
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            path == null ? '诊断导出失败' : '诊断已导出到 $path',
-                          ),
-                        ),
-                      );
+                      qSnack(context, path == null ? '诊断导出失败' : '诊断已导出到 $path');
                     }
                   },
                 ),
@@ -278,11 +248,7 @@ class _UpdateButton extends StatelessWidget {
           height: 50,
           alignment: Alignment.center,
           child: busy
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: fg),
-                )
+              ? QLoading(small: true, color: fg)
               : Text(
                   label,
                   style: TextStyle(
