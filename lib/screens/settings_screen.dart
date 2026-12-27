@@ -135,28 +135,6 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
-  /// 忽略的分组：点开逐条查看、单独恢复，也可全部清除。
-  Widget _ignoredRow(BuildContext context) {
-    return ValueListenableBuilder<Set<String>>(
-      valueListenable: IgnoreService.ignored,
-      builder: (context, ignored, _) => _Row(
-        title: '忽略的分组',
-        subtitle: ignored.isEmpty
-            ? '无，被忽略的分组不再出现在扫描结果中'
-            : '${ignored.length} 组被忽略，点击逐条恢复',
-        trailing: QButton(
-          label: '查看',
-          secondary: true,
-          compact: true,
-          onTap: ignored.isEmpty
-              ? null
-              : () => _showIgnoredGroupsDialog(context),
-        ),
-        onTap: ignored.isEmpty ? null : () => _showIgnoredGroupsDialog(context),
-      ),
-    );
-  }
-
   /// 自动扫描开关
   Widget _autoScanRow(bool enabled) {
     return ValueListenableBuilder<int>(
