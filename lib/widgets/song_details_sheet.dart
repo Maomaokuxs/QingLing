@@ -3,35 +3,44 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
+import '../services/delete_service.dart';
 import '../services/lyrico_service.dart';
+import '../services/scan_coordinator.dart';
+import '../services/similarity_service.dart';
+import '../services/trash_service.dart';
 import '../ui/qingling_ui.dart';
 
-/// 文件详情 BottomSheet：完整元数据。
-/// DraggableScrollableSheet 限高（60% 起、最大 85%），内容再长也不撑满全屏。
-/// 顶部文件名截断 3 行；底部按钮固定，不随内容滚动。
+/// 歌曲详情底部弹层（C 小图定版）：72dp 封面、右上 Lyrico 编辑胶囊与
+/// 红色回收站圆钮、格式徽章、重复检查卡、信息卡、底栏复制路径+播放。
+/// 试听已从详情页删除。
 Future<void> showSongDetailsSheet(
   BuildContext context,
   SongFile s, {
-  required VoidCallback onPreview,
-  required bool playing,
+  required VoidCallback onPlay,
+  ScanCoordinator? coordinator,
+  VoidCallback? onOpenDecision,
   VoidCallback? onLyricoSaved,
+  VoidCallback? onTrashed,
 }) {
   return showModalBottomSheet(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
     builder: (_) => DraggableScrollableSheet(
-      initialChildSize: 0.6,
-      minChildSize: 0.4,
-      maxChildSize: 0.85,
+      initialChildSize: 0.72,
+      minChildSize: 0.45,
+      maxChildSize: 0.92,
       expand: false,
       builder: (context, scrollController) => _SongDetailsSheet(
         song: s,
-        onPreview: onPreview,
-        playing: playing,
+        onPlay: onPlay,
+        coordinator: coordinator,
+        onOpenDecision: onOpenDecision,
         onLyricoSaved: onLyricoSaved,
+        onTrashed: onTrashed,
         scrollController: scrollController,
       ),
     ),
@@ -40,15 +49,19 @@ Future<void> showSongDetailsSheet(
 
 class _SongDetailsSheet extends StatefulWidget {
   final SongFile song;
-  final VoidCallback onPreview;
-  final bool playing;
+  final VoidCallback onPlay;
+  final ScanCoordinator? coordinator;
+  final VoidCallback? onOpenDecision;
   final VoidCallback? onLyricoSaved;
+  final VoidCallback? onTrashed;
   final ScrollController scrollController;
   const _SongDetailsSheet({
     required this.song,
-    required this.onPreview,
-    required this.playing,
-    this.onLyricoSaved,
+    required this.onPlay,
+    required this.coordinator,
+    required this.onOpenDecision,
+    required this.onLyricoSaved,
+    required this.onTrashed,
     required this.scrollController,
   });
 
@@ -60,11 +73,14 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   ({int sampleRate, int channels})? _details;
   bool _copiedTip = false;
   Timer? _copiedTimer;
+  bool _checking = true;
+  DuplicateGroup? _dupGroup;
 
   @override
   void initState() {
     super.initState();
     _loadDetails();
+    _checkDuplicate();
   }
 
   Future<void> _loadDetails() async {
@@ -75,8 +91,53 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     if (mounted) setState(() => _details = d);
   }
 
-  /// 复制成功提示显示在详情弹层内部：SnackBar 在弹层底下会被挡住，
-  /// 用户只感到震动看不到文字。
+  /// 单曲重复检查：先查现有分组；没有则只拿候选子集（时长接近/同名/同大小）
+  /// 跑现有识别逻辑即时比对，不触发整体扫描。
+  Future<void> _checkDuplicate() async {
+    final c = widget.coordinator;
+    if (c == null) {
+      if (mounted) setState(() => _checking = false);
+      return;
+    }
+    for (final g in c.groups) {
+      if (g.songs.any((e) => e.path == widget.song.path)) {
+        if (mounted) {
+          setState(() {
+            _dupGroup = g;
+            _checking = false;
+          });
+        }
+        return;
+      }
+    }
+    final s = widget.song;
+    final candidates = c.allSongs.where((e) {
+      if (e.path == s.path) return true;
+      final durClose = (e.durationMs - s.durationMs).abs() <= 5000;
+      final sameTitle =
+          e.title.toLowerCase() == s.title.toLowerCase() && s.title.isNotEmpty;
+      return durClose || sameTitle || e.sizeBytes == s.sizeBytes;
+    }).toList();
+    DuplicateGroup? found;
+    if (candidates.length > 1) {
+      final groups = await SimilarityService.groupSimilarSongsWithFingerprint(
+        candidates,
+      );
+      for (final g in groups) {
+        if (g.songs.any((e) => e.path == s.path)) {
+          found = g;
+          break;
+        }
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _dupGroup = found;
+        _checking = false;
+      });
+    }
+  }
+
   Future<void> _copyPath(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -97,60 +158,121 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     final s = widget.song;
+    final c = widget.coordinator;
     return SafeArea(
       child: Column(
         children: [
           Expanded(
             child: ListView(
               controller: widget.scrollController,
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
               children: [
-                // 超长文件名截断 3 行，完整标题仍在下方"标题"/"完整路径"可见。
-                Text(
-                  s.displayName,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: t.text,
-                  ),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '音质：${s.effectiveQualityLabel} · ${s.formattedBitrate}${s.isFakeLossless ? ' · 疑似假无损（频谱截止 ${(s.spectral!.cutoffHz / 1000).toStringAsFixed(1)}kHz，约 ${s.spectral!.estimatedTrueBitrateKbps}kbps 来源）' : ''}',
-                  style: TextStyle(fontSize: 12, color: t.muted),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    QSongCover(song: s, size: 72, radius: 12),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.displayName,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 21,
+                              fontWeight: FontWeight.w800,
+                              color: t.text,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              if (s.artist.isNotEmpty) s.artist,
+                              if (s.album.isNotEmpty) s.album,
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 14, color: t.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        QButton(
+                          label: 'Lyrico 编辑',
+                          secondary: true,
+                          onTap: _openLyrico,
+                        ),
+                        const SizedBox(height: 8),
+                        GestureDetector(
+                          onTap: _confirmTrash,
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: t.danger.withValues(alpha: 0.12),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              QIcons.delete,
+                              size: 20,
+                              color: t.danger,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
-                _row('标题', s.title.isNotEmpty ? s.title : '—'),
-                _row('歌手', s.artist.isNotEmpty ? s.artist : '—'),
-                _row('专辑', s.album.isNotEmpty ? s.album : '—'),
-                _row('格式', s.extension.toUpperCase()),
-                _row('码率', s.formattedBitrate),
-                _row(
-                  '采样率',
-                  _details == null
-                      ? '读取中…'
-                      : AudioDetailsService.formatSampleRate(
-                          _details!.sampleRate,
-                        ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    QBadge(s.extension.toUpperCase()),
+                    QBadge(s.effectiveQualityLabel),
+                    if (s.isFakeLossless) const QBadge('疑似假无损'),
+                    if (c?.hasCoverMap[s.path] == true) const QBadge('有封面'),
+                    if (c?.hasLyricsMap[s.path] == true) const QBadge('有歌词'),
+                  ],
                 ),
-                _row(
-                  '声道',
-                  _details == null
-                      ? '读取中…'
-                      : AudioDetailsService.formatChannels(_details!.channels),
+                const SizedBox(height: 14),
+                _dupCard(t),
+                const SizedBox(height: 14),
+                QCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 6,
+                  ),
+                  child: Column(
+                    children: [
+                      _row(
+                        t,
+                        '时长 / 大小',
+                        '${s.formattedDuration} · ${s.formattedSize}',
+                      ),
+                      _row(t, '码率', s.formattedBitrate),
+                      _row(
+                        t,
+                        '采样率 / 声道',
+                        _details == null
+                            ? '读取中…'
+                            : '${AudioDetailsService.formatSampleRate(_details!.sampleRate)} · ${AudioDetailsService.formatChannels(_details!.channels)}',
+                      ),
+                      _row(t, '路径', s.path),
+                    ],
+                  ),
                 ),
-                _row('时长', s.formattedDuration),
-                _row('大小', s.formattedSize),
-                _row('完整路径', s.path, copyable: true),
-                const SizedBox(height: 12),
               ],
             ),
           ),
           if (_copiedTip)
             Container(
-              margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 10),
               decoration: BoxDecoration(
@@ -167,38 +289,27 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                 ),
               ),
             ),
-          // 固定底部按钮栏：不随内容滚动，任何时候可见。
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
             child: Row(
               children: [
                 Expanded(
-                  child: _pillButton(
-                    dark: true,
-                    icon: widget.playing ? QIcons.stop : QIcons.play,
-                    label: widget.playing ? '停止试听' : '试听 10 秒',
-                    onPressed: () {
-                      Navigator.pop(context);
-                      widget.onPreview();
-                    },
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _pillButton(
-                    dark: false,
-                    icon: QIcons.copy,
+                  child: QButton(
                     label: '复制路径',
-                    onPressed: () => _copyPath(s.path),
+                    icon: QIcons.copy,
+                    secondary: true,
+                    onTap: () => _copyPath(s.path),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: _pillButton(
-                    dark: false,
-                    icon: QIcons.edit,
-                    label: 'Lyrico 编辑',
-                    onPressed: _openLyrico,
+                  child: QButton(
+                    label: '播放',
+                    icon: QIcons.play,
+                    onTap: () {
+                      Navigator.pop(context);
+                      widget.onPlay();
+                    },
                   ),
                 ),
               ],
@@ -209,10 +320,101 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     );
   }
 
-  /// 用 Lyrico 外部编辑打开这首歌（改标签、歌词、封面）。
-  /// 保存返回后关掉详情页、通知主屏重扫（文件 mtime/size 已变，增量扫描会重读）；
-  /// 未保存退出什么都不做；没装 Lyrico 时弹安装提示。
-  /// 调起失败（通道异常）弹提示，不再静默无反应。
+  Widget _dupCard(QTokens t) {
+    final g = _dupGroup;
+    final String desc;
+    if (_checking) {
+      desc = '正在即时比对，不整扫…';
+    } else if (g == null) {
+      desc = '没有发现重复，这首是唯一一份。';
+    } else {
+      final others = g.songs.where((e) => e.path != widget.song.path).toList();
+      final free = others.fold(0, (p, e) => p + e.sizeBytes);
+      desc = '发现 ${others.length} 首重复 · 可释放 ${qFmtBytes(free)}，不整扫';
+    }
+    return QCard(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '重复检查',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              color: t.text,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(desc, style: TextStyle(fontSize: 14, color: t.muted)),
+          if (!_checking && g != null && widget.onOpenDecision != null) ...[
+            const SizedBox(height: 11),
+            SizedBox(
+              width: double.infinity,
+              child: QButton(
+                label: '去处理这一组',
+                onTap: () {
+                  Navigator.pop(context);
+                  widget.onOpenDecision!();
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _row(QTokens t, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 96,
+            child: Text(label, style: TextStyle(color: t.muted)),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(fontWeight: FontWeight.w600, color: t.text),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmTrash() async {
+    final ok = await qConfirm(
+      context,
+      title: '移入回收站',
+      content: '将「${widget.song.displayName}」移入回收站，可在回收站恢复。',
+      confirm: '移入回收站',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    final records = await TrashService.moveToTrash([widget.song.path]);
+    if (records.isEmpty) {
+      if (mounted) qSnack(context, '移入回收站失败，文件未动');
+      return;
+    }
+    final deleted = await DeleteService.deleteFiles(
+      [widget.song.path],
+      [widget.song.id],
+    );
+    if (deleted.isEmpty) {
+      await TrashService.discardRecords(records);
+      if (mounted) qSnack(context, '已取消，文件未动');
+      return;
+    }
+    if (!mounted) return;
+    Navigator.pop(context);
+    widget.onTrashed?.call();
+  }
+
   Future<void> _openLyrico() async {
     late final LyricoEditResult result;
     try {
@@ -242,10 +444,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                 onPressed: () => Navigator.pop(c, false),
                 child: const Text('取消'),
               ),
-              FilledButton(
-                onPressed: () => Navigator.pop(c, true),
-                child: const Text('去下载'),
-              ),
+              QButton(label: '去下载', onTap: () => Navigator.pop(c, true)),
             ],
           ),
         );
@@ -253,74 +452,5 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
           await LyricoService.openUrl(LyricoService.releaseUrl);
         }
     }
-  }
-
-  /// 极简 pill 按钮：dark=true 黑底白字，dark=false 灰底深字。
-  Widget _pillButton({
-    required bool dark,
-    required IconData icon,
-    required String label,
-    required VoidCallback onPressed,
-  }) {
-    return Material(
-      color: dark ? QTokens.of(context).primary : QTokens.of(context).selected,
-      borderRadius: BorderRadius.circular(20),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: onPressed,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                color: dark
-                    ? QTokens.of(context).primaryText
-                    : QTokens.of(context).selectedText,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: dark
-                      ? QTokens.of(context).primaryText
-                      : QTokens.of(context).selectedText,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _row(String label, String value, {bool copyable = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 72,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 13, color: QTokens.of(context).muted),
-            ),
-          ),
-          Expanded(
-            child: GestureDetector(
-              onLongPress: copyable ? () => _copyPath(value) : null,
-              child: Text(
-                value,
-                style: TextStyle(fontSize: 13, color: QTokens.of(context).text),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }

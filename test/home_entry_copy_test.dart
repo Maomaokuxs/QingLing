@@ -49,8 +49,7 @@ void main() {
               onPressed: () => showSongDetailsSheet(
                 context,
                 song,
-                onPreview: () {},
-                playing: false,
+                onPlay: () {},
               ),
               child: const Text('打开详情'),
             ),
@@ -68,5 +67,6 @@ void main() {
     // 提示 2 秒后自动消失
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('路径已复制'), findsNothing);
+    await tester.pump(const Duration(seconds: 16));
   });
 }

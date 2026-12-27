@@ -383,8 +383,8 @@ class _HomeScreenState extends State<HomeScreen> {
     showSongDetailsSheet(
       context,
       s,
-      onPreview: () => _togglePreview(s),
-      playing: _playingPath == s.path,
+      onPlay: () => _togglePreview(s),
+      coordinator: coordinator,
       // Lyrico 保存后文件已改（mtime/size 变），增量扫描重读并重新分组
       onLyricoSaved: () {
         if (!mounted || scanning) return;

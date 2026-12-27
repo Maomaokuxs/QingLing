@@ -423,8 +423,13 @@ class _LibraryPageState extends State<_LibraryPage>
                                       onLongPress: () => showSongDetailsSheet(
                                         ctx,
                                         s,
-                                        onPreview: player.toggle,
-                                        playing: player.playing,
+                                        onPlay: () =>
+                                            player.playQueue(songs, i),
+                                        coordinator: widget.coordinator,
+                                        onOpenDecision: () => _pushDecision(
+                                          ctx,
+                                          widget.coordinator,
+                                        ),
                                       ),
                                       child: Padding(
                                         // 右侧留索引栏空间
@@ -486,8 +491,14 @@ class _LibraryPageState extends State<_LibraryPage>
                                               onTap: () => showSongDetailsSheet(
                                                 ctx,
                                                 s,
-                                                onPreview: player.toggle,
-                                                playing: player.playing,
+                                                onPlay: () =>
+                                                    player.playQueue(songs, i),
+                                                coordinator: widget.coordinator,
+                                                onOpenDecision: () =>
+                                                    _pushDecision(
+                                                      ctx,
+                                                      widget.coordinator,
+                                                    ),
                                               ),
                                               child: Padding(
                                                 padding: const EdgeInsets.all(
@@ -1200,8 +1211,7 @@ class NowPlayingPage extends StatelessWidget {
                           onTap: () => showSongDetailsSheet(
                             context,
                             song,
-                            onPreview: player.toggle,
-                            playing: player.playing,
+                            onPlay: player.toggle,
                           ),
                         ),
                       ],
