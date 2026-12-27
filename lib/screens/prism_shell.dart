@@ -959,6 +959,7 @@ class _MinePage extends StatelessWidget {
               const FontFamilyTile(),
               const DashboardStyleTile(),
               const PredictiveBackTile(),
+              const CoverLyricsTile(),
             ],
           ),
         ),

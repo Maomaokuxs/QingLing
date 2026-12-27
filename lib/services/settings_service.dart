@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置服务：18 个设置项的唯一持有者。
+/// 设置服务：19 个设置项的唯一持有者。
 ///
 /// 界面、扫描服务、备份都从这里读写，不再各自 import main.dart
 /// 拿全局变量。每个设置是一个 [ValueNotifier]，改动自动落盘
@@ -33,6 +33,10 @@ class SettingsService {
   static final ValueNotifier<bool> predictiveBackNotifier = ValueNotifier(
     false,
   );
+
+  /// 封面加歌词（歌词样式二）：默认开。只控制点封面是否显示
+  /// 中封面+歌词卡；关掉点封面直接进全屏歌词，横滑不受影响。
+  static final ValueNotifier<bool> coverLyricsNotifier = ValueNotifier(true);
 
   /// 声纹开关（设置页可自由开启）
   static final ValueNotifier<bool> fingerprintEnabledNotifier = ValueNotifier(
@@ -99,6 +103,7 @@ class SettingsService {
     'auto_scan',
     'update_check_on_startup',
     'predictive_back',
+    'cover_lyrics',
   ];
   static const intKeys = [
     'keep_best',
@@ -127,6 +132,7 @@ class SettingsService {
     'auto_scan': false,
     'update_check_on_startup': true,
     'predictive_back': false,
+    'cover_lyrics': true,
     'keep_best': 1,
     'auto_scan_days': 7,
     'trash_retention_days': 30,
@@ -139,7 +145,7 @@ class SettingsService {
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，18 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，19 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -289,6 +295,7 @@ class SettingsService {
         ? ds!
         : 'geometry';
     predictiveBackNotifier.value = prefs.getBool('predictive_back') ?? false;
+    coverLyricsNotifier.value = prefs.getBool('cover_lyrics') ?? true;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
@@ -394,6 +401,11 @@ class SettingsService {
     predictiveBackNotifier.addListener(() {
       SharedPreferences.getInstance().then(
         (p) => p.setBool('predictive_back', predictiveBackNotifier.value),
+      );
+    });
+    coverLyricsNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('cover_lyrics', coverLyricsNotifier.value),
       );
     });
   }

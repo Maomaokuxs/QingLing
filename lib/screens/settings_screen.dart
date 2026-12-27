@@ -1070,6 +1070,23 @@ class PredictiveBackTile extends StatelessWidget {
   );
 }
 
+/// 我的页外观对象：封面加歌词开关（默认开，只控制歌词样式二）。
+class CoverLyricsTile extends StatelessWidget {
+  const CoverLyricsTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: SettingsService.coverLyricsNotifier,
+    builder: (context, enabled, _) => _Row(
+      title: '封面加歌词',
+      subtitle: enabled ? '点封面显示封面加歌词样式' : '点封面直接进全屏歌词',
+      trailing: QSwitch(
+        value: enabled,
+        onChanged: (v) => SettingsService.coverLyricsNotifier.value = v,
+      ),
+    ),
+  );
+}
+
 /// 关于页应用更新：启动检查更新直接操作。
 class UpdateCheckTile extends StatelessWidget {
   const UpdateCheckTile({super.key});
