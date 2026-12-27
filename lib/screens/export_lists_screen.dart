@@ -76,7 +76,7 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
   Future<void> _delete(ExportList list) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('删除清单'),
         content: Text(
           '将删除 ${_fmtTime(list.savedAt)} 的清单记录（${list.songs.length} 首），不影响曲库与回收站里的文件',
@@ -86,10 +86,10 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
             onPressed: () => Navigator.pop(c, false),
             child: const Text('取消'),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('删除'),
+          QButton(
+            label: '删除',
+            danger: true,
+            onTap: () => Navigator.pop(c, true),
           ),
         ],
       ),

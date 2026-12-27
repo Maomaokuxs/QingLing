@@ -124,7 +124,7 @@ class _AboutScreenState extends State<AboutScreen> {
     if (!mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: Text('更新日志 · $_version'),
         content: SingleChildScrollView(
           child: Text(notes.isEmpty ? '暂时拉不到更新日志，请检查网络。' : notes),

@@ -38,7 +38,7 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _deletePermanent(TrashRecord r) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('永久删除'),
         content: Text('将永久删除 ${r.name}\n${r.originalPath}\n此操作不可撤销'),
         actions: [
@@ -46,10 +46,10 @@ class _TrashScreenState extends State<TrashScreen> {
             onPressed: () => Navigator.pop(c, false),
             child: const Text('取消'),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('永久删除'),
+          QButton(
+            label: '永久删除',
+            danger: true,
+            onTap: () => Navigator.pop(c, true),
           ),
         ],
       ),
@@ -67,7 +67,7 @@ class _TrashScreenState extends State<TrashScreen> {
     if (records.isEmpty) return;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('清空回收站'),
         content: Text('将永久删除回收站内 ${records.length} 个文件，不可恢复'),
         actions: [
@@ -75,10 +75,10 @@ class _TrashScreenState extends State<TrashScreen> {
             onPressed: () => Navigator.pop(c, false),
             child: const Text('取消'),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('清空'),
+          QButton(
+            label: '清空',
+            danger: true,
+            onTap: () => Navigator.pop(c, true),
           ),
         ],
       ),
