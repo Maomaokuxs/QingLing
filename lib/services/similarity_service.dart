@@ -99,7 +99,12 @@ class SimilarityService {
     // Tier 1~3：同步 CPU 密集计算（O(n²) 字符串比对），在后台 isolate
     // 执行，避免大曲库卡住 UI 线程导致界面冻结/ANR。
     // isolate 消息不支持自定义对象，边界处用 JSON 序列化。
-    final songsJson = all.map((s) => s.toJson()).toList();
+    // 序列化分片让帧：3000 首一口气 toJson 会堵扫描动画帧。
+    final songsJson = <Map<String, dynamic>>[];
+    for (var i = 0; i < all.length; i++) {
+      songsJson.add(all[i].toJson());
+      if (i % 600 == 599) await Future<void>.delayed(Duration.zero);
+    }
     var sw = Stopwatch()..start();
     final syncOut = await Isolate.run<Map<String, dynamic>>(
       () => _syncTiersJson(<String, dynamic>{
@@ -109,11 +114,15 @@ class SimilarityService {
       }),
     );
     stageMs?['tier123Ms'] = sw.elapsedMilliseconds;
-    var result = (syncOut['groups'] as List)
-        .map(
-          (e) => DuplicateGroup.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
-        .toList();
+    // 结果转换分片让帧，同上。
+    var result = <DuplicateGroup>[];
+    final groupsRaw = syncOut['groups'] as List;
+    for (var i = 0; i < groupsRaw.length; i++) {
+      result.add(
+        DuplicateGroup.fromJson(Map<String, dynamic>.from(groupsRaw[i] as Map)),
+      );
+      if (i % 200 == 199) await Future<void>.delayed(Duration.zero);
+    }
 
     // 组内验证层（见类文档）：Tier 1~3 出组后跑元数据兼容检查，
     // 不兼容的对拆成 reason='同名不同版本' 的新组。不同版本拆出且
