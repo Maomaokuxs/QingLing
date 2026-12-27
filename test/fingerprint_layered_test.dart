@@ -81,6 +81,49 @@ void main() {
   }
 
   group('分层指纹', () {
+    test('快速预筛：同音频改标签同值，不同音频分开', () async {
+      final audio = audioBytes(150000);
+      final a = await write('a.mp3', [...id3v2(audioBytes(500)), ...audio]);
+      final b = await write('b.mp3', [
+        ...id3v2(audioBytes(9000, seed: 13)),
+        ...audio,
+      ]);
+      final c = await write('c.mp3', audioBytes(150000, seed: 11));
+      expect(
+        quickAudioFingerprint(a.path, 'mp3'),
+        quickAudioFingerprint(b.path, 'mp3'),
+      );
+      expect(
+        quickAudioFingerprint(a.path, 'mp3'),
+        isNot(quickAudioFingerprint(c.path, 'mp3')),
+      );
+    });
+
+    test('全库唯一音频：预筛后无全哈希候选', () async {
+      final songs = <SongFile>[];
+      for (var i = 0; i < 20; i++) {
+        final f = await write('u$i.mp3', audioBytes(60000, seed: 3 + i * 2));
+        songs.add(
+          mk(
+            path: f.path,
+            title: 'unique$i',
+            durationMs: 100000 + i * 7000,
+            sizeBytes: 60000,
+          ),
+        );
+      }
+      final stageMs = <String, int>{};
+      final gs = await SimilarityService.groupSimilarSongsWithFingerprint(
+        songs,
+        stageMs: stageMs,
+      );
+      expect(gs.where((g) => g.reason == '文件内容一致'), isEmpty);
+      expect(stageMs['quickCandidates'], 0);
+      expect(stageMs['fileHashCandidates'], 0);
+      // 唯一音频不进粗筛，fingerprint 不被填
+      expect(songs.every((s) => s.fingerprint.isEmpty), isTrue);
+    });
+
     test('同开头不同结尾：粗筛可区分', () async {
       final audio = audioBytes(200000);
       final other = Uint8List.fromList(audio);

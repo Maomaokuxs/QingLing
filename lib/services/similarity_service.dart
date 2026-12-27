@@ -816,22 +816,72 @@ class SimilarityService {
     final pool = HashWorkerPool();
     await pool.start();
     try {
-      // 第一层粗筛：缓存命中（路径+mtime+大小）零重算，
-      // 未变文件不下发任务；局部扫描只有变化文件进 toHash。
-      final toHash = <SongFile>[];
+      const batch = 50;
+      final total = songs.length;
+      // 第零层快速预筛：全库只读音频长+头尾各 4KB，同值才可能
+      // 音频一致。已有粗筛（字段/缓存）的直接进候选池；其余先
+      // 快速预筛，唯一值的不再读三段粗筛——冷缓存整库 96KB/首
+      // 是旧扫描指纹层 34 秒的来源。相同音频快速值必然相同，
+      // 不影响「文件内容一致」判定（仍由全哈希定案）。
+      final plausible = <SongFile>[];
+      final toQuick = <SongFile>[];
+      final quickOf = <SongFile, String>{};
       for (final s in songs) {
-        if (s.fingerprint.isNotEmpty) continue;
-        final hit = cache.lookupCoarse(s.path, s.dateModified, s.sizeBytes);
-        if (hit != null) {
-          s.fingerprint = hit;
+        if (s.fingerprint.isNotEmpty) {
+          plausible.add(s);
+          continue;
+        }
+        final coarseHit = cache.lookupCoarse(
+          s.path,
+          s.dateModified,
+          s.sizeBytes,
+        );
+        if (coarseHit != null) {
+          s.fingerprint = coarseHit;
+          plausible.add(s);
+          continue;
+        }
+        final quickHit = cache.lookupQuick(s.path, s.dateModified, s.sizeBytes);
+        if (quickHit != null) {
+          quickOf[s] = quickHit;
         } else {
-          toHash.add(s);
+          toQuick.add(s);
         }
       }
-      const batch = 50;
-      var done = songs.length - toHash.length;
-      final total = songs.length;
+      var done = total - toQuick.length;
       onProgress?.call(done, total);
+      for (var i = 0; i < toQuick.length; i += batch) {
+        if (isCancelled?.call() ?? false) return [];
+        final slice = toQuick.sublist(i, min(i + batch, toQuick.length));
+        final fps = await Future.wait(
+          slice.map((s) => pool.hashFileQuick(s.path, s.extension)),
+        );
+        for (var j = 0; j < slice.length; j++) {
+          if (fps[j].isEmpty) continue;
+          quickOf[slice[j]] = fps[j];
+          cache.storeQuick(
+            slice[j].path,
+            slice[j].dateModified,
+            slice[j].sizeBytes,
+            fps[j],
+          );
+        }
+        done += slice.length;
+        onProgress?.call(done, total);
+        await Future.delayed(const Duration(milliseconds: 8));
+      }
+      final byQuick = <String, List<SongFile>>{};
+      quickOf.forEach((s, q) => byQuick.putIfAbsent(q, () => []).add(s));
+      for (final e in byQuick.entries) {
+        if (e.value.length >= 2) plausible.addAll(e.value);
+      }
+      stageMs?['quickCandidates'] = plausible.length;
+
+      // 第一层粗筛：只对快速预筛同值的少数候选读头/中/尾三段。
+      final toHash = <SongFile>[
+        for (final s in plausible)
+          if (s.fingerprint.isEmpty) s,
+      ];
       for (var i = 0; i < toHash.length; i += batch) {
         if (isCancelled?.call() ?? false) return [];
         final slice = toHash.sublist(i, min(i + batch, toHash.length));
@@ -849,15 +899,14 @@ class SimilarityService {
             );
           }
         }
-        done += slice.length;
-        onProgress?.call(done, total);
         await Future.delayed(const Duration(milliseconds: 8));
       }
+      onProgress?.call(total, total);
 
       // 粗筛候选组：同粗筛 >=2 首才值得算全哈希（候选优先，
       // 全哈希任务只对候选下发，绝大多数文件不读全文件）。
       final byCoarse = <String, List<SongFile>>{};
-      for (final s in songs) {
+      for (final s in plausible) {
         if (s.fingerprint.isEmpty) continue;
         byCoarse.putIfAbsent(s.fingerprint, () => []).add(s);
       }
