@@ -1033,15 +1033,7 @@ class _MinePage extends StatelessWidget {
         QCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const QSection('外观'),
-              const AccentColorTile(),
-              const ThemeModeTile(),
-              const FontFamilyTile(),
-              const DashboardStyleTile(),
-              const PredictiveBackTile(),
-              const CoverLyricsTile(),
-            ],
+            children: [const QSection('外观'), const AppearanceTile()],
           ),
         ),
         const SizedBox(height: 14),

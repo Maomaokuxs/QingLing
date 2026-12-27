@@ -298,7 +298,8 @@ class _Row extends StatelessWidget {
     '字体' => QIcons.lyrics,
     '仪表盘样式' => QIcons.chart,
     '预测性返回' => QIcons.arrowBack,
-    '高亮色' => QIcons.organize,
+    '高亮色' || '外观' => QIcons.organize,
+    '封面加歌词' => QIcons.lyrics,
     '导出清单' => QIcons.list,
     '导出诊断' => QIcons.bug,
     '目录统计' => QIcons.chart,
@@ -954,7 +955,52 @@ class BackupScreen extends StatelessWidget {
   }
 }
 
-/// 我的页外观对象：昼夜模式直接操作，不跳设置页。
+/// 我的页外观入口：全部外观项收缩到二级页，我的页只留这一行。
+class AppearanceTile extends StatelessWidget {
+  const AppearanceTile({super.key});
+  @override
+  Widget build(BuildContext context) => _Row(
+    title: '外观',
+    subtitle: '高亮色、昼夜、字体、仪表盘样式与返回',
+    onTap: () => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const AppearanceScreen()),
+    ),
+  );
+}
+
+/// 外观二级页：高亮色/昼夜/字体/仪表盘样式/预测性返回/封面加歌词。
+class AppearanceScreen extends StatelessWidget {
+  const AppearanceScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return QPage(
+      title: '外观',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        children: [
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('外观'),
+                const AccentColorTile(),
+                const ThemeModeTile(),
+                const FontFamilyTile(),
+                const DashboardStyleTile(),
+                const PredictiveBackTile(),
+                const CoverLyricsTile(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 外观对象：昼夜模式直接操作。
+
 class ThemeModeTile extends StatelessWidget {
   const ThemeModeTile({super.key});
   @override

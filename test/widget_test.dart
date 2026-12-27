@@ -26,7 +26,20 @@ void main() {
     await tester.tap(find.text("我的").last);
     await tester.pumpAndSettle();
     expect(find.text("备份与恢复"), findsWidgets);
-    expect(find.text("外观"), findsOneWidget);
+    // 外观收缩到二级页：我的页只留入口，六项不在一级页
+    expect(find.text("外观"), findsWidgets);
+    expect(find.text("高亮色"), findsNothing);
+    expect(find.text("昼夜模式"), findsNothing);
+    await tester.tap(find.text("外观").last);
+    await tester.pumpAndSettle();
+    expect(find.text("高亮色"), findsOneWidget);
+    expect(find.text("昼夜模式"), findsOneWidget);
+    expect(find.text("字体"), findsOneWidget);
+    expect(find.text("仪表盘样式"), findsOneWidget);
+    expect(find.text("预测性返回"), findsOneWidget);
+    expect(find.text("封面加歌词"), findsOneWidget);
+    await tester.tap(find.byType(QBackButton));
+    await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).last, const Offset(0, -900));
     await tester.pumpAndSettle();
     expect(find.text("扫描设置"), findsWidgets);
