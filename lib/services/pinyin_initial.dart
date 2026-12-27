@@ -2,7 +2,8 @@
 ///
 /// 中文按拼音首字母：GB2312 一级字表本身按拼音排序，
 /// 内嵌字表 + 各首字母起始下标二分定位，轻量无依赖；
-/// 一级表外生僻字归 '#' 组。英文取首字母大写，数字符号归 '#'。
+/// 一级表外生僻字归 '#' 组。英文取首字母大写，数字开头归 '0' 组，
+/// 符号与无法归类归 '#' 组。排序与右侧索引共用同一顺序：0、A-Z、#。
 library;
 
 const _bounds = 'ABCDEFGHJKLMNOPQRSTWXYZ';
@@ -48,7 +49,18 @@ final Map<int, String> _initialByCode = () {
   return m;
 }();
 
-/// 单个名称的首字母 A-Z 或 '#'。
+/// 索引分类顺序：数字 '0' 在前，A-Z 居中，无法归类 '#' 最后。
+/// 曲库排序与右侧字母条共用，保证两处一致。
+const nameInitialOrder = '0ABCDEFGHIJKLMNOPQRSTUVWXYZ#';
+
+/// 分类在 [nameInitialOrder] 中的名次，排序键用。
+int nameInitialRank(String initial) => switch (initial) {
+  '0' => 0,
+  '#' => 27,
+  _ => initial.codeUnitAt(0) - 0x41 + 1,
+};
+
+/// 单个名称的索引分类：'0'、A-Z 或 '#'。
 String nameInitial(String name) {
   final trimmed = name.trimLeft();
   if (trimmed.isEmpty) return '#';
@@ -57,15 +69,17 @@ String nameInitial(String name) {
   if ((code >= 0x41 && code <= 0x5A) || (code >= 0x61 && code <= 0x7A)) {
     return ch.toUpperCase();
   }
+  // 半角与全角数字开头归 '0' 组。
+  if ((code >= 0x30 && code <= 0x39) || (code >= 0xFF10 && code <= 0xFF19)) {
+    return '0';
+  }
   return _initialByCode[code] ?? '#';
 }
 
-/// 曲库排序键：首字母序（# 最后），同字母内名称序。
+/// 曲库排序键：分类序（0、A-Z、#），同分类内名称序。
 int compareByNameInitial(String a, String b) {
-  final ia = nameInitial(a);
-  final ib = nameInitial(b);
-  final ka = ia == '#' ? 26 : ia.codeUnitAt(0) - 0x41;
-  final kb = ib == '#' ? 26 : ib.codeUnitAt(0) - 0x41;
+  final ka = nameInitialRank(nameInitial(a));
+  final kb = nameInitialRank(nameInitial(b));
   if (ka != kb) return ka.compareTo(kb);
   return a.toLowerCase().compareTo(b.toLowerCase());
 }

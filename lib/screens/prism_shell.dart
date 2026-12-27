@@ -288,7 +288,7 @@ class _LibraryPageState extends State<_LibraryPage>
   Set<String>? _cachedPresent;
 
   static const _rowHeight = 74.0;
-  static const _letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#';
+  static const _letters = nameInitialOrder;
 
   @override
   void dispose() {
@@ -322,13 +322,7 @@ class _LibraryPageState extends State<_LibraryPage>
     // 装饰排序：每首歌的排序键只算一次，比较时不再重复查首字母/转小写。
     final keys = <SongFile, (int, String)>{
       for (final s in list)
-        s: (
-          switch (nameInitial(_nameOf(s))) {
-            '#' => 26,
-            final l => l.codeUnitAt(0) - 0x41,
-          },
-          _nameOf(s).toLowerCase(),
-        ),
+        s: (nameInitialRank(nameInitial(_nameOf(s))), _nameOf(s).toLowerCase()),
     };
     list.sort((a, b) {
       final ka = keys[a]!, kb = keys[b]!;
@@ -359,10 +353,14 @@ class _LibraryPageState extends State<_LibraryPage>
     ].join(' · ');
   }
 
-  void _jumpToLetter(String letter, List<SongFile> songs) {
+  void _jumpToLetter(
+    String letter,
+    List<SongFile> songs, {
+    bool animate = true,
+  }) {
     // 短列表滚不到目标位置时高亮也立即切到所点字母；
     // 无歌字母跳到其后最近有歌处（没有则列表末尾）。
-    setState(() => _currentLetter = letter);
+    if (_currentLetter != letter) setState(() => _currentLetter = letter);
     _letterLockUntil = DateTime.now().add(const Duration(milliseconds: 800));
     if (songs.isEmpty || !_scroll.hasClients) return;
     var i = songs.indexWhere(
@@ -374,11 +372,16 @@ class _LibraryPageState extends State<_LibraryPage>
       0.0,
       _scroll.position.maxScrollExtent,
     );
-    _scroll.animateTo(
-      target,
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOutCubic,
-    );
+    if (animate) {
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      // 滑动 scrub 跟手直跳，不排队动画。
+      _scroll.jumpTo(target);
+    }
   }
 
   void _onScroll(List<SongFile> songs) {
@@ -659,44 +662,79 @@ class _LibraryPageState extends State<_LibraryPage>
                               ),
                             ),
                       ),
-                      // 右侧首字母索引 A-Z + #
+                      // 右侧索引 0 + A-Z + #：按可用高度均分每格，
+                      // 小屏幕也全显示；点按与上下滑动 scrub 都跳对应分类。
                       Positioned(
                         right: 0,
                         top: 0,
                         bottom: player.current == null ? 92 : 170,
                         width: 44,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            for (final letter in _letters.split(''))
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => _jumpToLetter(letter, songs),
-                                child: Container(
-                                  width: 30,
-                                  height: 30,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: letter == _currentLetter
-                                        ? t.primary
-                                        : Colors.transparent,
-                                  ),
-                                  child: Text(
-                                    letter,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: letter == _currentLetter
-                                          ? Colors.white
-                                          : present.contains(letter)
-                                          ? t.muted
-                                          : t.muted.withValues(alpha: 0.3),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final itemH =
+                                constraints.maxHeight / _letters.length;
+                            final fontSize = itemH >= 24
+                                ? 13.0
+                                : itemH >= 18
+                                ? 11.0
+                                : 9.5;
+                            final d = itemH < 30 ? itemH : 30.0;
+                            void scrub(double dy, {required bool animate}) {
+                              final i = (dy / itemH).floor().clamp(
+                                0,
+                                _letters.length - 1,
+                              );
+                              final letter = _letters[i];
+                              _jumpToLetter(letter, songs, animate: animate);
+                            }
+
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapDown: (e) =>
+                                  scrub(e.localPosition.dy, animate: true),
+                              onVerticalDragStart: (e) =>
+                                  scrub(e.localPosition.dy, animate: false),
+                              onVerticalDragUpdate: (e) =>
+                                  scrub(e.localPosition.dy, animate: false),
+                              child: Column(
+                                children: [
+                                  for (final letter in _letters.split(''))
+                                    SizedBox(
+                                      width: 44,
+                                      height: itemH,
+                                      child: Center(
+                                        child: Container(
+                                          width: d,
+                                          height: d,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: letter == _currentLetter
+                                                ? t.primary
+                                                : Colors.transparent,
+                                          ),
+                                          child: Text(
+                                            letter,
+                                            style: TextStyle(
+                                              fontSize: fontSize,
+                                              fontWeight: FontWeight.w800,
+                                              height: 1,
+                                              color: letter == _currentLetter
+                                                  ? Colors.white
+                                                  : present.contains(letter)
+                                                  ? t.muted
+                                                  : t.muted.withValues(
+                                                      alpha: 0.3,
+                                                    ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
+                                ],
                               ),
-                          ],
+                            );
+                          },
                         ),
                       ),
                     ],

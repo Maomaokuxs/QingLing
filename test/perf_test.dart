@@ -9,7 +9,7 @@ void main() {
     expect(nameInitial('张'), 'Z');
     expect(nameInitial('周'), 'Z');
     expect(nameInitial('Apple'), 'A');
-    expect(nameInitial('123'), '#');
+    expect(nameInitial('123'), '0');
     expect(nameInitial(''), '#');
     expect(nameInitial('龘'), '#');
   });
