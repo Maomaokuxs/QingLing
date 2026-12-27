@@ -701,6 +701,8 @@ class QCover extends StatelessWidget {
           bytes!,
           width: size,
           height: size,
+          // 按显示尺寸解码：原图全尺寸解码在列表滚动/切页时堵帧耗内存。
+          cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) =>

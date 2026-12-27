@@ -64,6 +64,32 @@ class ScanCoordinator extends ChangeNotifier {
 
   /// 本次扫描已找到的歌曲数（媒体扫描 processed），整理页原地显示。
   int scanFound = 0;
+
+  /// 进度数字独立通知：只刷新整理页两行数字，不整树 rebuild。
+  /// 时间节流后更新（见 _updateScanProgress）。
+  final ValueNotifier<int> scanFoundNotifier = ValueNotifier(0);
+
+  // 整理页统计缓存：allSongs 对象不变就不重算全库求和/计数。
+  List<SongFile>? _aggSource;
+  int _aggBytes = 0;
+  int _aggFake = 0;
+  void _ensureAgg() {
+    if (identical(_aggSource, allSongs)) return;
+    _aggSource = allSongs;
+    _aggBytes = allSongs.fold(0, (a, e) => a + e.sizeBytes);
+    _aggFake = allSongs.where((e) => e.isFakeLossless).length;
+  }
+
+  int get totalBytes {
+    _ensureAgg();
+    return _aggBytes;
+  }
+
+  int get fakeLosslessCount {
+    _ensureAgg();
+    return _aggFake;
+  }
+
   List<DuplicateGroup> groups = [];
   List<SongFile> allSongs = [];
   final Map<String, Set<String>> selections = {};
@@ -79,6 +105,7 @@ class ScanCoordinator extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    scanFoundNotifier.dispose();
     super.dispose();
   }
 
@@ -222,17 +249,21 @@ class ScanCoordinator extends ChangeNotifier {
     }
   }
 
-  /// 节流更新扫描进度：变化超过 1% 或阶段变化时才通知界面。
-  int _lastNotifiedFound = 0;
+  /// 节流更新扫描进度：按时间节流（120ms）只推独立 notifier，
+  /// 不 notifyListeners 整树重建。此前每找到一首就整树 rebuild，
+  /// 3000 首时扫描动画帧被通知洪水挤掉。阶段变化立即推。
+  DateTime _lastProgressPush = DateTime.fromMillisecondsSinceEpoch(0);
   void _updateScanProgress(double p, String phase) {
-    final np = p.clamp(0.0, 1.0);
-    if ((np - scanProgress).abs() >= 0.01 ||
-        scanPhase != phase ||
-        scanFound != _lastNotifiedFound) {
-      _lastNotifiedFound = scanFound;
-      scanProgress = np;
-      scanPhase = phase;
-      notifyListeners();
+    scanProgress = p.clamp(0.0, 1.0);
+    final phaseChanged = scanPhase != phase;
+    scanPhase = phase;
+    final now = DateTime.now();
+    if (phaseChanged ||
+        now.difference(_lastProgressPush).inMilliseconds >= 120) {
+      _lastProgressPush = now;
+      if (scanFoundNotifier.value != scanFound) {
+        scanFoundNotifier.value = scanFound;
+      }
     }
   }
 
@@ -350,7 +381,7 @@ class ScanCoordinator extends ChangeNotifier {
     status = '正在扫描媒体库...';
     scanProgress = 0;
     scanFound = 0;
-    _lastNotifiedFound = 0;
+    scanFoundNotifier.value = 0;
     scanPhase = '扫描媒体库';
     // 不清空 groups/selections/allSongs：扫描期间继续展示上次完整
     // 结果，取消/失败时原样保留。
@@ -604,19 +635,30 @@ class ScanCoordinator extends ChangeNotifier {
     }
     if (targets.isEmpty) return;
     final cache = await MediaTagsCache.load();
+    var sinceFlush = 0;
     try {
       for (final s in targets) {
         if (_disposed) return;
         var r = cache.get(s.path, s.sizeBytes);
         r ??= await MediaTagsService.checkTags(s.id, s.path);
         if (r != null) {
-          await cache.put(s.path, s.sizeBytes, r['hasCover']!, r['hasLyrics']!);
+          // 只写内存，攒批落盘+通知：此前每首全文件写一遍并整树通知。
+          cache.putMemory(s.path, s.sizeBytes, r['hasCover']!, r['hasLyrics']!);
           hasCoverMap[s.path] = r['hasCover']!;
           hasLyricsMap[s.path] = r['hasLyrics']!;
-          notifyListeners();
+          if (++sinceFlush >= 25) {
+            sinceFlush = 0;
+            await cache.flush();
+            notifyListeners();
+          }
         }
         await Future.delayed(const Duration(milliseconds: 30));
       }
-    } finally {}
+    } finally {
+      if (sinceFlush > 0) {
+        await cache.flush();
+        notifyListeners();
+      }
+    }
   }
 }

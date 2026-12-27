@@ -280,6 +280,13 @@ class _LibraryPageState extends State<_LibraryPage>
   String _currentLetter = '';
   DateTime? _letterLockUntil;
 
+  /// 排序结果缓存：allSongs 对象换了或搜索词变了才重排。
+  /// 切页/进度通知触发的 rebuild 直接复用，避免 3000 首反复排序堵帧。
+  List<SongFile>? _cachedSongs;
+  List<SongFile>? _cachedSource;
+  String _cachedQuery = '';
+  Set<String>? _cachedPresent;
+
   static const _rowHeight = 74.0;
   static const _letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#';
 
@@ -295,9 +302,16 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 播放队列与右侧索引共用同一顺序。
   List<SongFile> _filtered() {
     final q = _query.trim().toLowerCase();
+    final source = widget.coordinator.allSongs;
+    final cached = _cachedSongs;
+    if (cached != null &&
+        identical(_cachedSource, source) &&
+        _cachedQuery == q) {
+      return cached;
+    }
     final list = q.isEmpty
-        ? widget.coordinator.allSongs.toList()
-        : widget.coordinator.allSongs
+        ? source.toList()
+        : source
               .where(
                 (s) =>
                     s.title.toLowerCase().contains(q) ||
@@ -305,10 +319,27 @@ class _LibraryPageState extends State<_LibraryPage>
                     s.album.toLowerCase().contains(q),
               )
               .toList();
+    // 装饰排序：每首歌的排序键只算一次，比较时不再重复查首字母/转小写。
+    final keys = <SongFile, (int, String)>{
+      for (final s in list)
+        s: (
+          switch (nameInitial(_nameOf(s))) {
+            '#' => 26,
+            final l => l.codeUnitAt(0) - 0x41,
+          },
+          _nameOf(s).toLowerCase(),
+        ),
+    };
     list.sort((a, b) {
-      final byName = compareByNameInitial(_nameOf(a), _nameOf(b));
+      final ka = keys[a]!, kb = keys[b]!;
+      if (ka.$1 != kb.$1) return ka.$1.compareTo(kb.$1);
+      final byName = ka.$2.compareTo(kb.$2);
       return byName != 0 ? byName : a.path.compareTo(b.path);
     });
+    _cachedSongs = list;
+    _cachedSource = source;
+    _cachedQuery = q;
+    _cachedPresent = {for (final s in list) nameInitial(_nameOf(s))};
     return list;
   }
 
@@ -367,7 +398,7 @@ class _LibraryPageState extends State<_LibraryPage>
     final t = QTokens.of(context);
     final songs = _filtered();
     final player = PlayerService.instance;
-    final present = {for (final s in songs) nameInitial(_nameOf(s))};
+    final present = _cachedPresent ?? const <String>{};
     if (_currentLetter.isEmpty && songs.isNotEmpty) {
       _currentLetter = nameInitial(_nameOf(songs.first));
     }
@@ -692,13 +723,8 @@ class _OrganizePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final totalBytes = coordinator.allSongs.fold<int>(
-      0,
-      (a, s) => a + s.sizeBytes,
-    );
-    final fakeCount = coordinator.allSongs
-        .where((s) => s.isFakeLossless)
-        .length;
+    final totalBytes = coordinator.totalBytes;
+    final fakeCount = coordinator.fakeLosslessCount;
     return ListView(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -725,9 +751,12 @@ class _OrganizePage extends StatelessWidget {
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: QDashboardGeo(
-                        scanning: coordinator.scanning,
-                        style: dashStyle,
+                      // 动画独立图层：扫描动画重绘不牵连整卡文字与统计格。
+                      child: RepaintBoundary(
+                        child: QDashboardGeo(
+                          scanning: coordinator.scanning,
+                          style: dashStyle,
+                        ),
                       ),
                     ),
                     Padding(
@@ -735,35 +764,43 @@ class _OrganizePage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            coordinator.scanning
-                                ? '正在扫描 · 已找到 ${coordinator.scanFound} 首'
-                                : '曲库状态 · ${coordinator.status}',
-                            style: TextStyle(fontSize: 13, color: heroMuted),
+                          // 进度数字走独立 notifier，只重建这一行，
+                          // 不整树 rebuild（3000 首时每首通知一次必卡）。
+                          ValueListenableBuilder<int>(
+                            valueListenable: coordinator.scanFoundNotifier,
+                            builder: (context, found, _) => Text(
+                              coordinator.scanning
+                                  ? '正在扫描 · 已找到 $found 首'
+                                  : '曲库状态 · ${coordinator.status}',
+                              style: TextStyle(fontSize: 13, color: heroMuted),
+                            ),
                           ),
                           const SizedBox(height: 6),
-                          RichText(
-                            text: TextSpan(
-                              style: TextStyle(color: heroText),
-                              children: [
-                                TextSpan(
-                                  text:
-                                      '${coordinator.scanning ? coordinator.scanFound : coordinator.totalSongs}',
-                                  style: const TextStyle(
-                                    fontSize: 44,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.04,
-                                    letterSpacing: -2,
+                          ValueListenableBuilder<int>(
+                            valueListenable: coordinator.scanFoundNotifier,
+                            builder: (context, found, _) => RichText(
+                              text: TextSpan(
+                                style: TextStyle(color: heroText),
+                                children: [
+                                  TextSpan(
+                                    text:
+                                        '${coordinator.scanning ? found : coordinator.totalSongs}',
+                                    style: const TextStyle(
+                                      fontSize: 44,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.04,
+                                      letterSpacing: -2,
+                                    ),
                                   ),
-                                ),
-                                const TextSpan(
-                                  text: ' 首歌曲',
-                                  style: TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w600,
+                                  const TextSpan(
+                                    text: ' 首歌曲',
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                           const SizedBox(height: 6),
