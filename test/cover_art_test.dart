@@ -187,4 +187,71 @@ void main() {
     await CoverArtService.load(3, '/x/3.mp3', 103, maxSize: 156, mtime: 42);
     expect(calls, 20, reason: '预建后列表行只读磁盘');
   });
+
+  test('同步命中：预建后冷启动首帧出真图/无封面直接占位不闪', () async {
+    final dir = await Directory.systemTemp.createTemp('cover_thumbs');
+    addTearDown(() => dir.delete(recursive: true));
+    CoverArtService.debugDiskDir = dir;
+    addTearDown(() => CoverArtService.debugDiskDir = null);
+    CoverArtService.debugReset();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      final path = (call.arguments as Map)['path'] as String;
+      return path.contains('none') ? null : Uint8List.fromList([9, 9]);
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    await CoverArtService.load(1, '/x/has.mp3', 100, maxSize: 156, mtime: 7);
+    await CoverArtService.load(2, '/x/none.mp3', 100, maxSize: 156, mtime: 7);
+    CoverArtService.debugReset(); // 冷启动：内存清、磁盘留
+    final (hitHas, bytesHas) = CoverArtService.peekSync(
+      '/x/has.mp3',
+      100,
+      maxSize: 156,
+      mtime: 7,
+    );
+    expect(hitHas, isTrue);
+    expect(bytesHas, [9, 9]);
+    final (hitNone, bytesNone) = CoverArtService.peekSync(
+      '/x/none.mp3',
+      100,
+      maxSize: 156,
+      mtime: 7,
+    );
+    expect(hitNone, isTrue, reason: '负缓存同步命中，直接占位不闪');
+    expect(bytesNone, isNull);
+    final (hitMiss, _) = CoverArtService.peekSync(
+      '/x/never.mp3',
+      100,
+      maxSize: 156,
+      mtime: 7,
+    );
+    expect(hitMiss, isFalse);
+  });
+
+  test('内存缓存条数放宽：预建几百首不互相淘汰', () async {
+    CoverArtService.debugReset();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      ScanChannel.channel,
+      (call) async => Uint8List.fromList([1]),
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    for (var i = 0; i < 400; i++) {
+      await CoverArtService.load(i, '/y/$i.mp3', 100, maxSize: 156, mtime: 1);
+    }
+    final (hit, bytes) = CoverArtService.peekSync(
+      '/y/0.mp3',
+      100,
+      maxSize: 156,
+      mtime: 1,
+    );
+    expect(hit, isTrue);
+    expect(bytes, [1]);
+  });
 }

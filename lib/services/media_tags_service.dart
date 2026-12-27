@@ -108,7 +108,9 @@ class MediaTagsCache {
 class CoverArtService {
   static final _cache = <String, Uint8List?>{};
   static final _inflight = <String, Future<Uint8List?>>{};
-  static const _maxEntries = 300;
+  // 条数上限放宽到全库量级：真正的内存闸是下面的字节上限；
+  // 旧值 300 会让预建好的封面互相淘汰，跳字母又要异步读盘闪占位。
+  static const _maxEntries = 4096;
   static const _maxCacheBytes = 24 * 1024 * 1024;
   static const maxConcurrent = 4;
 
@@ -127,10 +129,14 @@ class CoverArtService {
   /// 测试注入磁盘缓存目录；生产为 null 走 cache/cover_thumbs。
   static Directory? debugDiskDir;
 
+  /// 已解析的磁盘缓存目录：同步命中（peekSync）靠它首帧出图。
+  static Directory? _resolvedDir;
+
   static void debugReset() {
     _cache.clear();
     _inflight.clear();
     _cacheBytes = 0;
+    _resolvedDir = null;
     debugMaxConcurrent = 0;
     _prebuildGen++;
   }
@@ -170,6 +176,7 @@ class CoverArtService {
           debugDiskDir ??
           Directory('${(await CacheService.cacheDir()).path}/cover_thumbs');
       if (!await dir.exists()) await dir.create(recursive: true);
+      _resolvedDir = dir;
       return dir;
     } catch (e) {
       AppLog.warn('cover thumb dir failed', e);
@@ -253,6 +260,70 @@ class CoverArtService {
     }
   }
 
+  static void _remember(String key, Uint8List? bytes) {
+    final old = _cache.remove(key);
+    if (old != null) _cacheBytes -= old.length;
+    _cache[key] = bytes;
+    _cacheBytes += bytes?.length ?? 0;
+    while (_cache.length > _maxEntries || _cacheBytes > _maxCacheBytes) {
+      final oldest = _cache.remove(_cache.keys.first);
+      _cacheBytes -= oldest?.length ?? 0;
+    }
+  }
+
+  /// 同步命中：内存缓存或磁盘缩略图（负缓存含在内）已建好时，
+  /// 首帧直接给结果，不走 Future、不闪占位。返回 (是否命中, 字节)；
+  /// 字节为 null 且命中 = 确认无封面，可直接显示占位。
+  /// 同步读盘只读 ~10KB 缩略图且只发生在可见行构建时，
+  /// 预建完成后跳字母/滚动新行都靠它首帧出真图。
+  static (bool, Uint8List?) _peekSync(String key) {
+    if (_cache.containsKey(key)) {
+      final hit = _cache.remove(key);
+      _cache[key] = hit; // LRU 触碰
+      return (true, hit);
+    }
+    final dir = debugDiskDir ?? _resolvedDir;
+    if (dir == null) return (false, null);
+    try {
+      final name = _diskName(key);
+      if (File('${dir.path}/$name.none').existsSync()) {
+        _remember(key, null);
+        return (true, null);
+      }
+      final f = File('${dir.path}/$name.jpg');
+      if (f.existsSync()) {
+        final bytes = f.readAsBytesSync();
+        if (bytes.isNotEmpty) {
+          _remember(key, bytes);
+          return (true, bytes);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('cover thumb sync read failed', e);
+    }
+    return (false, null);
+  }
+
+  /// 曲库封面同步命中（见 [_peekSync]），参数与 [load] 一致。
+  static (bool, Uint8List?) peekSync(
+    String path,
+    int sizeBytes, {
+    int maxSize = 512,
+    int mtime = 0,
+  }) {
+    final bucket = bucketOf(maxSize.clamp(64, 512));
+    return _peekSync('$path|$mtime|$sizeBytes|$bucket');
+  }
+
+  /// 回收站封面同步命中（见 [_peekSync]），参数与 [loadTrash] 一致。
+  static (bool, Uint8List?) peekTrashSync(
+    String cacheKey, {
+    int maxSize = 160,
+  }) {
+    final bucket = bucketOf(maxSize.clamp(64, 512));
+    return _peekSync('trash|$cacheKey|$bucket');
+  }
+
   static Future<Uint8List?> _load(
     String key,
     Future<Uint8List?> Function(int bucket) fetchNative,
@@ -265,27 +336,26 @@ class CoverArtService {
       return Future.value(hit);
     }
     return _inflight.putIfAbsent(key, () async {
-      await _acquire(lowPriority: lowPriority);
       Uint8List? bytes;
       try {
+        // 磁盘命中不占原生限流名额：旧写法读盘也排队，
+        // 可见行要等前面几行读完才出图，逐行闪占位。
         final (disk, hit) = await _diskRead(key);
         if (hit) {
           bytes = disk;
         } else {
-          bytes = await fetchNative(bucket);
+          await _acquire(lowPriority: lowPriority);
+          try {
+            bytes = await fetchNative(bucket);
+          } finally {
+            _release();
+          }
           await _diskWrite(key, bytes);
         }
       } catch (e) {
         AppLog.warn('cover art load failed', e);
-      } finally {
-        _release();
       }
-      _cache[key] = bytes;
-      _cacheBytes += bytes?.length ?? 0;
-      while (_cache.length > _maxEntries || _cacheBytes > _maxCacheBytes) {
-        final oldest = _cache.remove(_cache.keys.first);
-        _cacheBytes -= oldest?.length ?? 0;
-      }
+      _remember(key, bytes);
       _inflight.remove(key);
       return bytes;
     });

@@ -754,23 +754,48 @@ class QSongCover extends StatefulWidget {
 }
 
 class _QSongCoverState extends State<QSongCover> {
-  late Future<Uint8List?> _future;
+  Uint8List? _bytes;
+  bool _resolved = false;
 
   // 只按显示尺寸请求：列表行 52dp 只读 ~156px 图，不再全库读 512px。
   int get _maxSize => (widget.size * 3).ceil().clamp(128, 512);
 
-  Future<Uint8List?> _load() => CoverArtService.load(
-    widget.song.id,
-    widget.song.path,
-    widget.song.sizeBytes,
-    maxSize: _maxSize,
-    mtime: widget.song.dateModified,
-  );
+  void _resolve() {
+    // 同步命中优先：预建/缓存已建好时首帧就是真图（或确认无封面
+    // 直接占位），不先闪一帧占位再换真图。
+    final (hit, bytes) = CoverArtService.peekSync(
+      widget.song.path,
+      widget.song.sizeBytes,
+      maxSize: _maxSize,
+      mtime: widget.song.dateModified,
+    );
+    if (hit) {
+      _bytes = bytes;
+      _resolved = true;
+      return;
+    }
+    _bytes = null;
+    _resolved = false;
+    final path = widget.song.path;
+    CoverArtService.load(
+      widget.song.id,
+      path,
+      widget.song.sizeBytes,
+      maxSize: _maxSize,
+      mtime: widget.song.dateModified,
+    ).then((bytes) {
+      if (!mounted || widget.song.path != path) return;
+      setState(() {
+        _bytes = bytes;
+        _resolved = true;
+      });
+    });
+  }
 
   @override
   void initState() {
     super.initState();
-    _future = _load();
+    _resolve();
   }
 
   @override
@@ -779,20 +804,22 @@ class _QSongCoverState extends State<QSongCover> {
     if (old.song.path != widget.song.path ||
         old.song.sizeBytes != widget.song.sizeBytes ||
         old.size != widget.size) {
-      _future = _load();
+      _resolve();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Uint8List?>(
-      future: _future,
-      builder: (_, snap) => QCover(
-        seed: widget.song.path.hashCode,
-        size: widget.size,
-        bytes: snap.data,
-        radius: widget.radius,
-      ),
+    // 未确认有无封面前不显示占位底图（透明占位保布局），
+    // 避免先闪灰音符再换真图；确认无封面才显示占位 A。
+    if (!_resolved) {
+      return SizedBox(width: widget.size, height: widget.size);
+    }
+    return QCover(
+      seed: widget.song.path.hashCode,
+      size: widget.size,
+      bytes: _bytes,
+      radius: widget.radius,
     );
   }
 }

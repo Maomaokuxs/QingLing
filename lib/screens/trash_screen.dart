@@ -162,34 +162,51 @@ class _TrashCover extends StatefulWidget {
 }
 
 class _TrashCoverState extends State<_TrashCover> {
-  late Future<Uint8List?> _future;
+  Uint8List? _bytes;
+  bool _resolved = false;
 
-  Future<Uint8List?> _load() async {
-    final r = widget.record;
-    final source = await TrashService.coverSource(r);
-    return CoverArtService.loadTrash(source, '${r.trashName}|${r.size}');
+  String get _cacheKey => '${widget.record.trashName}|${widget.record.size}';
+
+  void _resolve() {
+    // 同步命中首帧出真图，不先闪占位（与曲库 QSongCover 同口径）。
+    final (hit, bytes) = CoverArtService.peekTrashSync(_cacheKey);
+    if (hit) {
+      _bytes = bytes;
+      _resolved = true;
+      return;
+    }
+    _bytes = null;
+    _resolved = false;
+    final key = _cacheKey;
+    () async {
+      final source = await TrashService.coverSource(widget.record);
+      return CoverArtService.loadTrash(source, key);
+    }().then((bytes) {
+      if (!mounted || _cacheKey != key) return;
+      setState(() {
+        _bytes = bytes;
+        _resolved = true;
+      });
+    });
   }
 
   @override
   void initState() {
     super.initState();
-    _future = _load();
+    _resolve();
   }
 
   @override
   void didUpdateWidget(_TrashCover old) {
     super.didUpdateWidget(old);
     if (old.record.trashName != widget.record.trashName) {
-      _future = _load();
+      _resolve();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Uint8List?>(
-      future: _future,
-      builder: (_, snap) =>
-          QCover(seed: widget.record.originalPath.hashCode, bytes: snap.data),
-    );
+    if (!_resolved) return const SizedBox(width: 54, height: 54);
+    return QCover(seed: widget.record.originalPath.hashCode, bytes: _bytes);
   }
 }
