@@ -276,6 +276,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
               padding: const EdgeInsets.symmetric(vertical: 10),
               decoration: BoxDecoration(
                 color: t.mini,
+                border: Border.all(color: t.miniBorder),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Text(

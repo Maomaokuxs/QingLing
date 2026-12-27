@@ -811,11 +811,19 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildBottomBar(ColorScheme scheme) {
+    final t = QTokens.of(context);
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: t.mini,
+            border: Border.all(color: t.miniBorder),
+            borderRadius: BorderRadius.circular(28),
+          ),
+          child: Row(
           children: [
             Expanded(
               child: QButton(
@@ -833,7 +841,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: totalSelected > 0 ? _confirmDelete : null,
               ),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );

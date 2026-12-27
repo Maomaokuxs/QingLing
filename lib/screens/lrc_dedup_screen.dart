@@ -138,6 +138,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
                   padding: const EdgeInsets.fromLTRB(18, 10, 10, 10),
                   decoration: BoxDecoration(
                     color: t.mini,
+                    border: Border.all(color: t.miniBorder),
                     borderRadius: BorderRadius.circular(24),
                   ),
                   child: Row(
