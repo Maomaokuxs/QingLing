@@ -9,9 +9,11 @@ import '../services/lyrics_service.dart';
 import '../services/pinyin_initial.dart';
 import '../services/player_service.dart';
 import '../services/scan_coordinator.dart';
+import '../services/service_error.dart';
 import '../services/settings_service.dart';
 import '../services/update_service.dart';
 import '../ui/qingling_ui.dart';
+import '../widgets/service_error_text.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
 import 'about_screen.dart';
@@ -50,7 +52,8 @@ class _PrismShellState extends State<PrismShell> {
     coordinator.addListener(_changed);
     PlayerService.instance.addListener(_playerChanged);
     coordinator.onScanError = (e) {
-      if (mounted) qSnack(context, '扫描失败，详情见诊断导出');
+      if (!mounted) return;
+      qSnack(context, e is ServiceError ? serviceErrorText(e) : '扫描失败，详情见诊断导出');
     };
     coordinator.loadCachedSongs();
     coordinator.maybeAutoScan();
@@ -75,8 +78,12 @@ class _PrismShellState extends State<PrismShell> {
           curve: Curves.easeOutCubic,
         );
       }
-      await coordinator.scan();
-      if (!mounted || coordinator.lastScanError != null) return;
+      final outcome = await coordinator.scan();
+      if (!mounted) return;
+      // 取消/失败是半成品：停在整理页，不进二级页
+      if (outcome != ScanOutcome.completed && outcome != ScanOutcome.reused) {
+        return;
+      }
       _pushDecision(focusGroupKey: focusGroupKey);
     } finally {
       _organizePending = false;
@@ -394,6 +401,39 @@ class _LibraryPageState extends State<_LibraryPage>
                   ),
                 ),
                 const Spacer(),
+                // 刷新扫描：与整理理解耦的扫描入口，扫完停曲库，
+                // 曲库与整理数据一并更新；扫描中变取消扫描。
+                Semantics(
+                  button: true,
+                  label: widget.coordinator.scanning ? '取消扫描' : '刷新扫描',
+                  child: GestureDetector(
+                    onTap: () {
+                      if (widget.coordinator.scanning) {
+                        widget.coordinator.cancelScan();
+                      } else {
+                        widget.coordinator.scan();
+                      }
+                    },
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: t.page,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        widget.coordinator.scanning
+                            ? QIcons.stop
+                            : QIcons.refresh,
+                        size: 20,
+                        color: widget.coordinator.scanning
+                            ? t.primary
+                            : t.muted,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => setState(() {
                     _searchOpen = !_searchOpen;
@@ -428,7 +468,7 @@ class _LibraryPageState extends State<_LibraryPage>
             child: songs.isEmpty
                 ? QEmpty(
                     widget.coordinator.allSongs.isEmpty
-                        ? '共 0 首\n曲库为空，去整理页扫描'
+                        ? '共 0 首\n曲库为空，点右上角刷新扫描'
                         : '没有匹配的歌曲',
                   )
                 : Stack(
@@ -786,9 +826,10 @@ class _OrganizePage extends StatelessWidget {
                           ),
                           const SizedBox(height: 13),
                           // 定版：只留开始整理一个按钮，点它直接扫描，
-                          // 扫完自动跳重复歌曲二级页出结果。
+                          // 扫完自动跳重复歌曲二级页出结果；
+                          // 扫描中按钮变取消扫描，其他状态不变。
                           QButton(
-                            label: coordinator.scanning ? '扫描中' : '开始整理',
+                            label: coordinator.scanning ? '取消扫描' : '开始整理',
                             icon: QIcons.radar,
                             iconSize: 24,
                             expand: true,
@@ -803,7 +844,7 @@ class _OrganizePage extends StatelessWidget {
                                 ? Colors.white
                                 : null,
                             onTap: coordinator.scanning
-                                ? null
+                                ? coordinator.cancelScan
                                 : onStartOrganize,
                           ),
                         ],

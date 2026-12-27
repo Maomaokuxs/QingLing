@@ -318,12 +318,15 @@ internal class ScanChannel(private val activity: Activity) {
                 }
                 val files = mutableListOf<java.io.File>()
                 val visited = mutableSetOf<String>()
+                // 完整性计数：目录读不了/文件失败都要计数回传，
+                // Dart 层据此判定本轮能不能盖完整章
+                val stats = ScanStats()
                 // 遍历中每发现 50 个音频文件上报一次（分母用上次扫描总数估算）。
                 // 间隔不能太大：总数 3187 时若每 200 报一次，3000 之后
                 // 要到 3200 才再报、永远到不了，看着像卡在 3000。
                 var found = 0
                 for (root in roots) {
-                    collectAudioFiles(java.io.File(root), files, visited) {
+                    collectAudioFiles(java.io.File(root), files, visited, stats, isRoot = true) {
                         found++
                         if (found % 50 == 0) {
                             reportProgress("walk", found, expectedTotal)
@@ -333,6 +336,7 @@ internal class ScanChannel(private val activity: Activity) {
                 val total = files.size
                 reportProgress("walk", total, total)
                 val list = mutableListOf<Map<String, Any>>()
+                var failedFiles = 0
                 var processed = 0
                 for (f in files) {
                     try {
@@ -348,7 +352,8 @@ internal class ScanChannel(private val activity: Activity) {
                             list.add(metadataForFile(f))
                         }
                     } catch (_: Exception) {
-                        // 单个文件失败不影响整体
+                        // 单个文件损坏可跳过，但计数：超阈值 Dart 层不盖章
+                        failedFiles++
                     }
                     processed++
                     // 每 50 首上报一次，末尾必报
@@ -356,7 +361,14 @@ internal class ScanChannel(private val activity: Activity) {
                         reportProgress("meta", processed, total)
                     }
                 }
-                result.success(list)
+                result.success(
+                    mapOf(
+                        "songs" to list,
+                        "discovered" to total,
+                        "unreadableDirs" to stats.unreadableDirs,
+                        "failedFiles" to failedFiles + stats.failedFiles
+                    )
+                )
             } catch (e: Exception) {
                 result.error("FS_QUERY_ERROR", e.message, null)
             }
@@ -366,26 +378,44 @@ internal class ScanChannel(private val activity: Activity) {
     /// 递归收集音频文件。跳过隐藏目录、Android/ 目录（应用私有数据，
     /// 无权访问且无音乐），用 canonical 路径去重防符号链接循环。
     /// 每发现一个音频文件调一次 [onFound]（供遍历进度上报）。
+    /// 遍历完整性计数：读不了的目录与失败文件。
+    /// 隐藏/Android/.nomedia/已访问是明确跳过，不计数。
+    private class ScanStats {
+        var unreadableDirs = 0
+        var failedFiles = 0
+    }
+
     private fun collectAudioFiles(
         dir: java.io.File,
         out: MutableList<java.io.File>,
         visited: MutableSet<String>,
+        stats: ScanStats,
+        isRoot: Boolean = false,
         onFound: () -> Unit = {}
     ) {
         try {
-            if (!dir.exists() || !dir.isDirectory) return
+            if (!dir.exists() || !dir.isDirectory) {
+                // 扫描根不存在/不是目录：遍历没走完，不完整
+                if (isRoot) stats.unreadableDirs++
+                return
+            }
             val canon = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
             if (!visited.add(canon)) return
             // 带 .nomedia 的目录不扫（数据目录回收站等，避免删掉的歌被扫回来）
             if (java.io.File(dir, ".nomedia").exists()) return
-            val list = dir.listFiles() ?: return
+            val list = dir.listFiles()
+            if (list == null) {
+                // 目录存在却读不了（权限等）：被跳过，不完整
+                stats.unreadableDirs++
+                return
+            }
             for (f in list) {
                 try {
                     if (f.isDirectory) {
                         val name = f.name
                         if (name.startsWith(".")) continue
                         if (name == "Android") continue
-                        collectAudioFiles(f, out, visited, onFound)
+                        collectAudioFiles(f, out, visited, stats, onFound = onFound)
                     } else if (f.isFile) {
                         val lower = f.name.lowercase()
                         if (fsAudioExts.any { lower.endsWith(".$it") }) {
@@ -394,9 +424,11 @@ internal class ScanChannel(private val activity: Activity) {
                         }
                     }
                 } catch (_: Exception) {
+                    stats.failedFiles++
                 }
             }
         } catch (_: Exception) {
+            stats.unreadableDirs++
         }
     }
 

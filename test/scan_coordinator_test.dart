@@ -1,7 +1,11 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:song_dedup/models/duplicate_group.dart';
 import 'package:song_dedup/models/song_file.dart';
+import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/services/settings_service.dart';
 
@@ -38,7 +42,15 @@ List<SongFile> sampleSongs() => [
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late Directory tmpDir;
   setUp(() async {
+    // 缓存写成功才盖章：给 path_provider 一个真实临时目录
+    tmpDir = await Directory.systemTemp.createTemp('qingling_coord_');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => tmpDir.path,
+    );
     SharedPreferences.setMockInitialValues({});
     await SettingsService.load();
     // 对账样本按改前基线条件：指纹/跨语言/频谱全关，保留 1 个、音质优先
@@ -53,7 +65,7 @@ void main() {
   test('整轮扫描对账：分组与自动勾选与改前一致', () async {
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          sampleSongs(),
+          ScanAllResult(sampleSongs()),
     );
     var notifications = 0;
     coordinator.addListener(() => notifications++);
@@ -93,7 +105,7 @@ void main() {
     var round = 0;
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          ++round == 1 ? [oldSong, keepA, keepB] : [keepA, keepB],
+          ScanAllResult(++round == 1 ? [oldSong, keepA, keepB] : [keepA, keepB]),
     );
     await coordinator.scan();
     expect(coordinator.allSongs.map((s) => s.path), contains(oldSong.path));
@@ -147,7 +159,7 @@ void main() {
   test('勾选操作：切换/智能选中/清空/反选/选最差', () async {
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          sampleSongs(),
+          ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
     final g = coordinator.groups.first;
@@ -178,7 +190,7 @@ void main() {
   test('删除后剔除：组剩不足 2 首整组移除、状态更新', () async {
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          sampleSongs(),
+          ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
     // 删掉晴天组勾选的 mp3 后该组只剩 1 首，应整组消失

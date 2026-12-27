@@ -3,6 +3,9 @@
 enum ServiceErrorCode {
   audioPermissionDenied,
 
+  /// 扫描不完整（目录不可读/文件批量失败/缓存写失败），未盖章。
+  scanIncomplete,
+
   backupWriteFailed,
 
   backupVerifyFailed,
@@ -59,7 +62,8 @@ class ServiceError implements Exception {
   const ServiceError(this.code, {this.statusCode, this.cause});
 
   @override
-  String toString() => 'ServiceError(${code.name}'
+  String toString() =>
+      'ServiceError(${code.name}'
       '${statusCode == null ? '' : ', statusCode: $statusCode'}'
       '${cause == null ? '' : ', cause: $cause'})';
 }
