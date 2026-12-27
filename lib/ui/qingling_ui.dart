@@ -90,7 +90,7 @@ class QScrollPhysics extends ClampingScrollPhysics {
 }
 
 /// 选项行统一按压：膨大到约 1.04 增触感，弹簧稍快带过冲，
-/// 配合轻微高亮底色与阴影显眼但不夸张；不跟手拖动，页面静态不变。
+/// 配合暗灰低透明底色与同色阴影显眼但不夸张；不跟手拖动，页面静态不变。
 /// QRow、重复组行、曲库行共用。
 class QPress extends StatefulWidget {
   const QPress({super.key, required this.child});
@@ -130,7 +130,6 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final t = QTokens.of(context);
     return Listener(
       onPointerDown: (e) {
         if (_pointer != null) return;
@@ -162,13 +161,17 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
                     child: IgnorePointer(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: t.primary.withValues(alpha: 0.07 * glow),
+                          color: const Color(
+                            0xFF444444,
+                          ).withValues(alpha: 0.08 * glow),
                           borderRadius: BorderRadius.circular(
                             QTokens.rowRadius,
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: t.primary.withValues(alpha: 0.16 * glow),
+                              color: const Color(
+                                0xFF444444,
+                              ).withValues(alpha: 0.18 * glow),
                               blurRadius: 18 * glow,
                               spreadRadius: -2,
                               offset: Offset(0, 6 * glow),

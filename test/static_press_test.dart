@@ -94,6 +94,22 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(scaleOf(), greaterThan(1.03));
+    // 按压底色阴影为中性暗灰，不用高亮色
+    final glowBoxes = tester
+        .widgetList<DecoratedBox>(
+          find.descendant(
+            of: find.byType(QPress),
+            matching: find.byType(DecoratedBox),
+          ),
+        )
+        .map((w) => w.decoration as BoxDecoration)
+        .where((d) => d.boxShadow != null)
+        .toList();
+    expect(glowBoxes, hasLength(1));
+    final glowColor = glowBoxes.single.color!;
+    expect(glowColor.r, glowColor.g);
+    expect(glowColor.g, glowColor.b);
+    expect(glowColor.a, lessThan(0.2));
     final matrix = tester
         .widget<Transform>(
           find.descendant(
