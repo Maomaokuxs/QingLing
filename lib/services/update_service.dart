@@ -662,7 +662,9 @@ class UpdateService {
     if (m.contains('Timeout') || m.contains('timed out')) {
       return const ServiceError(ServiceErrorCode.httpTimeout);
     }
-    if (m.contains('ConnectException') || m.contains('Failed to connect')) {
+    if (m.contains('ConnectException') ||
+        m.contains('Failed to connect') ||
+        m.contains('unexpected end of stream')) {
       return const ServiceError(ServiceErrorCode.httpConnectFailure);
     }
     if (m.contains('SSL') || m.contains('Certificate')) {
@@ -884,6 +886,20 @@ class UpdateService {
     } finally {
       UpdateChannel.channel.setMethodCallHandler(null);
     }
+  }
+
+  /// APK 下载顺序：Gitee 镜像在前，GitHub 在后，去重。
+  static List<String> downloadUrlOrder(UpdateInfo info) {
+    final all = [info.apkUrl, info.mirrorApkUrl]
+        .where((u) => u.isNotEmpty)
+        .toSet()
+        .toList();
+    all.sort((a, b) {
+      final ag = a.contains('gitee.com') ? 0 : 1;
+      final bg = b.contains('gitee.com') ? 0 : 1;
+      return ag.compareTo(bg);
+    });
+    return all;
   }
 
   /// 下载异常分类（取消单独处理，不走这里），只回错误码。

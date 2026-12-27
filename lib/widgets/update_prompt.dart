@@ -77,11 +77,9 @@ Future<void> downloadAndInstallUpdate(
   // 主源失败切镜像源；两源都失败（同走 TUN）再探活本地代理经代理重试。
   final downloadFuture =
       () async {
-        final urls = [
-          info.apkUrl,
-          if (info.mirrorApkUrl.isNotEmpty && info.mirrorApkUrl != info.apkUrl)
-            info.mirrorApkUrl,
-        ];
+        // Gitee 镜像优先：github.com 资产直连常被断（unexpected EOF），
+        // API 能通不代表资产能下；镜像直连稳，GitHub 作兜底。
+        final urls = UpdateService.downloadUrlOrder(info);
         Object? lastError;
         for (final url in urls) {
           try {

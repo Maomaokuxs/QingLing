@@ -2,6 +2,8 @@ package com.qingling.app
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
@@ -16,6 +18,10 @@ import java.net.URL
 internal class UpdateChannel(private val activity: Activity) {
     private var channel: MethodChannel? = null
     @Volatile private var downloadCancelled = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /// 通道回调必须回主线程，后台线程直调 invokeMethod/result 不可靠。
+    private fun onMain(block: () -> Unit) = mainHandler.post(block)
 
     fun register(messenger: BinaryMessenger) {
         val ch = MethodChannel(messenger, NativeChannels.UPDATE)
@@ -128,9 +134,9 @@ internal class UpdateChannel(private val activity: Activity) {
                 out["status"] = status
                 out["location"] = location
                 out["body"] = body
-                result.success(out)
+                onMain { result.success(out) }
             } catch (e: Exception) {
-                result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null)
+                onMain { result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null) }
             }
         }.start()
     }
@@ -155,12 +161,13 @@ internal class UpdateChannel(private val activity: Activity) {
                 val status = conn.responseCode
                 if (status != 200) {
                     conn.disconnect()
-                    result.error("HTTP_ERROR", "下载失败：HTTP $status", null)
+                    onMain { result.error("HTTP_ERROR", "下载失败：HTTP $status", null) }
                     return@Thread
                 }
                 val total = conn.contentLengthLong
                 val outFile = File(destPath)
                 var received = 0L
+                var lastProgress = 0L
                 conn.inputStream.use { input ->
                     outFile.outputStream().use { output ->
                         val buf = ByteArray(8192)
@@ -170,22 +177,30 @@ internal class UpdateChannel(private val activity: Activity) {
                                 output.close()
                                 outFile.delete()
                                 conn.disconnect()
-                                result.error("CANCELLED", "已取消", null)
+                                onMain { result.error("CANCELLED", "已取消", null) }
                                 return@Thread
                             }
                             output.write(buf, 0, n)
                             received += n
-                            channel?.invokeMethod(
-                                "downloadProgress",
-                                mapOf("received" to received, "total" to total),
-                            )
+                            // 进度节流：每 256KB 或下完才回推，避免通道洪泛。
+                            if (received - lastProgress >= 262144 ||
+                                received == total) {
+                                lastProgress = received
+                                val r = received
+                                onMain {
+                                    channel?.invokeMethod(
+                                        "downloadProgress",
+                                        mapOf("received" to r, "total" to total),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 conn.disconnect()
-                result.success(destPath)
+                onMain { result.success(destPath) }
             } catch (e: Exception) {
-                result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null)
+                onMain { result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null) }
             }
         }.start()
     }

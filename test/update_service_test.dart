@@ -203,6 +203,25 @@ void main() {
               .code,
           ServiceErrorCode.httpConnectFailure);
     });
+    test('下载顺序 Gitee 镜像优先且 EOF 归连接失败', () {
+      const info = UpdateInfo(
+        tag: 'v0.2.2',
+        name: 'v0.2.2',
+        notes: '',
+        apkSizeBytes: 1,
+        apkUrl:
+            'https://github.com/Maomaokuxs/QingLing/releases/download/v0.2.2/QingLing-0.2.2-arm64.apk',
+        mirrorApkUrl:
+            'https://gitee.com/Maomaokuxs/QingLing/releases/download/v0.2.2/QingLing-0.2.2-arm64.apk',
+      );
+      expect(UpdateService.downloadUrlOrder(info).first, contains('gitee.com'));
+      expect(
+        UpdateService.classifyHttpFailure(
+          exceptionMessage: 'IOException: unexpected end of stream',
+        ).code,
+        ServiceErrorCode.httpConnectFailure,
+      );
+    });
     test('下载异常分类', () {
       expect(
           UpdateService.describeDownloadError(PlatformException(
