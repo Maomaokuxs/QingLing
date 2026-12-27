@@ -423,7 +423,7 @@ class _CacheTileState extends State<_CacheTile> {
   Future<void> _confirmClear() async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('清除扫描缓存？'),
         content: const Text(
           '将删除扫描结果、文件指纹、声学指纹、封面/歌词四项缓存。'
@@ -471,7 +471,7 @@ class _CacheTileState extends State<_CacheTile> {
 Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
   await showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => QDialog(
       title: const Text('忽略的分组'),
       content: SizedBox(
         width: double.maxFinite,
@@ -496,13 +496,12 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                     child: ListView.separated(
                       shrinkWrap: true,
                       itemCount: keys.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      separatorBuilder: (_, _) => const SizedBox(height: 4),
                       itemBuilder: (context, index) {
                         final key = keys[index];
-                        return ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(IgnoreService.labelFor(key)),
-                          subtitle: const Text('恢复后，重新扫描时会再次出现'),
+                        return QRow(
+                          title: IgnoreService.labelFor(key),
+                          subtitle: '恢复后，重新扫描时会再次出现',
                           trailing: TextButton(
                             onPressed: () => IgnoreService.unignore(key),
                             child: const Text('恢复'),
@@ -537,7 +536,7 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
 Future<void> _confirmClearIgnored(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => QDialog(
       title: const Text('全部清除忽略分组'),
       content: const Text('全部清除后，这些分组在下次扫描时会重新出现。'),
       actions: [
@@ -576,54 +575,67 @@ Future<void> _showScanDirDialog(BuildContext context) async {
   await showDialog(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx2, setState) => AlertDialog(
+      builder: (ctx2, setState) => QDialog(
         title: const Text('扫描范围'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CheckboxListTile(
-                title: const Text('全部目录', style: TextStyle(fontSize: 13)),
-                subtitle: const Text(
-                  '关闭后仅扫描下方勾选的目录',
-                  style: TextStyle(fontSize: 11),
+              QRow(
+                title: '全部目录',
+                subtitle: '关闭后仅扫描下方勾选的目录',
+                selected: scanAll,
+                onTap: () => setState(() => scanAll = !scanAll),
+                trailing: QCheckbox(
+                  checked: scanAll,
+                  onTap: () => setState(() => scanAll = !scanAll),
                 ),
-                value: scanAll,
-                onChanged: (v) => setState(() => scanAll = v ?? true),
               ),
-              const Divider(height: 8),
+              const SizedBox(height: 8),
               for (final p in presets)
-                CheckboxListTile(
-                  title: Text(
-                    p.split('/').last.isEmpty ? p : p.split('/').last,
-                    style: const TextStyle(fontSize: 13),
+                Opacity(
+                  opacity: scanAll ? 0.45 : 1,
+                  child: QRow(
+                    title: p.split('/').last.isEmpty ? p : p.split('/').last,
+                    subtitle: p,
+                    selected: selected.contains(p),
+                    onTap: scanAll
+                        ? null
+                        : () => setState(() {
+                            selected.contains(p)
+                                ? selected.remove(p)
+                                : selected.add(p);
+                          }),
+                    trailing: QCheckbox(
+                      checked: selected.contains(p),
+                      onTap: scanAll
+                          ? () {}
+                          : () => setState(() {
+                              selected.contains(p)
+                                  ? selected.remove(p)
+                                  : selected.add(p);
+                            }),
+                    ),
                   ),
-                  subtitle: Text(p, style: const TextStyle(fontSize: 10)),
-                  value: selected.contains(p),
-                  onChanged: scanAll
-                      ? null
-                      : (v) {
-                          setState(() {
-                            if (v == true) {
-                              selected.add(p);
-                            } else {
-                              selected.remove(p);
-                            }
-                          });
-                        },
                 ),
               for (final p
                   in selected.where((e) => !presets.contains(e)).toList())
-                CheckboxListTile(
-                  title: Text(
-                    p.split('/').last.isEmpty ? p : p.split('/').last,
-                    style: const TextStyle(fontSize: 13),
+                Opacity(
+                  opacity: scanAll ? 0.45 : 1,
+                  child: QRow(
+                    title: p.split('/').last.isEmpty ? p : p.split('/').last,
+                    subtitle: p,
+                    selected: true,
+                    onTap: scanAll
+                        ? null
+                        : () => setState(() => selected.remove(p)),
+                    trailing: QCheckbox(
+                      checked: true,
+                      onTap: scanAll
+                          ? () {}
+                          : () => setState(() => selected.remove(p)),
+                    ),
                   ),
-                  subtitle: Text(p, style: const TextStyle(fontSize: 10)),
-                  value: true,
-                  onChanged: scanAll
-                      ? null
-                      : (_) => setState(() => selected.remove(p)),
                 ),
               Align(
                 alignment: Alignment.centerLeft,
@@ -698,7 +710,7 @@ class _DataDirTileState extends State<DataDirTile> {
   Future<bool?> _askMove(String targetDesc) {
     return showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('切换数据目录'),
         content: Text(
           '新位置：$targetDesc\n\n'
@@ -741,7 +753,7 @@ class _DataDirTileState extends State<DataDirTile> {
     if (_busy) return;
     final action = await showDialog<String>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('数据目录'),
         content: Text(
           '当前：${DataDir.displayPath}\n\n'
@@ -832,7 +844,7 @@ class _BackupTileState extends State<BackupTile> {
     final exportedAt = data['exportedAt'] as String? ?? '';
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('恢复备份'),
         content: Text(
           '备份文件：$sourceName\n'
@@ -920,7 +932,7 @@ class _BackupTileState extends State<BackupTile> {
     if (_busy) return;
     final action = await showDialog<String>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('备份与恢复'),
         content: const Text(
           '备份包含全部设置、忽略分组、导出清单与回收站记录，'
