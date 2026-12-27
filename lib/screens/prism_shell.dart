@@ -363,6 +363,7 @@ class _LibraryPageState extends State<_LibraryPage>
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final t = QTokens.of(context);
     final songs = _filtered();
     final player = PlayerService.instance;
