@@ -1042,6 +1042,58 @@ void qSnack(BuildContext context, String text) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 }
 
+/// 统一弹窗：Q 卡片圆角与配色，替代系统 AlertDialog。
+class QDialog extends StatelessWidget {
+  const QDialog({super.key, this.title, this.content, this.actions = const []});
+  final Widget? title;
+  final Widget? content;
+  final List<Widget> actions;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return Dialog(
+      backgroundColor: t.card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (title != null)
+              DefaultTextStyle(
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: t.text,
+                ),
+                child: title!,
+              ),
+            if (content != null) ...[
+              const SizedBox(height: 12),
+              DefaultTextStyle(
+                style: TextStyle(fontSize: 14, height: 1.45, color: t.muted),
+                child: content!,
+              ),
+            ],
+            if (actions.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: actions,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 统一确认弹窗：30 圆角卡片式。
 Future<bool> qConfirm(
   BuildContext context, {
@@ -1052,7 +1104,7 @@ Future<bool> qConfirm(
 }) async {
   final ok = await showDialog<bool>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => QDialog(
       title: Text(title),
       content: Text(content),
       actions: [
