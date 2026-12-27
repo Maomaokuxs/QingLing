@@ -673,6 +673,14 @@ class _HomeScreenState extends State<HomeScreen> {
       child: QPage(
         title: '重复歌曲',
         actions: [
+          if (groups.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Text(
+                '${groups.length} 组',
+                style: TextStyle(color: QTokens.of(context).muted),
+              ),
+            ),
           QIconButton(
             icon: QIcons.recycle,
             tooltip: '回收站',
@@ -833,42 +841,30 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildBottomBar(ColorScheme scheme) {
-    final t = QTokens.of(context);
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(18, 10, 10, 10),
-          decoration: BoxDecoration(
-            color: t.mini,
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Row(
-            children: [
-              Text(
-                '已选 $totalSelected 首 · 可释放 ${_fmt(totalSelectedBytes)}',
-                style: TextStyle(
-                  color: t.miniText,
-                  fontWeight: FontWeight.w700,
-                ),
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: QButton(
+                label: '智能选中',
+                secondary: true,
+                onTap: coordinator.smartSelect,
               ),
-              const Spacer(),
-              QIconButton(
-                icon: QIcons.refresh,
-                tooltip: '重新扫描',
-                color: t.miniText,
-                onTap: widget.onRescanInOrganize ?? coordinator.scan,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: QButton(
+                label: totalSelected > 0
+                    ? '删除已选 $totalSelected 首 · ${_fmt(totalSelectedBytes)}'
+                    : '删除已选 0 首',
+                onTap: totalSelected > 0 ? _confirmDelete : null,
               ),
-              if (totalSelected > 0)
-                QButton(
-                  label: '移至回收站',
-                  secondary: true,
-                  icon: QIcons.delete,
-                  onTap: _confirmDelete,
-                ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

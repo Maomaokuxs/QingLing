@@ -73,7 +73,7 @@ class _GroupCardState extends State<GroupCard> {
         padding: const EdgeInsets.only(bottom: 14),
         child: QCard(
           fill: widget.multiSelectMode ? QTokens.of(context).selected : null,
-          padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
+          padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -161,9 +161,9 @@ class _GroupCardState extends State<GroupCard> {
         widget.onEnterMultiSelect();
         if (!checked) widget.onToggle(s, true);
       },
-      onTap: widget.multiSelectMode ? toggle : null,
+      onTap: toggle,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
         margin: const EdgeInsets.only(top: 2),
         decoration: BoxDecoration(
           color: checked ? QTokens.of(context).selected : Colors.transparent,
@@ -179,17 +179,22 @@ class _GroupCardState extends State<GroupCard> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    s.displayName,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                    '${s.displayName} · ${s.extension.toUpperCase()}',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: QTokens.of(context).text,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize}',
+                    '${isBest
+                        ? '建议保留'
+                        : checked
+                        ? '已选删除'
+                        : '未选'} · ${s.formattedSize} · ${s.formattedBitrate}',
                     style: TextStyle(
                       fontSize: 11,
                       color: scheme.onSurfaceVariant,
@@ -235,7 +240,7 @@ class _GroupCardState extends State<GroupCard> {
                         Padding(
                           padding: const EdgeInsets.only(left: 6),
                           child: Text(
-                            '最佳',
+                            '建议保留',
                             style: TextStyle(
                               fontSize: 11,
                               color: qQualityColor(context, '无损'),
@@ -269,13 +274,6 @@ class _GroupCardState extends State<GroupCard> {
               ),
             ),
             const SizedBox(width: 8),
-            // 详情
-            QIconButton(
-              icon: QIcons.info,
-              onTap: () => widget.onShowDetails(s),
-              tooltip: '文件详情',
-            ),
-            const SizedBox(width: 6),
             // 试听
             QIconButton(
               icon: playing ? QIcons.stop : QIcons.play,
