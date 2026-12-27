@@ -137,7 +137,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           ProcessingState.ready => AudioProcessingState.ready,
           ProcessingState.completed => AudioProcessingState.completed,
         },
-        playing: _intendedPlaying &&
+        playing:
+            _intendedPlaying &&
             _player.processingState != ProcessingState.completed,
         // 切歌 loading 期间 just_audio playing 会短暂变 false，
         // 若如实广播，audio_service 会退出再进入前台服务，
@@ -164,7 +165,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await _applyMode();
       mediaItem.add(_mediaItemOf(current!));
       notifyListeners();
-      AppLog.info('player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}');
+      AppLog.info(
+        'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
+      );
       await _player.play();
     } catch (e) {
       AppLog.warn('player playQueue failed', e);
@@ -189,11 +192,20 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setMode(PlayMode mode) async {
+    if (_mode == mode) return;
+    _mode = mode;
+    await _applyMode();
+    notifyListeners();
+  }
+
   Future<void> toggle() async {
     if (current == null) return;
     if (_player.playing) {
       _intendedPlaying = false;
-      AppLog.info('player pause index=$_index posMs=${_player.position.inMilliseconds}');
+      AppLog.info(
+        'player pause index=$_index posMs=${_player.position.inMilliseconds}',
+      );
       await _player.pause();
     } else {
       // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
