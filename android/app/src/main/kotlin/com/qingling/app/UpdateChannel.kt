@@ -7,6 +7,8 @@ import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 
 /// 更新通道：原生 HTTP GET、下载 APK（走 HttpURLConnection）、
@@ -24,7 +26,12 @@ internal class UpdateChannel(private val activity: Activity) {
                 val destPath = call.argument<String>("destPath")
                 if (url != null && destPath != null) {
                     downloadCancelled = false
-                    downloadFile(url, destPath, result)
+                    downloadFile(
+                        url, destPath,
+                        call.argument<String>("proxyHost"),
+                        call.argument<Int>("proxyPort"),
+                        result,
+                    )
                 } else {
                     result.error("ARG_ERROR", "url/destPath null", null)
                 }
@@ -35,7 +42,13 @@ internal class UpdateChannel(private val activity: Activity) {
                 val url = call.argument<String>("url")
                 val followRedirects = call.argument<Boolean>("followRedirects") ?: true
                 if (url != null) {
-                    httpGet(url, followRedirects, result)
+                    httpGet(
+                        url, followRedirects,
+                        call.argument<Int>("timeoutMs") ?: 6000,
+                        call.argument<String>("proxyHost"),
+                        call.argument<Int>("proxyPort"),
+                        result,
+                    )
                 } else {
                     result.error("ARG_ERROR", "url null", null)
                 }
@@ -79,13 +92,30 @@ internal class UpdateChannel(private val activity: Activity) {
     /// [followRedirects] 为 false 时不跟随重定向，返回 Location 供上层取 tag。
     /// 返回 map：status（Int）、location（String?）、body（String?）。
     /// 网络异常时 result.error("HTTP_ERROR", "异常类名: 信息", null)。
-    private fun httpGet(url: String, followRedirects: Boolean, result: MethodChannel.Result) {
+    private fun openConn(
+        url: String, proxyHost: String?, proxyPort: Int?,
+    ): java.net.HttpURLConnection {
+        // 显式代理时不走系统路由/TUN，TUN 假活时这是另一条路。
+        return if (proxyHost != null && proxyPort != null) {
+            URL(url).openConnection(
+                Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort)),
+            ) as java.net.HttpURLConnection
+        } else {
+            URL(url).openConnection() as java.net.HttpURLConnection
+        }
+    }
+
+    private fun httpGet(
+        url: String, followRedirects: Boolean, timeoutMs: Int,
+        proxyHost: String?, proxyPort: Int?,
+        result: MethodChannel.Result,
+    ) {
         Thread {
             try {
-                val conn = URL(url).openConnection() as java.net.HttpURLConnection
+                val conn = openConn(url, proxyHost, proxyPort)
                 conn.instanceFollowRedirects = followRedirects
-                conn.connectTimeout = 10000
-                conn.readTimeout = 10000
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
                 conn.setRequestProperty("User-Agent", "QingLing")
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
                 conn.requestMethod = "GET"
@@ -109,10 +139,14 @@ internal class UpdateChannel(private val activity: Activity) {
     /// 进度经本通道回推 Dart（downloadProgress：received/total 字节，
     /// total 为 -1 表示未知）；取消由 cancelDownload 置标志位，中断后删残文件。
     /// 成功返回 destPath，失败 result.error。
-    private fun downloadFile(url: String, destPath: String, result: MethodChannel.Result) {
+    private fun downloadFile(
+        url: String, destPath: String,
+        proxyHost: String?, proxyPort: Int?,
+        result: MethodChannel.Result,
+    ) {
         Thread {
             try {
-                val conn = URL(url).openConnection() as java.net.HttpURLConnection
+                val conn = openConn(url, proxyHost, proxyPort)
                 conn.instanceFollowRedirects = true
                 conn.connectTimeout = 10000
                 conn.readTimeout = 30000

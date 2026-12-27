@@ -233,63 +233,120 @@ class UpdateService {
     return const [];
   }
 
-  /// 拉全部更新日志：GitHub raw 失败切 Gitee 镜像。拉不到返回空表。
+  /// 拉全部更新日志：GitHub 与 Gitee 并行竞速，失败再经本地代理重试一轮。
   static Future<List<({String version, String date, List<String> notes})>>
   fetchChangelog() async {
-    for (final base in [githubRawBase, giteeRawBase]) {
-      try {
-        final res = await _nativeGet('$base/changelog.json');
-        if ((res['status'] as int? ?? 0) != 200) continue;
-        final list = parseChangelog(res['body'] as String? ?? '');
-        if (list.isNotEmpty) return list;
-      } catch (e) {
-        AppLog.warn('update_service ignored error', e);
+    Future<List<({String version, String date, List<String> notes})>> round(
+      bool viaProxy,
+    ) async {
+      final results = await Future.wait([
+        for (final base in [githubRawBase, giteeRawBase])
+          () async {
+            try {
+              final res = await _nativeGet(
+                '$base/changelog.json',
+                viaProxy: viaProxy,
+              );
+              final status = res['status'] as int? ?? 0;
+              if (status != 200) {
+                AppLog.warn(
+                  'update changelog $base viaProxy=$viaProxy HTTP $status',
+                );
+                return const <
+                  ({String version, String date, List<String> notes})
+                >[];
+              }
+              return parseChangelog(res['body'] as String? ?? '');
+            } catch (e) {
+              AppLog.warn('update changelog $base viaProxy=$viaProxy', e);
+              return const <
+                ({String version, String date, List<String> notes})
+              >[];
+            }
+          }(),
+      ]);
+      for (final r in results) {
+        if (r.isNotEmpty) return r;
       }
+      return const [];
     }
+
+    final direct = await round(false);
+    if (direct.isNotEmpty) return direct;
+    if (await probeProxy()) return round(true);
     return const [];
   }
 
-  /// 拉更新日志：GitHub raw 失败切 Gitee 镜像。拉不到返回 ''。
+  /// 拉指定版本更新日志文本：复用全部日志竞速结果。
   static Future<String> fetchChangelogNotes(String version) async {
-    for (final base in [githubRawBase, giteeRawBase]) {
-      try {
-        final res = await _nativeGet('$base/changelog.json');
-        if ((res['status'] as int? ?? 0) != 200) continue;
-        final notes = changelogNotesFor(res['body'] as String? ?? '', version);
-        if (notes.isNotEmpty) return notes;
-      } catch (e) {
-        AppLog.warn('update_service ignored error', e);
+    for (final v in await fetchChangelog()) {
+      if (v.version == version && v.notes.isNotEmpty) {
+        return v.notes.map((n) => '· $n').join('\n');
       }
     }
     return '';
   }
 
   /// Gitee 镜像查最新版本：拉镜像 update.json。失败返回 null。
-  static Future<UpdateInfo?> _infoViaGitee() async {
-    final res = await _nativeGet('$giteeRawBase/update.json');
+  static Future<UpdateInfo?> _infoViaGitee({bool viaProxy = false}) async {
+    final res = await _nativeGet(
+      '$giteeRawBase/update.json',
+      viaProxy: viaProxy,
+    );
     if ((res['status'] as int? ?? 0) != 200) return null;
     final j = jsonDecode(res['body'] as String? ?? '');
     if (j is! Map<String, dynamic>) return null;
     return fromUpdateJson(j);
   }
 
+  /// 本地 HTTP 代理（FlClash 混合端口）：TUN 路径全失败时的显式兜底。
+  /// 三路默认都走系统路由（TUN 同一路径），TUN 假活时一起失败；
+  /// 显式经代理重试走的是另一条路。
+  static const proxyHost = '127.0.0.1';
+  static const proxyPort = 7890;
+
+  /// 单请求超时：并行竞速后总等待约等于最慢一路，不再串行叠加。
+  static const _requestTimeoutMs = 6000;
+
+  /// 探活本地代理：连得上才用，连不上不浪费一轮重试。
+  static Future<bool> probeProxy() async {
+    try {
+      final socket = await Socket.connect(
+        proxyHost,
+        proxyPort,
+        timeout: const Duration(milliseconds: 800),
+      );
+      socket.destroy();
+      return true;
+    } catch (e) {
+      AppLog.warn('update proxy probe failed', e);
+      return false;
+    }
+  }
+
   /// 经原生 HttpURLConnection GET（走 Android 系统解析，能感知 VPN/Clash，
   /// Dart 的 HttpClient 读不到系统 DNS 时解析失败）。
+  /// [viaProxy] 时显式经本地 HTTP 代理，不走系统路由/TUN。
   /// 返回 status/location/body；网络异常时抛 PlatformException。
   static Future<Map<String, dynamic>> _nativeGet(
     String url, {
     bool followRedirects = true,
+    bool viaProxy = false,
   }) async {
-    final res = await UpdateChannel.channel.invokeMethod<Map<dynamic, dynamic>>(
-      'httpGet',
-      {'url': url, 'followRedirects': followRedirects},
-    );
+    final res = await UpdateChannel.channel
+        .invokeMethod<Map<dynamic, dynamic>>('httpGet', {
+          'url': url,
+          'followRedirects': followRedirects,
+          'timeoutMs': _requestTimeoutMs,
+          if (viaProxy) 'proxyHost': proxyHost,
+          if (viaProxy) 'proxyPort': proxyPort,
+        });
     return Map<String, dynamic>.from(res ?? {});
   }
 
-  /// 查最新 release。网络超时 10 秒。
-  ///
-  /// 先走 api.github.com；网络失败时改走 github.com 网页重定向兜底。
+  /// 查最新 release：API / 网页 / Gitee 三路并行竞速（按此优先序取结果），
+  /// 全失败后探活本地代理，活着再经代理并行重试一轮。
+  /// 三路默认同走 TUN，TUN 假活时一起失败，代理轮是另一条路。
   static Future<UpdateCheckResult> checkForUpdate() async {
     String current;
     try {
@@ -301,53 +358,89 @@ class UpdateService {
         error: ServiceError(ServiceErrorCode.updateCurrentVersionUnreadable),
       );
     }
-    try {
-      final apiResult = await _checkViaApi(current);
-      if (apiResult.status != UpdateStatus.error) {
-        return apiResult;
-      }
-      // API 报错（如 403 限流）时也改走网页兜底；网页没有 API 的限流。
-      final web = await _checkViaWeb(current);
-      if (web.status != UpdateStatus.error) return web;
-      return _checkViaGitee(current, web);
-    } on PlatformException {
-      final web = await _checkViaWeb(current);
-      if (web.status != UpdateStatus.error) return web;
-      return _checkViaGitee(current, web);
+    final direct = await _checkRound(current, viaProxy: false);
+    if (direct.status != UpdateStatus.error) return direct;
+    if (await probeProxy()) {
+      final proxied = await _checkRound(current, viaProxy: true);
+      if (proxied.status != UpdateStatus.error) return proxied;
+      return proxied;
     }
+    return direct;
   }
 
-  /// GitHub 两条路都失败时走 Gitee 镜像；镜像也失败保留原错误。
-  static Future<UpdateCheckResult> _checkViaGitee(
-    String current,
-    UpdateCheckResult fallback,
-  ) async {
-    try {
-      final info = await _infoViaGitee();
-      if (info == null) return fallback;
-      final decision = decideUpdate(
-        releaseVersion: info.version,
-        currentVersion: current,
-        releaseBuild: info.buildId,
-        currentBuild: AppVersion.buildId,
-      );
-      if (decision != UpdateDecision.upToDate) {
+  static Future<UpdateCheckResult> _checkRound(
+    String current, {
+    required bool viaProxy,
+  }) async {
+    Future<UpdateCheckResult> guard(
+      String route,
+      Future<UpdateCheckResult> Function() run,
+    ) async {
+      try {
+        final r = await run();
+        if (r.status == UpdateStatus.error) {
+          AppLog.warn(
+            'update $route route viaProxy=$viaProxy failed: ${r.error}',
+          );
+        }
+        return r;
+      } catch (e) {
+        AppLog.warn('update $route route viaProxy=$viaProxy', e);
         return UpdateCheckResult(
-          UpdateStatus.available,
-          info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix),
+          UpdateStatus.error,
+          error: e is PlatformException
+              ? classifyHttpFailure(exceptionMessage: e.message)
+              : const ServiceError(ServiceErrorCode.httpNetworkFailure),
         );
       }
-      return UpdateCheckResult(UpdateStatus.upToDate, info: info);
-    } catch (e) {
-      AppLog.warn('update_service error', e);
-      return fallback;
     }
+
+    final results = await Future.wait([
+      guard('api', () => _checkViaApi(current, viaProxy: viaProxy)),
+      guard('web', () => _checkViaWeb(current, viaProxy: viaProxy)),
+      guard('gitee', () async {
+        final info = await _infoViaGitee(viaProxy: viaProxy);
+        if (info == null) {
+          return const UpdateCheckResult(
+            UpdateStatus.error,
+            error: ServiceError(ServiceErrorCode.httpNetworkFailure),
+          );
+        }
+        final decision = decideUpdate(
+          releaseVersion: info.version,
+          currentVersion: current,
+          releaseBuild: info.buildId,
+          currentBuild: AppVersion.buildId,
+        );
+        if (decision != UpdateDecision.upToDate) {
+          return UpdateCheckResult(
+            UpdateStatus.available,
+            info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix),
+          );
+        }
+        return UpdateCheckResult(UpdateStatus.upToDate, info: info);
+      }),
+    ]);
+    for (final r in results) {
+      if (r.status != UpdateStatus.error) return r;
+    }
+    // 全失败：保留分类最具体的一路（限流/超时/DNS 等），不笼统报失败。
+    return results.firstWhere(
+      (r) =>
+          r.error != null &&
+          r.error!.code != ServiceErrorCode.updateFetchFailedRetryLater &&
+          r.error!.code != ServiceErrorCode.httpNetworkFailure,
+      orElse: () => results.first,
+    );
   }
 
   /// 走 GitHub API 查最新 release。网络异常（PlatformException）不吞，
   /// 直接抛给上层兜底。
-  static Future<UpdateCheckResult> _checkViaApi(String current) async {
-    final res = await _nativeGet(_latestUrl);
+  static Future<UpdateCheckResult> _checkViaApi(
+    String current, {
+    bool viaProxy = false,
+  }) async {
+    final res = await _nativeGet(_latestUrl, viaProxy: viaProxy);
     final status = res['status'] as int? ?? 0;
     final body = res['body'] as String? ?? '';
     if (status == 404) {
@@ -373,7 +466,7 @@ class UpdateService {
     if (info == null) {
       return const UpdateCheckResult(UpdateStatus.noReleases);
     }
-    final enriched = await _enrich(info);
+    final enriched = await _enrich(info, viaProxy: viaProxy);
     final decision = decideUpdate(
       releaseVersion: enriched.version,
       currentVersion: current,
@@ -390,10 +483,13 @@ class UpdateService {
   }
 
   /// 拉 update.json 补构建编号与校验值；拉不到保持原样。
-  static Future<UpdateInfo> _enrich(UpdateInfo info) async {
+  static Future<UpdateInfo> _enrich(
+    UpdateInfo info, {
+    bool viaProxy = false,
+  }) async {
     if (info.updateJsonUrl.isEmpty) return info;
     try {
-      final res = await _nativeGet(info.updateJsonUrl);
+      final res = await _nativeGet(info.updateJsonUrl, viaProxy: viaProxy);
       if ((res['status'] as int? ?? 0) != 200) return info;
       final j = jsonDecode(res['body'] as String? ?? '');
       if (j is! Map) return info;
@@ -408,52 +504,103 @@ class UpdateService {
   }
 
   /// 强制重新下载用：拿最新 release 信息（不比版本）。
-  /// API 失败（限流 403、网络异常等）时走网页重定向兜底；
-  /// 两条路都失败返回带原因的结果，不吞错误。
+  /// API / 网页 / Gitee 并行竞速，全失败经本地代理重试一轮；
+  /// 全失败返回带具体分类的结果，不吞错误。
   static Future<LatestInfoResult> latestInfo() async {
-    ServiceError apiError;
-    try {
-      final res = await _nativeGet(_latestUrl);
-      final status = res['status'] as int? ?? 0;
-      if (status == 200) {
-        final raw = jsonDecode(res['body'] as String? ?? '');
-        if (raw is Map<String, dynamic>) {
-          final info = UpdateInfo.fromReleaseJson(raw);
-          if (info != null) return LatestInfoResult(info: await _enrich(info));
+    final direct = await _latestRound(viaProxy: false);
+    if (direct.info != null) return direct;
+    if (await probeProxy()) return _latestRound(viaProxy: true);
+    return direct;
+  }
+
+  static Future<LatestInfoResult> _latestRound({required bool viaProxy}) async {
+    Future<LatestInfoResult> api() async {
+      try {
+        final res = await _nativeGet(_latestUrl, viaProxy: viaProxy);
+        final status = res['status'] as int? ?? 0;
+        if (status == 200) {
+          final raw = jsonDecode(res['body'] as String? ?? '');
+          if (raw is Map<String, dynamic>) {
+            final info = UpdateInfo.fromReleaseJson(raw);
+            if (info != null) {
+              return LatestInfoResult(
+                info: await _enrich(info, viaProxy: viaProxy),
+              );
+            }
+          }
+          return const LatestInfoResult(
+            error: ServiceError(ServiceErrorCode.updateMalformedData),
+          );
         }
-        apiError = const ServiceError(ServiceErrorCode.updateMalformedData);
-      } else if (status == 404) {
-        return const LatestInfoResult(
-          error: ServiceError(ServiceErrorCode.updateNoReleases),
+        if (status == 404) {
+          return const LatestInfoResult(
+            error: ServiceError(ServiceErrorCode.updateNoReleases),
+          );
+        }
+        AppLog.warn('update api route viaProxy=$viaProxy HTTP $status');
+        return LatestInfoResult(error: classifyHttpFailure(status: status));
+      } on PlatformException catch (e) {
+        AppLog.warn('update api route viaProxy=$viaProxy', e);
+        return LatestInfoResult(
+          error: classifyHttpFailure(exceptionMessage: e.message),
         );
-      } else {
-        apiError = classifyHttpFailure(status: status);
+      } catch (e) {
+        AppLog.warn('update api route viaProxy=$viaProxy', e);
+        return const LatestInfoResult(
+          error: ServiceError(ServiceErrorCode.updateMalformedData),
+        );
       }
-    } on PlatformException catch (e) {
-      apiError = classifyHttpFailure(exceptionMessage: e.message);
-    } catch (e) {
-      AppLog.warn('update_service error', e);
-      apiError = const ServiceError(ServiceErrorCode.updateMalformedData);
     }
-    // 网页兜底：不依赖 API 限流额度。
-    ServiceError webError = apiError;
-    try {
-      final info = await _infoViaWeb();
-      if (info != null) return LatestInfoResult(info: info);
-    } on PlatformException catch (e) {
-      webError = classifyHttpFailure(exceptionMessage: e.message);
+
+    Future<LatestInfoResult> web() async {
+      try {
+        final info = await _infoViaWeb(viaProxy: viaProxy);
+        if (info != null) return LatestInfoResult(info: info);
+        AppLog.warn('update web route no tag viaProxy=$viaProxy');
+        return const LatestInfoResult(
+          error: ServiceError(ServiceErrorCode.updateFetchFailedRetryLater),
+        );
+      } on PlatformException catch (e) {
+        AppLog.warn('update web route viaProxy=$viaProxy', e);
+        return LatestInfoResult(
+          error: classifyHttpFailure(exceptionMessage: e.message),
+        );
+      }
     }
-    // Gitee 镜像兜底：关代理、GitHub 不通时走镜像。
-    try {
-      final info = await _infoViaGitee();
-      if (info != null) return LatestInfoResult(info: info);
-    } catch (e) {
-      AppLog.warn('update_service ignored error', e);
+
+    Future<LatestInfoResult> gitee() async {
+      try {
+        final info = await _infoViaGitee(viaProxy: viaProxy);
+        if (info != null) return LatestInfoResult(info: info);
+        AppLog.warn('update gitee route empty viaProxy=$viaProxy');
+        return const LatestInfoResult(
+          error: ServiceError(ServiceErrorCode.httpNetworkFailure),
+        );
+      } catch (e) {
+        AppLog.warn('update gitee route viaProxy=$viaProxy', e);
+        return LatestInfoResult(
+          error: e is PlatformException
+              ? classifyHttpFailure(exceptionMessage: e.message)
+              : const ServiceError(ServiceErrorCode.httpNetworkFailure),
+        );
+      }
     }
+
+    final results = await Future.wait([api(), web(), gitee()]);
+    for (final r in results) {
+      if (r.info != null) return r;
+    }
+    final specific = results.firstWhere(
+      (r) =>
+          r.error != null &&
+          r.error!.code != ServiceErrorCode.updateFetchFailedRetryLater &&
+          r.error!.code != ServiceErrorCode.httpNetworkFailure,
+      orElse: () => results.first,
+    );
     return LatestInfoResult(
       error: ServiceError(
         ServiceErrorCode.updateLatestFetchFailed,
-        cause: webError,
+        cause: specific.error,
       ),
     );
   }
@@ -461,8 +608,12 @@ class UpdateService {
   /// 网页兜底取最新 release 信息：302 Location 取 tag，按命名规则拼资产地址，
   /// 再拉 update.json 补构建编号与校验值（旧 release 没有则保持空）。
   /// 非重定向/取不到 tag 返回 null；网络异常抛 PlatformException。
-  static Future<UpdateInfo?> _infoViaWeb() async {
-    final res = await _nativeGet(_webLatestUrl, followRedirects: false);
+  static Future<UpdateInfo?> _infoViaWeb({bool viaProxy = false}) async {
+    final res = await _nativeGet(
+      _webLatestUrl,
+      followRedirects: false,
+      viaProxy: viaProxy,
+    );
     final status = res['status'] as int? ?? 0;
     if (status != 302 && status != 301) return null;
     final tag = tagFromLocation(res['location'] as String? ?? '');
@@ -484,7 +635,7 @@ class UpdateService {
       mirrorApkUrl: giteeApkUrl(tag, version),
       mirrorSha256Url: '${giteeApkUrl(tag, version)}.sha256',
     );
-    return _enrich(info);
+    return _enrich(info, viaProxy: viaProxy);
   }
 
   /// HTTP 失败分类：区分限流、服务器错误与网络不通，只回错误码。
@@ -534,19 +685,31 @@ class UpdateService {
       info.sha256Url,
       info.mirrorSha256Url,
     ].where((u) => u.isNotEmpty).toList();
-    Sha256FetchResult? lastError;
-    for (final url in urls) {
-      final r = await _fetchSha256From(url);
-      if (r.value != null) return r;
-      if (r.missing) continue;
-      lastError = r;
+    Future<Sha256FetchResult> round(bool viaProxy) async {
+      final results = await Future.wait([
+        for (final url in urls) _fetchSha256From(url, viaProxy: viaProxy),
+      ]);
+      for (final r in results) {
+        if (r.value != null) return r;
+      }
+      for (final r in results) {
+        if (!r.missing) return r;
+      }
+      return const Sha256FetchResult.missing();
     }
-    return lastError ?? const Sha256FetchResult.missing();
+
+    final direct = await round(false);
+    if (direct.value != null || direct.missing) return direct;
+    if (await probeProxy()) return round(true);
+    return direct;
   }
 
-  static Future<Sha256FetchResult> _fetchSha256From(String url) async {
+  static Future<Sha256FetchResult> _fetchSha256From(
+    String url, {
+    bool viaProxy = false,
+  }) async {
     try {
-      final res = await _nativeGet(url);
+      final res = await _nativeGet(url, viaProxy: viaProxy);
       final status = res['status'] as int? ?? 0;
       if (status == 404) return const Sha256FetchResult.missing();
       if (status != 200) {
@@ -556,6 +719,7 @@ class UpdateService {
       if (value == null) return const Sha256FetchResult.missing();
       return Sha256FetchResult(value: value);
     } on PlatformException catch (e) {
+      AppLog.warn('update sha256 $url viaProxy=$viaProxy', e);
       return Sha256FetchResult(
         error: classifyHttpFailure(exceptionMessage: e.message),
       );
@@ -581,17 +745,22 @@ class UpdateService {
   static const _webLatestUrl =
       'https://github.com/Maomaokuxs/QingLing/releases/latest';
 
-  static Future<UpdateCheckResult> _checkViaWeb(String current) async {
+  static Future<UpdateCheckResult> _checkViaWeb(
+    String current, {
+    bool viaProxy = false,
+  }) async {
     UpdateInfo? info;
     try {
-      info = await _infoViaWeb();
+      info = await _infoViaWeb(viaProxy: viaProxy);
     } on PlatformException catch (e) {
+      AppLog.warn('update web route viaProxy=$viaProxy', e);
       return UpdateCheckResult(
         UpdateStatus.error,
         error: classifyHttpFailure(exceptionMessage: e.message),
       );
     }
     if (info == null) {
+      AppLog.warn('update web route no tag viaProxy=$viaProxy');
       return const UpdateCheckResult(
         UpdateStatus.error,
         error: ServiceError(ServiceErrorCode.updateFetchFailedRetryLater),
@@ -687,8 +856,9 @@ class UpdateService {
 
   static Future<String> downloadApk(
     String url,
-    void Function(int received, int total) onProgress,
-  ) async {
+    void Function(int received, int total) onProgress, {
+    bool viaProxy = false,
+  }) async {
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/qingling-update.apk');
     UpdateChannel.channel.setMethodCallHandler((call) async {
@@ -700,10 +870,13 @@ class UpdateService {
       }
     });
     try {
-      final path = await UpdateChannel.channel.invokeMethod<String>(
-        'downloadFile',
-        {'url': url, 'destPath': file.path},
-      );
+      final path = await UpdateChannel.channel
+          .invokeMethod<String>('downloadFile', {
+            'url': url,
+            'destPath': file.path,
+            if (viaProxy) 'proxyHost': proxyHost,
+            if (viaProxy) 'proxyPort': proxyPort,
+          });
       if (path == null || path.isEmpty) {
         throw const ServiceError(ServiceErrorCode.downloadEmptyResult);
       }

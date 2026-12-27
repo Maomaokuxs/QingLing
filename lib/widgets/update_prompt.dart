@@ -70,22 +70,38 @@ Future<void> downloadAndInstallUpdate(
   var cancelled = false;
   Object? downloadError;
 
-  Future<String> tryDownload(String url) =>
+  Future<String> tryDownload(String url, {bool viaProxy = false}) =>
       UpdateService.downloadApk(url, (received, total) {
         if (total > 0) progressNotifier.value = received / total;
-      });
-  // 主源下载失败自动切镜像源（GitHub 与 Gitee 互为镜像）再试一次。
+      }, viaProxy: viaProxy);
+  // 主源失败切镜像源；两源都失败（同走 TUN）再探活本地代理经代理重试。
   final downloadFuture =
       () async {
-        try {
-          return await tryDownload(info.apkUrl);
-        } catch (e) {
-          if (info.mirrorApkUrl.isEmpty || info.mirrorApkUrl == info.apkUrl) {
-            rethrow;
+        final urls = [
+          info.apkUrl,
+          if (info.mirrorApkUrl.isNotEmpty && info.mirrorApkUrl != info.apkUrl)
+            info.mirrorApkUrl,
+        ];
+        Object? lastError;
+        for (final url in urls) {
+          try {
+            progressNotifier.value = 0;
+            return await tryDownload(url);
+          } catch (e) {
+            lastError = e;
           }
-          progressNotifier.value = 0;
-          return tryDownload(info.mirrorApkUrl);
         }
+        if (await UpdateService.probeProxy()) {
+          for (final url in urls) {
+            try {
+              progressNotifier.value = 0;
+              return await tryDownload(url, viaProxy: true);
+            } catch (e) {
+              lastError = e;
+            }
+          }
+        }
+        throw lastError ?? StateError('download failed');
       }().then<String?>((path) => path).catchError((Object e) {
         downloadError = e;
         return null;
