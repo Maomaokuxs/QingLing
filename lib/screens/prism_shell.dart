@@ -372,7 +372,12 @@ class _LibraryPageState extends State<_LibraryPage>
       0.0,
       _scroll.position.maxScrollExtent,
     );
-    if (animate) {
+    // 远距离直达不动画：animateTo 扫过中间几百行会逐行构建并触发
+    // 封面加载，冷启动缓存未建时并发读图可把 Java 堆撑爆崩溃。
+    final far =
+        (target - _scroll.offset).abs() >
+        _scroll.position.viewportDimension * 1.5;
+    if (animate && !far) {
       _scroll.animateTo(
         target,
         duration: const Duration(milliseconds: 320),

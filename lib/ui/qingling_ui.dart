@@ -763,7 +763,7 @@ class QCover extends StatelessWidget {
 }
 
 /// 带真实封面的封面组件：异步读取内嵌图，无图回退占位。
-class QSongCover extends StatelessWidget {
+class QSongCover extends StatefulWidget {
   const QSongCover({
     super.key,
     required this.song,
@@ -774,14 +774,47 @@ class QSongCover extends StatelessWidget {
   final double size;
   final double? radius;
   @override
+  State<QSongCover> createState() => _QSongCoverState();
+}
+
+class _QSongCoverState extends State<QSongCover> {
+  late Future<Uint8List?> _future;
+
+  // 只按显示尺寸请求：列表行 52dp 只读 ~156px 图，不再全库读 512px。
+  int get _maxSize => (widget.size * 3).ceil().clamp(128, 512);
+
+  Future<Uint8List?> _load() => CoverArtService.load(
+    widget.song.id,
+    widget.song.path,
+    widget.song.sizeBytes,
+    maxSize: _maxSize,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  @override
+  void didUpdateWidget(QSongCover old) {
+    super.didUpdateWidget(old);
+    if (old.song.path != widget.song.path ||
+        old.song.sizeBytes != widget.song.sizeBytes ||
+        old.size != widget.size) {
+      _future = _load();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return FutureBuilder<Uint8List?>(
-      future: CoverArtService.load(song.id, song.path, song.sizeBytes),
+      future: _future,
       builder: (_, snap) => QCover(
-        seed: song.path.hashCode,
-        size: size,
+        seed: widget.song.path.hashCode,
+        size: widget.size,
         bytes: snap.data,
-        radius: radius,
+        radius: widget.radius,
       ),
     );
   }
