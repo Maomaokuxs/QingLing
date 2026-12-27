@@ -46,18 +46,15 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
     }
     final fmt = await showDialog<String>(
       context: context,
-      builder: (c) => SimpleDialog(
+      builder: (c) => QDialog(
         title: const Text('导出重复清单'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, 'text'),
-            child: const Text('文本格式（.txt）'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, 'm3u'),
-            child: const Text('播放列表（.m3u）'),
-          ),
-        ],
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QRow(title: '文本格式（.txt）', onTap: () => Navigator.pop(c, 'text')),
+            QRow(title: '播放列表（.m3u）', onTap: () => Navigator.pop(c, 'm3u')),
+          ],
+        ),
       ),
     );
     if (fmt == null || !mounted) return;
