@@ -32,7 +32,24 @@ Future<void> showUpdatePrompt(
       // 限高屏高 70%：标题与底部按钮固定，更新说明在中间滑动，
       // 说明再长也不把弹窗撑满屏、按钮不被挤出背景。
       maxHeightFraction: 0.7,
-      title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
+      // 左上角小字标远程版本号（新版与同版本修复都标），标题在其下，
+      // 不与标题挤同一行、也不占按钮区。
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            info.version.startsWith('v') ? info.version : 'v${info.version}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: QTokens.of(c).muted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(info.isHotfix ? '此版本已修复' : '发现新版本'),
+        ],
+      ),
       content: _UpdateNotes(notes.isEmpty ? '本次更新没有附带说明。' : notes),
       actions: [
         QButton(
@@ -53,7 +70,8 @@ Future<void> showUpdatePrompt(
   await downloadAndInstallUpdate(context, info);
 }
 
-/// 更新说明滚动区：自带控制器配滚动条，内容超高时可滑动查看。
+/// 更新说明滚动区：自带控制器配滚动条，内容超高时可滑动查看；
+/// 滚动条只在滚动时显示，停下立即淡出、不常驻。
 class _UpdateNotes extends StatefulWidget {
   const _UpdateNotes(this.notes);
   final String notes;
@@ -71,9 +89,14 @@ class _UpdateNotesState extends State<_UpdateNotes> {
 
   @override
   Widget build(BuildContext context) {
-    return Scrollbar(
+    return RawScrollbar(
       controller: _controller,
-      thumbVisibility: true,
+      thumbVisibility: false,
+      timeToFade: Duration.zero,
+      fadeDuration: const Duration(milliseconds: 200),
+      thickness: 4,
+      radius: const Radius.circular(2),
+      thumbColor: QTokens.of(context).muted.withValues(alpha: 0.55),
       child: SingleChildScrollView(
         controller: _controller,
         child: Text(
