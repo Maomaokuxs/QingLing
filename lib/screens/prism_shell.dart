@@ -789,6 +789,9 @@ class _OrganizePage extends StatelessWidget {
                           // 扫完自动跳重复歌曲二级页出结果。
                           QButton(
                             label: coordinator.scanning ? '扫描中' : '开始整理',
+                            icon: QIcons.radar,
+                            iconSize: 24,
+                            expand: true,
                             bgOverride: night
                                 ? Colors.white
                                 : vinyl

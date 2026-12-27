@@ -731,6 +731,8 @@ class QButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.icon,
+    this.iconSize = 18,
+    this.expand = false,
     this.secondary = false,
     this.danger = false,
     this.bgOverride,
@@ -739,6 +741,12 @@ class QButton extends StatelessWidget {
   final String label;
   final VoidCallback? onTap;
   final IconData? icon;
+
+  /// 图标尺寸，默认与同类按钮一致；主按钮可放大一号。
+  final double iconSize;
+
+  /// 撑满父级宽度，图标与文字作为整体居中。
+  final bool expand;
   final bool secondary;
   final bool danger;
 
@@ -768,12 +776,12 @@ class QButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(999),
           ),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 18, color: fg),
-                const SizedBox(width: 7),
+                Icon(icon, size: iconSize, color: fg),
+                SizedBox(width: iconSize > 18 ? 9 : 7),
               ],
               Flexible(
                 child: Text(

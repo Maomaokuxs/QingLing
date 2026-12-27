@@ -1,6 +1,7 @@
 import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:song_dedup/main.dart";
+import "package:song_dedup/ui/qingling_ui.dart";
 
 void main() {
   testWidgets("App loads prism shell", (WidgetTester tester) async {
@@ -59,6 +60,16 @@ void main() {
     expect(find.text("待处理"), findsNothing);
     // 定版：整理页只留开始整理，无重新扫描按钮。
     expect(find.text("重新扫描"), findsNothing);
+    // 开始整理图标放大一号，图标与文字整体居中（屏宽 360）。
+    final iconFinder = find.descendant(
+      of: find.byType(QButton),
+      matching: find.byIcon(QIcons.radar),
+    );
+    expect(iconFinder, findsOneWidget);
+    expect(tester.widget<Icon>(iconFinder).size, 24);
+    final iconRect = tester.getRect(iconFinder);
+    expect(((iconRect.left + button.right) / 2 - 180).abs(), lessThan(1));
+    expect((iconRect.center.dy - button.center.dy).abs(), lessThan(1));
     expect(find.text("歌词去重"), findsOneWidget);
     expect(find.text("回收站"), findsOneWidget);
   });
