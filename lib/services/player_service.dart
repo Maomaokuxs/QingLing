@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,8 @@ import 'package:just_audio/just_audio.dart';
 
 import '../models/song_file.dart';
 import 'app_log.dart';
+import 'cache_service.dart';
+import 'media_tags_service.dart';
 
 /// 播放模式：顺序 / 随机 / 单曲循环，点按循环切换。
 enum PlayMode { sequential, shuffle, repeatOne }
@@ -42,7 +45,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _player.currentIndexStream.listen((i) {
       if (i != null && i >= 0 && i < _queue.length) {
         _index = i;
-        mediaItem.add(_mediaItemOf(_queue[i]));
+        _publishMediaItem(_queue[i]);
       }
       notifyListeners();
     });
@@ -95,13 +98,40 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
   Stream<Duration> get positionStream => _player.positionStream;
 
-  MediaItem _mediaItemOf(SongFile s) => MediaItem(
+  MediaItem _mediaItemOf(SongFile s, {Uri? artUri}) => MediaItem(
     id: s.path,
     title: s.title.isEmpty ? s.displayName : s.title,
     artist: s.artist.isEmpty ? null : s.artist,
     album: s.album.isEmpty ? null : s.album,
     duration: Duration(milliseconds: s.durationMs),
+    artUri: artUri,
   );
+
+  /// 广播当前曲目到媒体会话/通知栏：先发无封面版不阻塞切歌，
+  /// 封面字节异步落缓存文件后带 file Uri 补发（audio_service
+  /// 原生层 decodeFile 读图）；切歌后旧封面结果丢弃不串歌。
+  void _publishMediaItem(SongFile s) {
+    mediaItem.add(_mediaItemOf(s));
+    unawaited(_attachCover(s));
+  }
+
+  Future<void> _attachCover(SongFile s) async {
+    try {
+      final bytes = await CoverArtService.load(s.id, s.path, s.sizeBytes);
+      if (bytes == null || bytes.isEmpty) return;
+      final dir = await CacheService.cacheDir();
+      final coverDir = Directory('${dir.path}/notification_cover');
+      if (!await coverDir.exists()) await coverDir.create(recursive: true);
+      final file = File('${coverDir.path}/${s.id}_${s.sizeBytes}.jpg');
+      if (!await file.exists() || await file.length() != bytes.length) {
+        await file.writeAsBytes(bytes, flush: true);
+      }
+      if (current?.path != s.path) return;
+      mediaItem.add(_mediaItemOf(s, artUri: file.uri));
+    } catch (e) {
+      AppLog.warn('player cover attach failed', e);
+    }
+  }
 
   ProcessingState? _lastLoggedState;
 
@@ -158,12 +188,11 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
     try {
-      mediaItem.add(_mediaItemOf(current!));
+      _publishMediaItem(current!);
       await _player.setAudioSources([
         for (final s in songs) AudioSource.file(s.path),
       ], initialIndex: _index);
       await _applyMode();
-      mediaItem.add(_mediaItemOf(current!));
       notifyListeners();
       AppLog.info(
         'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
