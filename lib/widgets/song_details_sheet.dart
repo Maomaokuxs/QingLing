@@ -21,7 +21,7 @@ Future<void> showSongDetailsSheet(
   SongFile s, {
   required VoidCallback onPlay,
   ScanCoordinator? coordinator,
-  VoidCallback? onOpenDecision,
+  ValueChanged<String>? onOpenDecision,
   VoidCallback? onLyricoSaved,
   VoidCallback? onTrashed,
 }) {
@@ -51,7 +51,7 @@ class _SongDetailsSheet extends StatefulWidget {
   final SongFile song;
   final VoidCallback onPlay;
   final ScanCoordinator? coordinator;
-  final VoidCallback? onOpenDecision;
+  final ValueChanged<String>? onOpenDecision;
   final VoidCallback? onLyricoSaved;
   final VoidCallback? onTrashed;
   final ScrollController scrollController;
@@ -355,7 +355,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                 label: '去处理这一组',
                 onTap: () {
                   Navigator.pop(context);
-                  widget.onOpenDecision!();
+                  widget.onOpenDecision!(g.key);
                 },
               ),
             ),

@@ -34,6 +34,7 @@ class _PrismShellState extends State<PrismShell> {
   final coordinator = ScanCoordinator();
   final _pageController = PageController();
   int _tab = 0;
+  String? _focusGroupKey;
   bool _hasMini = PlayerService.instance.current != null;
 
   void _playerChanged() {
@@ -107,8 +108,28 @@ class _PrismShellState extends State<PrismShell> {
               if (i != _tab) setState(() => _tab = i);
             },
             children: [
-              _KeepAlivePage(child: _LibraryPage(coordinator: coordinator)),
-              _KeepAlivePage(child: _OrganizePage(coordinator: coordinator)),
+              _KeepAlivePage(
+                child: _LibraryPage(
+                  coordinator: coordinator,
+                  onOpenDecisionGroup: (key) {
+                    setState(() {
+                      _focusGroupKey = key;
+                      _tab = 1;
+                    });
+                    _pageController.animateToPage(
+                      1,
+                      duration: const Duration(milliseconds: 420),
+                      curve: Curves.easeOutCubic,
+                    );
+                  },
+                ),
+              ),
+              _KeepAlivePage(
+                child: _OrganizePage(
+                  coordinator: coordinator,
+                  focusGroupKey: _focusGroupKey,
+                ),
+              ),
               _KeepAlivePage(child: _MinePage(coordinator: coordinator)),
             ],
           ),
@@ -190,28 +211,12 @@ void _pushPlayer(BuildContext context) {
   );
 }
 
-/// 进重复决策页；页内重扫一律退回整理页原地扫描，
-/// 不再在旧页面显示扫描进度。
-void _pushDecision(BuildContext context, ScanCoordinator coordinator) {
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (_) => HomeScreen(
-        coordinator: coordinator,
-        onRescanInOrganize: () {
-          Navigator.pop(context);
-          coordinator.scan();
-        },
-      ),
-    ),
-  );
-}
-
 // ---------------- 曲库（home-mock 定版） ----------------
 
 class _LibraryPage extends StatefulWidget {
-  const _LibraryPage({required this.coordinator});
+  const _LibraryPage({required this.coordinator, this.onOpenDecisionGroup});
   final ScanCoordinator coordinator;
+  final ValueChanged<String>? onOpenDecisionGroup;
   @override
   State<_LibraryPage> createState() => _LibraryPageState();
 }
@@ -446,10 +451,8 @@ class _LibraryPageState extends State<_LibraryPage>
                                         onPlay: () =>
                                             player.playQueue(songs, i),
                                         coordinator: widget.coordinator,
-                                        onOpenDecision: () => _pushDecision(
-                                          ctx,
-                                          widget.coordinator,
-                                        ),
+                                        onOpenDecision:
+                                            widget.onOpenDecisionGroup,
                                       ),
                                       child: Padding(
                                         // 右侧留索引栏空间
@@ -514,11 +517,8 @@ class _LibraryPageState extends State<_LibraryPage>
                                                 onPlay: () =>
                                                     player.playQueue(songs, i),
                                                 coordinator: widget.coordinator,
-                                                onOpenDecision: () =>
-                                                    _pushDecision(
-                                                      ctx,
-                                                      widget.coordinator,
-                                                    ),
+                                                onOpenDecision:
+                                                    widget.onOpenDecisionGroup,
                                               ),
                                               child: Padding(
                                                 padding: const EdgeInsets.all(
@@ -591,9 +591,50 @@ class _LibraryPageState extends State<_LibraryPage>
 
 // ---------------- 整理（仪表盘） ----------------
 
-class _OrganizePage extends StatelessWidget {
-  const _OrganizePage({required this.coordinator});
+class _OrganizePage extends StatefulWidget {
+  const _OrganizePage({required this.coordinator, this.focusGroupKey});
   final ScanCoordinator coordinator;
+  final String? focusGroupKey;
+  @override
+  State<_OrganizePage> createState() => _OrganizePageState();
+}
+
+class _OrganizePageState extends State<_OrganizePage> {
+  bool _showDecision = false;
+  final _scroll = ScrollController();
+  final _decisionKey = GlobalKey();
+
+  ScanCoordinator get coordinator => widget.coordinator;
+
+  @override
+  void didUpdateWidget(_OrganizePage old) {
+    super.didUpdateWidget(old);
+    if (widget.focusGroupKey != null &&
+        widget.focusGroupKey != old.focusGroupKey) {
+      setState(() => _showDecision = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _expandDecision() {
+    setState(() => _showDecision = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _decisionKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 450),
+          curve: Curves.easeOutCubic,
+          alignment: 0.05,
+        );
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -606,6 +647,7 @@ class _OrganizePage extends StatelessWidget {
         .where((s) => s.isFakeLossless)
         .length;
     return ListView(
+      controller: _scroll,
       padding: EdgeInsets.fromLTRB(
         20,
         MediaQuery.paddingOf(context).top + 20,
@@ -737,48 +779,27 @@ class _OrganizePage extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 13),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: QButton(
-                                  label: '开始整理',
-                                  bgOverride: night
-                                      ? Colors.white
-                                      : vinyl
-                                      ? const Color(0xFF17212B)
-                                      : null,
-                                  fgOverride: night
-                                      ? const Color(0xFF0E4D8F)
-                                      : vinyl
-                                      ? Colors.white
-                                      : null,
-                                  onTap: coordinator.scanning
-                                      ? null
-                                      : () =>
-                                            _pushDecision(context, coordinator),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: QButton(
-                                  label: coordinator.scanning ? '扫描中' : '重新扫描',
-                                  secondary: true,
-                                  bgOverride: night
-                                      ? Colors.white.withValues(alpha: 0.18)
-                                      : vinyl
-                                      ? const Color(0xFFEEF3F8)
-                                      : null,
-                                  fgOverride: night
-                                      ? Colors.white
-                                      : vinyl
-                                      ? const Color(0xFF17212B)
-                                      : null,
-                                  onTap: coordinator.scanning
-                                      ? null
-                                      : coordinator.scan,
-                                ),
-                              ),
-                            ],
+                          SizedBox(
+                            width: double.infinity,
+                            child: QButton(
+                              label: coordinator.scanning ? '扫描中' : '开始整理',
+                              bgOverride: night
+                                  ? Colors.white
+                                  : vinyl
+                                  ? const Color(0xFF17212B)
+                                  : null,
+                              fgOverride: night
+                                  ? const Color(0xFF0E4D8F)
+                                  : vinyl
+                                  ? Colors.white
+                                  : null,
+                              onTap: coordinator.scanning
+                                  ? null
+                                  : () {
+                                      setState(() => _showDecision = true);
+                                      coordinator.scan();
+                                    },
+                            ),
                           ),
                         ],
                       ),
@@ -816,9 +837,7 @@ class _OrganizePage extends StatelessWidget {
                     title: '重复歌曲',
                     subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
                     trailing: const QChevron(),
-                    onTap: coordinator.scanning
-                        ? null
-                        : () => _pushDecision(context, coordinator),
+                    onTap: coordinator.scanning ? null : _expandDecision,
                   ),
                 if (fakeCount > 0)
                   QRow(
@@ -829,11 +848,24 @@ class _OrganizePage extends StatelessWidget {
                     title: '假无损检测',
                     subtitle: '$fakeCount 首疑似转制 FLAC',
                     trailing: const QChevron(),
-                    onTap: coordinator.scanning
-                        ? null
-                        : () => _pushDecision(context, coordinator),
+                    onTap: coordinator.scanning ? null : _expandDecision,
                   ),
               ],
+            ),
+          ),
+        ],
+        if (_showDecision) ...[
+          const SizedBox(height: 14),
+          KeyedSubtree(
+            key: _decisionKey,
+            child: HomeScreen(
+              coordinator: coordinator,
+              embedded: true,
+              focusGroupKey: widget.focusGroupKey,
+              onRescanInOrganize: () {
+                setState(() => _showDecision = true);
+                coordinator.scan();
+              },
             ),
           ),
         ],

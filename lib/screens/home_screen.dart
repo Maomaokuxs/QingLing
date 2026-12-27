@@ -27,7 +27,19 @@ class HomeScreen extends StatefulWidget {
 
   /// 页内触发重扫时退回整理页原地扫描；为空（旧入口）才本页扫。
   final VoidCallback? onRescanInOrganize;
-  const HomeScreen({super.key, this.coordinator, this.onRescanInOrganize});
+
+  /// 嵌入整理页下方展开（无独立页标题/返回），底部操作随列表走。
+  final bool embedded;
+
+  /// 要定位到的重复组 key（详情页重复检查跳组）。
+  final String? focusGroupKey;
+  const HomeScreen({
+    super.key,
+    this.coordinator,
+    this.onRescanInOrganize,
+    this.embedded = false,
+    this.focusGroupKey,
+  });
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
@@ -52,6 +64,8 @@ class _HomeScreenState extends State<HomeScreen> {
   String sortBy = 'count'; // count | size | free
   String reasonFilter = '全部'; // 全部 | 标题一致 | 不同版本
   bool multiSelectMode = false; // 长按进入的多选模式
+  final _groupKeys = <String, GlobalKey>{};
+  String? _focusedKey;
 
   // 试听
   final AudioPlayer _player = AudioPlayer();
@@ -658,10 +672,82 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _maybeFocusGroup(List<DuplicateGroup> list) {
+    final key = widget.focusGroupKey;
+    if (key == null || key == _focusedKey) return;
+    if (!list.any((g) => g.key == key)) return;
+    _focusedKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _groupKeys[key]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 450),
+          curve: Curves.easeOutCubic,
+          alignment: 0.08,
+        );
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final list = filtered;
+    if (widget.embedded) {
+      _maybeFocusGroup(list);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (scanning)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
+              child: Text(
+                '正在扫描，扫完重复列表在这里展开…',
+                style: TextStyle(color: QTokens.of(context).muted),
+              ),
+            )
+          else if (groups.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
+              child: Text(
+                '没有重复项目，曲库很干净',
+                style: TextStyle(color: QTokens.of(context).muted),
+              ),
+            )
+          else ...[
+            _buildStatsLine(scheme),
+            _buildChipRow(scheme),
+            _buildSearchRow(scheme),
+            const SizedBox(height: 8),
+            for (final g in list)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 0),
+                child: GroupCard(
+                  key: _groupKeys.putIfAbsent(g.key, () => GlobalKey()),
+                  group: g,
+                  selectedPaths: selections[g.key] ?? {},
+                  onToggle: (song, v) => _toggle(song, g.key, v),
+                  onSelectWorst: () => coordinator.selectWorst(g),
+                  onInvert: () => coordinator.invertSelection(g),
+                  onIgnore: () => _ignoreGroup(g),
+                  onShowDetails: (song) => _showDetailsSheet(song),
+                  playingPath: _playingPath,
+                  playProgress: _playProgress,
+                  onPreview: _togglePreview,
+                  onCompare: () => _showCompareSheet(g),
+                  freeBytes: coordinator.freeBytesOf(g),
+                  hasCover: coordinator.hasCoverMap,
+                  hasLyrics: coordinator.hasLyricsMap,
+                  multiSelectMode: multiSelectMode,
+                  onEnterMultiSelect: _enterMultiSelect,
+                ),
+              ),
+            _buildBottomBar(scheme),
+          ],
+        ],
+      );
+    }
     // 返回直接回上级整理页；多选时先退多选。
     // 不再拦截返回清结果停在旧扫描空页。
     return PopScope(
@@ -1021,7 +1107,6 @@ class _SortMenuButton extends StatelessWidget {
     if (result != null) onChanged(result);
   }
 
-  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
