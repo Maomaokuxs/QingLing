@@ -125,7 +125,7 @@ class _PrismShellState extends State<PrismShell> {
       final result = await UpdateService.checkForUpdate();
       if (!mounted) return;
       if (result.status == UpdateStatus.available && result.info != null) {
-        showUpdatePrompt(context, result.info!);
+        showUpdatePrompt(context, result.info!, automatic: true);
       }
     });
   }
