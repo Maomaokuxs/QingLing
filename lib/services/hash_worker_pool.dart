@@ -25,6 +25,7 @@ import 'app_log.dart';
 /// 跨格式/不同语言同曲靠标题时长层 + 版本细分声学指纹，不归本层。
 
 const int _segmentBytes = 32768;
+const int _quickSegmentBytes = 4096;
 
 /// 音频数据区：[start, end) 区间列表（MP4 多 mdat 时多段）。
 typedef AudioRanges = List<({int start, int end})>;
@@ -67,6 +68,44 @@ String coarseAudioFingerprint(String path, String ext) {
     }
   } catch (e) {
     AppLog.warn('hash_worker_pool coarse error', e);
+    return '';
+  }
+}
+
+/// 快速预筛指纹：音频长度 + 头/尾各 4KB。相同音频必然同值，
+/// 不同音频绝大多数在此分开——全库先跑这一层（每文件最多读
+/// 8KB），只有同值的少数候选才进 96KB 粗筛与全哈希，避免
+/// 冷缓存时整库逐个读三段。读不到文件返回 ''。
+String quickAudioFingerprint(String path, String ext) {
+  try {
+    final f = File(path);
+    if (!f.existsSync()) return '';
+    final raf = f.openSync();
+    try {
+      final ranges = locateAudioRanges(raf, ext.toLowerCase());
+      final total = _audioLength(ranges);
+      if (total <= 0) return '';
+      final out = BytesBuilder();
+      out.add(utf8.encode('ql-quick-v1|$ext|$total|'));
+      if (total <= _quickSegmentBytes * 2) {
+        out.add(_readAudioSpan(raf, ranges, 0, total));
+      } else {
+        out.add(_readAudioSpan(raf, ranges, 0, _quickSegmentBytes));
+        out.add(
+          _readAudioSpan(
+            raf,
+            ranges,
+            total - _quickSegmentBytes,
+            _quickSegmentBytes,
+          ),
+        );
+      }
+      return sha256.convert(out.toBytes()).toString().substring(0, 32);
+    } finally {
+      raf.closeSync();
+    }
+  } catch (e) {
+    AppLog.warn('hash_worker_pool quick error', e);
     return '';
   }
 }
@@ -353,9 +392,11 @@ void _workerEntry(List<SendPort> ports) {
       return;
     }
     final m = msg as List;
-    final fp = m[1] == 'full'
-        ? fullAudioFingerprint(m[2] as String, m[3] as String)
-        : coarseAudioFingerprint(m[2] as String, m[3] as String);
+    final fp = switch (m[1]) {
+      'full' => fullAudioFingerprint(m[2] as String, m[3] as String),
+      'quick' => quickAudioFingerprint(m[2] as String, m[3] as String),
+      _ => coarseAudioFingerprint(m[2] as String, m[3] as String),
+    };
     resultPort.send([m[0], fp]);
   });
 }
@@ -408,11 +449,11 @@ class HashWorkerPool {
 
   Future<String> _submit(String kind, String path, String ext) {
     if (!_started || _workers.isEmpty) {
-      return Future.value(
-        kind == 'full'
-            ? fullAudioFingerprint(path, ext)
-            : coarseAudioFingerprint(path, ext),
-      );
+      return Future.value(switch (kind) {
+        'full' => fullAudioFingerprint(path, ext),
+        'quick' => quickAudioFingerprint(path, ext),
+        _ => coarseAudioFingerprint(path, ext),
+      });
     }
     final id = _nextId++;
     final c = Completer<String>();
@@ -423,7 +464,11 @@ class HashWorkerPool {
     return c.future;
   }
 
-  /// 粗筛指纹（头/中/尾三段）。池未启动时退化为同步计算。
+  /// 快速预筛指纹（音频长+头尾各 4KB），全库先跑这一层。
+  Future<String> hashFileQuick(String path, String ext) =>
+      _submit('quick', path, ext);
+
+  /// 粗筛指纹（头/中/尾三段），只对快速预筛同值的候选调用。
   Future<String> hashFile(String path, int sizeBytes, String ext) =>
       _submit('coarse', path, ext);
 

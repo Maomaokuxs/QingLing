@@ -60,9 +60,16 @@ class MediaTagsCache {
   }
 
   Future<void> put(String path, int size, bool hasCover, bool hasLyrics) async {
-    _map[path] = {'size': size, 'hasCover': hasCover, 'hasLyrics': hasLyrics};
+    putMemory(path, size, hasCover, hasLyrics);
     await _save();
   }
+
+  /// 只写内存不落盘，攒批后 [flush]：批量检测时避免每首全文件写一遍。
+  void putMemory(String path, int size, bool hasCover, bool hasLyrics) {
+    _map[path] = {'size': size, 'hasCover': hasCover, 'hasLyrics': hasLyrics};
+  }
+
+  Future<void> flush() => _save();
 
   Future<void> _save() async {
     final trimmed = CacheService.trimMap(_map);

@@ -64,7 +64,7 @@ class ScanHistoryService {
         ..writeln(
             '  声学细分（chroma）：${_fmtMs(stageMs['chromaMs'] ?? 0)}')
         ..writeln(
-            '  Tier 4 文件哈希：${_fmtMs(stageMs['fileHashMs'] ?? 0)}（候选 ${stageMs['tier4Candidates'] ?? 0} 首）')
+            '  Tier 4 文件哈希：${_fmtMs(stageMs['fileHashMs'] ?? 0)}（预筛候选 ${stageMs['quickCandidates'] ?? 0} 首，全哈希候选 ${stageMs['fileHashCandidates'] ?? 0} 首）')
         ..writeln(
             '  频谱分析（假无损）：${_fmtMs(stageMs['spectralMs'] ?? 0)}')
         ..writeln('  自动勾选：${_fmtMs(stageMs['autoSelectMs'] ?? 0)}')

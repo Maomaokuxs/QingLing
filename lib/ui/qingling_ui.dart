@@ -572,6 +572,7 @@ class QRow extends StatelessWidget {
     this.onTap,
     this.selected = false,
     this.titleColor,
+    this.pressable = false,
   });
   final Widget? leading;
   final String title;
@@ -580,6 +581,10 @@ class QRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool selected;
   final Color? titleColor;
+
+  /// 整行无 onTap、靠行尾开关/下拉/分段操作的选项行：
+  /// 也走 QPress 膨大，点按手感与可点行一致。
+  final bool pressable;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -622,13 +627,15 @@ class QRow extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null) return row;
+    if (onTap == null && !pressable) return row;
     return QPress(
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: row,
-      ),
+      child: onTap == null
+          ? row
+          : GestureDetector(
+              onTap: onTap,
+              behavior: HitTestBehavior.opaque,
+              child: row,
+            ),
     );
   }
 }
@@ -701,6 +708,8 @@ class QCover extends StatelessWidget {
           bytes!,
           width: size,
           height: size,
+          // 按显示尺寸解码：原图全尺寸解码在列表滚动/切页时堵帧耗内存。
+          cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) =>
@@ -1368,11 +1377,22 @@ void qSnack(BuildContext context, String text, {Duration? duration}) {
 }
 
 /// 统一弹窗：Q 卡片圆角与配色，替代系统 AlertDialog。
+/// 弹窗总高默认不超过屏高 85%（[maxHeightFraction] 可调，如更新弹窗
+/// 70%）：标题与底部按钮固定在弹窗背景内，中间内容区收缩，不被长
+/// 内容挤出。纯文本内容自动可滚动（长路径等）；自带滚动/列表的
+/// 内容原样放入、靠 Flexible 收缩。
 class QDialog extends StatelessWidget {
-  const QDialog({super.key, this.title, this.content, this.actions = const []});
+  const QDialog({
+    super.key,
+    this.title,
+    this.content,
+    this.actions = const [],
+    this.maxHeightFraction = 0.85,
+  });
   final Widget? title;
   final Widget? content;
   final List<Widget> actions;
+  final double maxHeightFraction;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -1383,34 +1403,47 @@ class QDialog extends StatelessWidget {
         borderRadius: BorderRadius.circular(QTokens.dialogRadius),
       ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (title != null)
-              DefaultTextStyle(style: t.dialogTitle, child: title!),
-            if (content != null) ...[
-              const SizedBox(height: 12),
-              DefaultTextStyle(
-                style: TextStyle(fontSize: 14, height: 1.45, color: t.muted),
-                child: content!,
-              ),
-            ],
-            if (actions.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: actions,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * maxHeightFraction,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (title != null)
+                DefaultTextStyle(style: t.dialogTitle, child: title!),
+              if (content != null) ...[
+                const SizedBox(height: 12),
+                Flexible(
+                  child: DefaultTextStyle(
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.45,
+                      color: t.muted,
+                    ),
+                    child: content is Text
+                        ? SingleChildScrollView(child: content)
+                        : content!,
+                  ),
                 ),
-              ),
+              ],
+              if (actions.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: actions,
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -1499,11 +1532,15 @@ Future<T?> qShowMenu<T>(
         12.0,
         overlay.size.width - width - 12,
       );
-      final menuHeight = items.length * 48.0 + 12;
+      // 限高屏高 70%：项多时菜单内滚动，不冲出屏幕上下边
+      final rawHeight = items.length * 48.0 + 12;
+      final capHeight = overlay.size.height * 0.7;
+      final menuHeight = rawHeight > capHeight ? capHeight : rawHeight;
       var top = rect.bottom + 8;
       if (top + menuHeight > overlay.size.height - 12) {
         top = rect.top - menuHeight - 8;
       }
+      top = top.clamp(12.0, overlay.size.height - 12 - menuHeight);
       return Stack(
         children: [
           Positioned(
@@ -1517,6 +1554,7 @@ Future<T?> qShowMenu<T>(
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: Container(
+                    constraints: BoxConstraints(maxHeight: menuHeight),
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
                       color: t.card.withValues(alpha: t.dark ? 0.86 : 0.82),
@@ -1534,55 +1572,60 @@ Future<T?> qShowMenu<T>(
                         ),
                       ],
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final e in items)
-                          InkWell(
-                            onTap: () => Navigator.pop(dialogContext, e.value),
-                            borderRadius: BorderRadius.circular(
-                              QTokens.menuItemRadius,
-                            ),
-                            child: Container(
-                              height: 48,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                              ),
-                              decoration: BoxDecoration(
-                                color: e.selected
-                                    ? t.accentSofter
-                                    : Colors.transparent,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final e in items)
+                            QPress(
+                              child: InkWell(
+                                onTap: () =>
+                                    Navigator.pop(dialogContext, e.value),
                                 borderRadius: BorderRadius.circular(
                                   QTokens.menuItemRadius,
                                 ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      e.label,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w800,
-                                        color: e.danger
-                                            ? t.danger
-                                            : e.selected
-                                            ? t.primary
-                                            : t.text,
-                                      ),
+                                child: Container(
+                                  height: 48,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: e.selected
+                                        ? t.accentSofter
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(
+                                      QTokens.menuItemRadius,
                                     ),
                                   ),
-                                  if (e.selected)
-                                    Icon(
-                                      QIcons.check,
-                                      size: 16,
-                                      color: t.primary,
-                                    ),
-                                ],
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          e.label,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            color: e.danger
+                                                ? t.danger
+                                                : e.selected
+                                                ? t.primary
+                                                : t.text,
+                                          ),
+                                        ),
+                                      ),
+                                      if (e.selected)
+                                        Icon(
+                                          QIcons.check,
+                                          size: 16,
+                                          color: t.primary,
+                                        ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1620,22 +1663,31 @@ class QSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final body = Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (title != null) ...[
-            Text(title!, style: t.titleMd),
-            const SizedBox(height: 12),
-          ],
-          child,
-        ],
-      ),
-    );
+    // 限高屏高 85%：标题固定，内容区 Flexible 收缩；
+    // scrollable 时内容在标题下滑动，自带列表/按钮列的内容靠
+    // Flexible 拿到有界高度、内部列表滚动、底部按钮不被挤出。
     return SafeArea(
-      child: scrollable ? SingleChildScrollView(child: body) : body,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (title != null) ...[
+                Text(title!, style: t.titleMd),
+                const SizedBox(height: 12),
+              ],
+              Flexible(
+                child: scrollable ? SingleChildScrollView(child: child) : child,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

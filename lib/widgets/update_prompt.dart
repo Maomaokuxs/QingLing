@@ -1,28 +1,56 @@
 import 'package:flutter/material.dart';
 
+import '../services/update_reminder.dart';
 import '../services/update_service.dart';
 import '../ui/qingling_ui.dart';
 import 'service_error_text.dart';
 
 /// 新版提示弹窗：版本号 + 更新说明，点「下载更新」后下载 APK 并调系统安装器。
 /// 供关于页手动检查与启动自动检查共用。
-Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
+/// [automatic] 为启动自动提醒时走节流：同一远程版本+构建每天最多弹一次，
+/// 累计点「稍后」或关闭 3 次后该版本不再自动弹（手动检查不受影响）。
+Future<void> showUpdatePrompt(
+  BuildContext context,
+  UpdateInfo info, {
+  bool automatic = false,
+}) async {
   // 更新日志优先读 changelog.json（GitHub 失败切 Gitee 镜像），
   // 拉不到回退 Release 说明。
   var notes = info.notes;
   final changelog = await UpdateService.fetchChangelogNotes(info.version);
   if (changelog.isNotEmpty) notes = changelog;
   if (!context.mounted) return;
+  if (automatic) {
+    if (!await UpdateReminder.shouldShowAutomatic(info)) return;
+    if (!context.mounted) return;
+    await UpdateReminder.markAutomaticShown(info);
+    if (!context.mounted) return;
+  }
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => QDialog(
-      title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
-      content: SingleChildScrollView(
-        child: Text(
-          notes.isEmpty ? '本次更新没有附带说明。' : notes,
-          style: const TextStyle(fontSize: 13, height: 1.6),
-        ),
+      // 限高屏高 70%：标题与底部按钮固定，更新说明在中间滑动，
+      // 说明再长也不把弹窗撑满屏、按钮不被挤出背景。
+      maxHeightFraction: 0.7,
+      // 左上角小字标远程版本号（新版与同版本修复都标），标题在其下，
+      // 不与标题挤同一行、也不占按钮区。
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            info.version.startsWith('v') ? info.version : 'v${info.version}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: QTokens.of(c).muted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(info.isHotfix ? '此版本已修复' : '发现新版本'),
+        ],
       ),
+      content: _UpdateNotes(notes.isEmpty ? '本次更新没有附带说明。' : notes),
       actions: [
         QButton(
           label: '稍后',
@@ -33,8 +61,51 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
       ],
     ),
   );
-  if (ok != true || !context.mounted) return;
+  if (ok != true) {
+    // 点「稍后」、点弹窗外或返回关闭都算一次稍后（仅自动提醒累计）。
+    if (automatic) await UpdateReminder.recordAutomaticLater(info);
+    return;
+  }
+  if (!context.mounted) return;
   await downloadAndInstallUpdate(context, info);
+}
+
+/// 更新说明滚动区：自带控制器配滚动条，内容超高时可滑动查看；
+/// 滚动条只在滚动时显示，停下立即淡出、不常驻。
+class _UpdateNotes extends StatefulWidget {
+  const _UpdateNotes(this.notes);
+  final String notes;
+  @override
+  State<_UpdateNotes> createState() => _UpdateNotesState();
+}
+
+class _UpdateNotesState extends State<_UpdateNotes> {
+  final _controller = ScrollController();
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RawScrollbar(
+      controller: _controller,
+      thumbVisibility: false,
+      timeToFade: Duration.zero,
+      fadeDuration: const Duration(milliseconds: 200),
+      thickness: 4,
+      radius: const Radius.circular(2),
+      thumbColor: QTokens.of(context).muted.withValues(alpha: 0.55),
+      child: SingleChildScrollView(
+        controller: _controller,
+        child: Text(
+          widget.notes,
+          style: const TextStyle(fontSize: 13, height: 1.6),
+        ),
+      ),
+    );
+  }
 }
 
 /// 下载 APK（带进度弹窗）后调系统安装器。
@@ -77,8 +148,7 @@ Future<void> downloadAndInstallUpdate(
   // 主源失败切镜像源；两源都失败（同走 TUN）再探活本地代理经代理重试。
   final downloadFuture =
       () async {
-        // Gitee 镜像优先：github.com 资产直连常被断（unexpected EOF），
-        // API 能通不代表资产能下；镜像直连稳，GitHub 作兜底。
+        // GitHub 优先，失败切 Gitee 镜像；两源都失败再经本地代理重试。
         final urls = UpdateService.downloadUrlOrder(info);
         Object? lastError;
         for (final url in urls) {

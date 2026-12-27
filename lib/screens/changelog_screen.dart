@@ -37,7 +37,7 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
     final t = QTokens.of(context);
     final versions = _versions;
     return QPage(
-      title: '关于',
+      title: '更新日志',
       child: versions == null
           ? const QLoading(text: '正在拉取更新日志…')
           : versions.isEmpty
@@ -45,14 +45,6 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
               children: [
-                Row(
-                  children: [
-                    const QIconTile(QIcons.clock, size: 36),
-                    const SizedBox(width: 10),
-                    Text('更新日志', style: t.titleMd),
-                  ],
-                ),
-                const SizedBox(height: 12),
                 Container(
                   decoration: BoxDecoration(
                     color: t.card,

@@ -4,9 +4,9 @@ import 'dart:io';
 import 'cache_service.dart';
 import 'app_log.dart';
 
-/// 分层指纹缓存：path -> {mtime, size, coarse, full}。
+/// 分层指纹缓存：path -> {mtime, size, quick, coarse, full}。
 ///
-/// 粗筛与全哈希都按路径+mtime+大小绑定：文件未变零重算，
+/// 快速预筛、粗筛与全哈希都按路径+mtime+大小绑定：文件未变零重算，
 /// 局部扫描只算变化文件。旧格式（只有 fp）自然失效重算一次。
 class FingerprintCache {
   static const _fileName = 'fingerprint_cache.json';
@@ -30,6 +30,7 @@ class FingerprintCache {
               c._entries[k] = _Entry(
                 v['mtime'] as int? ?? 0,
                 v['size'] as int? ?? 0,
+                v['quick'] as String? ?? '',
                 v['coarse'] as String? ?? '',
                 v['full'] as String? ?? '',
               );
@@ -53,6 +54,12 @@ class FingerprintCache {
     return (mtime == e.mtime && size == e.size) ? e : null;
   }
 
+  /// 快速预筛命中返回指纹；未命中返回 null。
+  String? lookupQuick(String path, int mtime, int size) {
+    final e = _valid(path, mtime, size);
+    return (e == null || e.quick.isEmpty) ? null : e.quick;
+  }
+
   /// 粗筛命中返回指纹；未命中返回 null。
   String? lookupCoarse(String path, int mtime, int size) {
     final e = _valid(path, mtime, size);
@@ -65,17 +72,42 @@ class FingerprintCache {
     return (e == null || e.full.isEmpty) ? null : e.full;
   }
 
+  void storeQuick(String path, int mtime, int size, String quick) {
+    if (quick.isEmpty) return;
+    final old = _valid(path, mtime, size);
+    _entries[path] = _Entry(
+      mtime,
+      size,
+      quick,
+      old?.coarse ?? '',
+      old?.full ?? '',
+    );
+    _dirty = true;
+  }
+
   void storeCoarse(String path, int mtime, int size, String coarse) {
     if (coarse.isEmpty) return;
     final old = _valid(path, mtime, size);
-    _entries[path] = _Entry(mtime, size, coarse, old?.full ?? '');
+    _entries[path] = _Entry(
+      mtime,
+      size,
+      old?.quick ?? '',
+      coarse,
+      old?.full ?? '',
+    );
     _dirty = true;
   }
 
   void storeFull(String path, int mtime, int size, String full) {
     if (full.isEmpty) return;
     final old = _valid(path, mtime, size);
-    _entries[path] = _Entry(mtime, size, old?.coarse ?? '', full);
+    _entries[path] = _Entry(
+      mtime,
+      size,
+      old?.quick ?? '',
+      old?.coarse ?? '',
+      full,
+    );
     _dirty = true;
   }
 
@@ -96,6 +128,7 @@ class FingerprintCache {
             e.key: {
               'mtime': e.value.mtime,
               'size': e.value.size,
+              'quick': e.value.quick,
               'coarse': e.value.coarse,
               'full': e.value.full,
             },
@@ -113,7 +146,8 @@ class FingerprintCache {
 class _Entry {
   final int mtime;
   final int size;
+  final String quick;
   final String coarse;
   final String full;
-  _Entry(this.mtime, this.size, this.coarse, this.full);
+  _Entry(this.mtime, this.size, this.quick, this.coarse, this.full);
 }

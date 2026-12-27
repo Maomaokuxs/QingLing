@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'cache_service.dart';
 
@@ -37,23 +38,30 @@ class ScanCache {
       // 原子写：先写临时文件再改名。写一半被杀进程只坏临时文件，
       // 上次完整扫描的缓存（完整章）不受影响。
       final tmp = File('${dir.path}/$_fileName.tmp');
-      await tmp.writeAsString(
-        jsonEncode({
-          'savedAt': DateTime.now().toIso8601String(),
-          'scopeKey': scopeKey,
-          // 分组逻辑版本：加载时对不上即失效（见类文档）
-          'groupingVersion': SimilarityService.groupingVersion,
-          'totalSongs': totalSongs,
-          'groups': [for (final g in groups) g.toJson()],
-          'selections': {
-            for (final e in selections.entries) e.key: e.value.toList(),
-          },
-          // 全部文件清单：增量 diff 用。存完整 SongFile（不只是
-          // path/mtime/size），这样原生扫描跳过未变文件时，Dart 层能
-          // 直接用缓存里的 SongFile，不用再读一遍元数据。
-          'allFiles': [for (final s in allSongs) s.toJson()],
-        }),
-      );
+      // 大曲库序列化分片让帧 + JSON 编码移 isolate，
+      // 不在扫描收尾堵 UI 线程（动画/切页掉帧）。
+      final allFilesJson = <Map<String, dynamic>>[];
+      for (var i = 0; i < allSongs.length; i++) {
+        allFilesJson.add(allSongs[i].toJson());
+        if (i % 600 == 599) await Future<void>.delayed(Duration.zero);
+      }
+      final payload = <String, dynamic>{
+        'savedAt': DateTime.now().toIso8601String(),
+        'scopeKey': scopeKey,
+        // 分组逻辑版本：加载时对不上即失效（见类文档）
+        'groupingVersion': SimilarityService.groupingVersion,
+        'totalSongs': totalSongs,
+        'groups': [for (final g in groups) g.toJson()],
+        'selections': {
+          for (final e in selections.entries) e.key: e.value.toList(),
+        },
+        // 全部文件清单：增量 diff 用。存完整 SongFile（不只是
+        // path/mtime/size），这样原生扫描跳过未变文件时，Dart 层能
+        // 直接用缓存里的 SongFile，不用再读一遍元数据。
+        'allFiles': allFilesJson,
+      };
+      final encoded = await Isolate.run(() => jsonEncode(payload));
+      await tmp.writeAsString(encoded);
       await tmp.rename(f.path);
       await CacheService.enforceTotalLimit();
       return true;
@@ -85,7 +93,9 @@ class ScanCache {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return null;
-      final raw = jsonDecode(await f.readAsString());
+      final text = await f.readAsString();
+      // JSON 解码移 isolate：3000 首缓存约数 MB，主线程解码堵启动帧。
+      final raw = await Isolate.run(() => jsonDecode(text));
       if (raw is! Map<String, dynamic>) return null;
       if (requireScopeKey != null) {
         if (raw['scopeKey'] != requireScopeKey) return null;
@@ -95,7 +105,12 @@ class ScanCache {
       final allFilesRaw = raw['allFiles'];
       if (allFilesRaw is! List) return null; // 旧格式，无文件清单
       final allFiles = <SongFile>[];
+      var converted = 0;
       for (final e in allFilesRaw) {
+        // 对象转换分片让帧，避免一口气转 3000 首堵 UI。
+        if (++converted % 600 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
         if (e is! Map) continue;
         final m = Map<String, dynamic>.from(e);
         // 旧格式只有 path/mtime/size，没有 title 等字段 → 整体失效

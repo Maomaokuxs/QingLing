@@ -125,7 +125,7 @@ class _PrismShellState extends State<PrismShell> {
       final result = await UpdateService.checkForUpdate();
       if (!mounted) return;
       if (result.status == UpdateStatus.available && result.info != null) {
-        showUpdatePrompt(context, result.info!);
+        showUpdatePrompt(context, result.info!, automatic: true);
       }
     });
   }
@@ -280,8 +280,15 @@ class _LibraryPageState extends State<_LibraryPage>
   String _currentLetter = '';
   DateTime? _letterLockUntil;
 
+  /// 排序结果缓存：allSongs 对象换了或搜索词变了才重排。
+  /// 切页/进度通知触发的 rebuild 直接复用，避免 3000 首反复排序堵帧。
+  List<SongFile>? _cachedSongs;
+  List<SongFile>? _cachedSource;
+  String _cachedQuery = '';
+  Set<String>? _cachedPresent;
+
   static const _rowHeight = 74.0;
-  static const _letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#';
+  static const _letters = nameInitialOrder;
 
   @override
   void dispose() {
@@ -295,9 +302,16 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 播放队列与右侧索引共用同一顺序。
   List<SongFile> _filtered() {
     final q = _query.trim().toLowerCase();
+    final source = widget.coordinator.allSongs;
+    final cached = _cachedSongs;
+    if (cached != null &&
+        identical(_cachedSource, source) &&
+        _cachedQuery == q) {
+      return cached;
+    }
     final list = q.isEmpty
-        ? widget.coordinator.allSongs.toList()
-        : widget.coordinator.allSongs
+        ? source.toList()
+        : source
               .where(
                 (s) =>
                     s.title.toLowerCase().contains(q) ||
@@ -305,10 +319,21 @@ class _LibraryPageState extends State<_LibraryPage>
                     s.album.toLowerCase().contains(q),
               )
               .toList();
+    // 装饰排序：每首歌的排序键只算一次，比较时不再重复查首字母/转小写。
+    final keys = <SongFile, (int, String)>{
+      for (final s in list)
+        s: (nameInitialRank(nameInitial(_nameOf(s))), _nameOf(s).toLowerCase()),
+    };
     list.sort((a, b) {
-      final byName = compareByNameInitial(_nameOf(a), _nameOf(b));
+      final ka = keys[a]!, kb = keys[b]!;
+      if (ka.$1 != kb.$1) return ka.$1.compareTo(kb.$1);
+      final byName = ka.$2.compareTo(kb.$2);
       return byName != 0 ? byName : a.path.compareTo(b.path);
     });
+    _cachedSongs = list;
+    _cachedSource = source;
+    _cachedQuery = q;
+    _cachedPresent = {for (final s in list) nameInitial(_nameOf(s))};
     return list;
   }
 
@@ -328,10 +353,14 @@ class _LibraryPageState extends State<_LibraryPage>
     ].join(' · ');
   }
 
-  void _jumpToLetter(String letter, List<SongFile> songs) {
+  void _jumpToLetter(
+    String letter,
+    List<SongFile> songs, {
+    bool animate = true,
+  }) {
     // 短列表滚不到目标位置时高亮也立即切到所点字母；
     // 无歌字母跳到其后最近有歌处（没有则列表末尾）。
-    setState(() => _currentLetter = letter);
+    if (_currentLetter != letter) setState(() => _currentLetter = letter);
     _letterLockUntil = DateTime.now().add(const Duration(milliseconds: 800));
     if (songs.isEmpty || !_scroll.hasClients) return;
     var i = songs.indexWhere(
@@ -343,11 +372,16 @@ class _LibraryPageState extends State<_LibraryPage>
       0.0,
       _scroll.position.maxScrollExtent,
     );
-    _scroll.animateTo(
-      target,
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOutCubic,
-    );
+    if (animate) {
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      // 滑动 scrub 跟手直跳，不排队动画。
+      _scroll.jumpTo(target);
+    }
   }
 
   void _onScroll(List<SongFile> songs) {
@@ -367,7 +401,7 @@ class _LibraryPageState extends State<_LibraryPage>
     final t = QTokens.of(context);
     final songs = _filtered();
     final player = PlayerService.instance;
-    final present = {for (final s in songs) nameInitial(_nameOf(s))};
+    final present = _cachedPresent ?? const <String>{};
     if (_currentLetter.isEmpty && songs.isNotEmpty) {
       _currentLetter = nameInitial(_nameOf(songs.first));
     }
@@ -628,44 +662,79 @@ class _LibraryPageState extends State<_LibraryPage>
                               ),
                             ),
                       ),
-                      // 右侧首字母索引 A-Z + #
+                      // 右侧索引 0 + A-Z + #：按可用高度均分每格，
+                      // 小屏幕也全显示；点按与上下滑动 scrub 都跳对应分类。
                       Positioned(
                         right: 0,
                         top: 0,
                         bottom: player.current == null ? 92 : 170,
                         width: 44,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            for (final letter in _letters.split(''))
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => _jumpToLetter(letter, songs),
-                                child: Container(
-                                  width: 30,
-                                  height: 30,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: letter == _currentLetter
-                                        ? t.primary
-                                        : Colors.transparent,
-                                  ),
-                                  child: Text(
-                                    letter,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: letter == _currentLetter
-                                          ? Colors.white
-                                          : present.contains(letter)
-                                          ? t.muted
-                                          : t.muted.withValues(alpha: 0.3),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final itemH =
+                                constraints.maxHeight / _letters.length;
+                            final fontSize = itemH >= 24
+                                ? 13.0
+                                : itemH >= 18
+                                ? 11.0
+                                : 9.5;
+                            final d = itemH < 30 ? itemH : 30.0;
+                            void scrub(double dy, {required bool animate}) {
+                              final i = (dy / itemH).floor().clamp(
+                                0,
+                                _letters.length - 1,
+                              );
+                              final letter = _letters[i];
+                              _jumpToLetter(letter, songs, animate: animate);
+                            }
+
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapDown: (e) =>
+                                  scrub(e.localPosition.dy, animate: true),
+                              onVerticalDragStart: (e) =>
+                                  scrub(e.localPosition.dy, animate: false),
+                              onVerticalDragUpdate: (e) =>
+                                  scrub(e.localPosition.dy, animate: false),
+                              child: Column(
+                                children: [
+                                  for (final letter in _letters.split(''))
+                                    SizedBox(
+                                      width: 44,
+                                      height: itemH,
+                                      child: Center(
+                                        child: Container(
+                                          width: d,
+                                          height: d,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: letter == _currentLetter
+                                                ? t.primary
+                                                : Colors.transparent,
+                                          ),
+                                          child: Text(
+                                            letter,
+                                            style: TextStyle(
+                                              fontSize: fontSize,
+                                              fontWeight: FontWeight.w800,
+                                              height: 1,
+                                              color: letter == _currentLetter
+                                                  ? Colors.white
+                                                  : present.contains(letter)
+                                                  ? t.muted
+                                                  : t.muted.withValues(
+                                                      alpha: 0.3,
+                                                    ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
+                                ],
                               ),
-                          ],
+                            );
+                          },
                         ),
                       ),
                     ],
@@ -692,13 +761,8 @@ class _OrganizePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final totalBytes = coordinator.allSongs.fold<int>(
-      0,
-      (a, s) => a + s.sizeBytes,
-    );
-    final fakeCount = coordinator.allSongs
-        .where((s) => s.isFakeLossless)
-        .length;
+    final totalBytes = coordinator.totalBytes;
+    final fakeCount = coordinator.fakeLosslessCount;
     return ListView(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -725,9 +789,12 @@ class _OrganizePage extends StatelessWidget {
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: QDashboardGeo(
-                        scanning: coordinator.scanning,
-                        style: dashStyle,
+                      // 动画独立图层：扫描动画重绘不牵连整卡文字与统计格。
+                      child: RepaintBoundary(
+                        child: QDashboardGeo(
+                          scanning: coordinator.scanning,
+                          style: dashStyle,
+                        ),
                       ),
                     ),
                     Padding(
@@ -735,35 +802,43 @@ class _OrganizePage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            coordinator.scanning
-                                ? '正在扫描 · 已找到 ${coordinator.scanFound} 首'
-                                : '曲库状态 · ${coordinator.status}',
-                            style: TextStyle(fontSize: 13, color: heroMuted),
+                          // 进度数字走独立 notifier，只重建这一行，
+                          // 不整树 rebuild（3000 首时每首通知一次必卡）。
+                          ValueListenableBuilder<int>(
+                            valueListenable: coordinator.scanFoundNotifier,
+                            builder: (context, found, _) => Text(
+                              coordinator.scanning
+                                  ? '正在扫描 · 已找到 $found 首'
+                                  : '曲库状态 · ${coordinator.status}',
+                              style: TextStyle(fontSize: 13, color: heroMuted),
+                            ),
                           ),
                           const SizedBox(height: 6),
-                          RichText(
-                            text: TextSpan(
-                              style: TextStyle(color: heroText),
-                              children: [
-                                TextSpan(
-                                  text:
-                                      '${coordinator.scanning ? coordinator.scanFound : coordinator.totalSongs}',
-                                  style: const TextStyle(
-                                    fontSize: 44,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.04,
-                                    letterSpacing: -2,
+                          ValueListenableBuilder<int>(
+                            valueListenable: coordinator.scanFoundNotifier,
+                            builder: (context, found, _) => RichText(
+                              text: TextSpan(
+                                style: TextStyle(color: heroText),
+                                children: [
+                                  TextSpan(
+                                    text:
+                                        '${coordinator.scanning ? found : coordinator.totalSongs}',
+                                    style: const TextStyle(
+                                      fontSize: 44,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.04,
+                                      letterSpacing: -2,
+                                    ),
                                   ),
-                                ),
-                                const TextSpan(
-                                  text: ' 首歌曲',
-                                  style: TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w600,
+                                  const TextSpan(
+                                    text: ' 首歌曲',
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                           const SizedBox(height: 6),

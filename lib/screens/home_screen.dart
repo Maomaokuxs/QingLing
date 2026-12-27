@@ -277,7 +277,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final result = await UpdateService.checkForUpdate();
         if (!mounted) return;
         if (result.status == UpdateStatus.available && result.info != null) {
-          showUpdatePrompt(context, result.info!);
+          showUpdatePrompt(context, result.info!, automatic: true);
         }
       } catch (e) {
         AppLog.warn('home_screen ignored error', e);

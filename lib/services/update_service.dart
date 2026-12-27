@@ -180,13 +180,13 @@ class UpdateService {
       tag: tag,
       name: tag,
       notes: '',
-      apkUrl: giteeApkUrl(tag, version),
+      apkUrl: githubApkUrl(tag, version),
       apkSizeBytes: (j['apkSizeBytes'] as num?)?.toInt() ?? -1,
-      sha256Url: '${giteeApkUrl(tag, version)}.sha256',
+      sha256Url: '${githubApkUrl(tag, version)}.sha256',
       buildId: j['build'] as String? ?? '',
       expectedSha256: (j['sha256'] as String? ?? '').toLowerCase(),
-      mirrorApkUrl: githubApkUrl(tag, version),
-      mirrorSha256Url: '${githubApkUrl(tag, version)}.sha256',
+      mirrorApkUrl: giteeApkUrl(tag, version),
+      mirrorSha256Url: '${giteeApkUrl(tag, version)}.sha256',
     );
   }
 
@@ -683,10 +683,10 @@ class UpdateService {
     if (info.sha256Url.isEmpty && info.mirrorSha256Url.isEmpty) {
       return const Sha256FetchResult.missing();
     }
-    final urls = [
+    final urls = githubFirst([
       info.sha256Url,
       info.mirrorSha256Url,
-    ].where((u) => u.isNotEmpty).toList();
+    ].where((u) => u.isNotEmpty).toList());
     Future<Sha256FetchResult> round(bool viaProxy) async {
       final results = await Future.wait([
         for (final url in urls) _fetchSha256From(url, viaProxy: viaProxy),
@@ -888,18 +888,22 @@ class UpdateService {
     }
   }
 
-  /// APK 下载顺序：Gitee 镜像在前，GitHub 在后，去重。
-  static List<String> downloadUrlOrder(UpdateInfo info) {
-    final all = [info.apkUrl, info.mirrorApkUrl]
-        .where((u) => u.isNotEmpty)
-        .toSet()
-        .toList();
+  /// 更新源顺序统一：GitHub 在前，Gitee 镜像兜底。
+  static List<String> githubFirst(List<String> urls) {
+    final all = urls.toSet().toList();
     all.sort((a, b) {
-      final ag = a.contains('gitee.com') ? 0 : 1;
-      final bg = b.contains('gitee.com') ? 0 : 1;
+      final ag = a.contains('gitee.com') ? 1 : 0;
+      final bg = b.contains('gitee.com') ? 1 : 0;
       return ag.compareTo(bg);
     });
     return all;
+  }
+
+  /// APK 下载顺序：GitHub 在前，失败切 Gitee 镜像，去重。
+  static List<String> downloadUrlOrder(UpdateInfo info) {
+    return githubFirst(
+      [info.apkUrl, info.mirrorApkUrl].where((u) => u.isNotEmpty).toList(),
+    );
   }
 
   /// 下载异常分类（取消单独处理，不走这里），只回错误码。
