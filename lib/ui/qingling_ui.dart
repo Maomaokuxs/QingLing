@@ -147,6 +147,25 @@ class QTokens {
   TextStyle get rowSub => TextStyle(fontSize: 12, color: muted, height: 1.35);
   TextStyle get body => TextStyle(fontSize: 14, color: text, height: 1.5);
   TextStyle get caption => TextStyle(fontSize: 12, color: muted);
+
+  /// 中间层标题三档（全应用统一，不许页面自写字号）：
+  /// 大=卡片/组名/空状态标题 17，中=弹层标题 16，小=行内强调标题 15。
+  TextStyle get titleLg =>
+      TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: text);
+  TextStyle get titleMd =>
+      TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: text);
+  TextStyle get titleSm =>
+      TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: text);
+  TextStyle get dialogTitle =>
+      TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: text);
+  TextStyle get statNumber =>
+      TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: text);
+
+  static const menuRadius = 22.0;
+  static const menuItemRadius = 16.0;
+  static const sheetRadius = 30.0;
+  static const dialogRadius = 30.0;
+  static const progressHeight = 8.0;
 }
 
 /// mock 弹性曲线 cubic-bezier(.2,1.35,.28,1) 的 Flutter 等价。
@@ -618,8 +637,9 @@ class QSongCover extends StatelessWidget {
 }
 
 class QBadge extends StatelessWidget {
-  const QBadge(this.text, {super.key, this.bg, this.fg});
+  const QBadge(this.text, {super.key, this.bg, this.fg, this.icon});
   final String text;
+  final IconData? icon;
 
   /// 覆盖底色/字色（如扫描结果页需确认组黄色标注）；为空走高亮色。
   final Color? bg;
@@ -633,13 +653,22 @@ class QBadge extends StatelessWidget {
         color: bg ?? t.badgeBg,
         borderRadius: BorderRadius.circular(999),
       ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w800,
-          color: fg ?? t.badgeText,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 13, color: fg ?? t.badgeText),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: fg ?? t.badgeText,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -774,6 +803,7 @@ class QButton extends StatelessWidget {
     this.danger = false,
     this.bgOverride,
     this.fgOverride,
+    this.compact = false,
   });
   final String label;
   final VoidCallback? onTap;
@@ -790,6 +820,9 @@ class QButton extends StatelessWidget {
   /// 仪表盘皮肤（夜空/黑胶）按钮配色覆盖。
   final Color? bgOverride;
   final Color? fgOverride;
+
+  /// 行尾小胶囊档（设置行「设置/查看/清除」）。
+  final bool compact;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -807,7 +840,10 @@ class QButton extends StatelessWidget {
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 14 : 16,
+            vertical: compact ? 8 : 15,
+          ),
           decoration: BoxDecoration(
             color: onTap == null ? bg.withValues(alpha: 0.45) : bg,
             borderRadius: BorderRadius.circular(999),
@@ -825,7 +861,11 @@ class QButton extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontWeight: FontWeight.w800, color: fg),
+                  style: TextStyle(
+                    fontSize: compact ? 12 : null,
+                    fontWeight: FontWeight.w800,
+                    color: fg,
+                  ),
                 ),
               ),
             ],
@@ -914,27 +954,114 @@ class QSegmented<T> extends StatelessWidget {
 }
 
 class QEmpty extends StatelessWidget {
-  const QEmpty(this.text, {super.key, this.icon = QIcons.music});
+  const QEmpty(
+    this.text, {
+    super.key,
+    this.icon = QIcons.music,
+    this.title,
+    this.actionLabel,
+    this.onAction,
+    this.compact = false,
+    this.coverSeed = 0,
+  });
   final String text;
   final IconData icon;
+
+  /// 大标题（重复页无重复等整页空状态）；为空只显示说明文案。
+  final String? title;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  /// 轻提示变体：一行灰字（如整理页「曲库很干净」定版长相，只收口）。
+  final bool compact;
+  final int coverSeed;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
+    if (compact) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: t.muted),
+        ),
+      );
+    }
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const QCover(size: 64),
+            QCover(seed: coverSeed, size: title == null ? 64 : 72),
             const SizedBox(height: 16),
+            if (title != null) ...[
+              Text(title!, textAlign: TextAlign.center, style: t.titleLg),
+              const SizedBox(height: 8),
+            ],
             Text(
               text,
               textAlign: TextAlign.center,
               style: TextStyle(color: t.muted, height: 1.5),
             ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 18),
+              QButton(label: actionLabel!, onTap: onAction),
+            ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// 统一加载：整页/区块转圈一律此组件，按钮内小转圈用 small。
+class QLoading extends StatelessWidget {
+  const QLoading({super.key, this.text, this.small = false, this.color});
+  final String? text;
+  final bool small;
+  final Color? color;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final spinner = SizedBox(
+      width: small ? 18 : 32,
+      height: small ? 18 : 32,
+      child: CircularProgressIndicator(
+        strokeWidth: small ? 2 : 3,
+        color: color ?? t.primary,
+      ),
+    );
+    if (text == null) return Center(child: spinner);
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          spinner,
+          const SizedBox(height: 14),
+          Text(text!, style: TextStyle(color: t.muted)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 统一进度条：高 8、圆角裁剪、高亮色（扫描/下载/试听共用）。
+class QProgress extends StatelessWidget {
+  const QProgress({super.key, required this.value, this.color});
+  final double? value;
+  final Color? color;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: LinearProgressIndicator(
+        value: value,
+        minHeight: QTokens.progressHeight,
+        color: color ?? t.primary,
+        backgroundColor: t.accentSofter,
       ),
     );
   }
@@ -1083,9 +1210,15 @@ class QFloatingNav extends StatelessWidget {
   }
 }
 
-void qSnack(BuildContext context, String text) {
+/// 统一提示条入口：全应用提示一律走这里，不直调 SnackBar。
+void qSnack(BuildContext context, String text, {Duration? duration}) {
   ScaffoldMessenger.of(context).clearSnackBars();
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(text),
+      duration: duration ?? const Duration(seconds: 4),
+    ),
+  );
 }
 
 /// 统一弹窗：Q 卡片圆角与配色，替代系统 AlertDialog。
@@ -1100,7 +1233,9 @@ class QDialog extends StatelessWidget {
     return Dialog(
       backgroundColor: t.card,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(QTokens.dialogRadius),
+      ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
@@ -1109,14 +1244,7 @@ class QDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (title != null)
-              DefaultTextStyle(
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: t.text,
-                ),
-                child: title!,
-              ),
+              DefaultTextStyle(style: t.dialogTitle, child: title!),
             if (content != null) ...[
               const SizedBox(height: 12),
               DefaultTextStyle(
@@ -1154,16 +1282,15 @@ Future<bool> qConfirm(
       title: Text(title),
       content: Text(content),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c, false),
-          child: const Text('取消'),
+        QButton(
+          label: '取消',
+          secondary: true,
+          onTap: () => Navigator.pop(c, false),
         ),
-        TextButton(
-          onPressed: () => Navigator.pop(c, true),
-          child: Text(
-            confirm,
-            style: danger ? TextStyle(color: QTokens.of(c).danger) : null,
-          ),
+        QButton(
+          label: confirm,
+          danger: danger,
+          onTap: () => Navigator.pop(c, true),
         ),
       ],
     ),
@@ -1180,14 +1307,210 @@ String qFmtBytes(int b) {
   return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
 }
 
-Color qQualityColor(BuildContext context, String label) {
+/// 玻璃菜单项：下拉框与菜单共用同一浮层长相。
+class QMenuItem<T> {
+  const QMenuItem(
+    this.value,
+    this.label, {
+    this.selected = false,
+    this.danger = false,
+  });
+  final T value;
+  final String label;
+  final bool selected;
+  final bool danger;
+}
+
+/// 统一玻璃菜单：锚定触发控件弹出，与 QDropdown 同款模糊浮层。
+Future<T?> qShowMenu<T>(
+  BuildContext context, {
+  required List<QMenuItem<T>> items,
+  double width = 196,
+}) async {
+  final button = context.findRenderObject() as RenderBox?;
+  final overlay =
+      Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
+  if (button == null || overlay == null) return null;
+  final rect = Rect.fromPoints(
+    button.localToGlobal(Offset.zero, ancestor: overlay),
+    button.localToGlobal(
+      button.size.bottomRight(Offset.zero),
+      ancestor: overlay,
+    ),
+  );
   final t = QTokens.of(context);
-  return switch (label) {
-    '无损' => t.primary,
-    '高音质' => const Color(0xFF00A86B),
-    '标准' => t.muted,
-    _ => t.danger,
-  };
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '关闭菜单',
+    barrierColor: Colors.transparent,
+    transitionDuration: const Duration(milliseconds: 160),
+    pageBuilder: (dialogContext, _, _) {
+      final left = (rect.right - width).clamp(
+        12.0,
+        overlay.size.width - width - 12,
+      );
+      final menuHeight = items.length * 48.0 + 12;
+      var top = rect.bottom + 8;
+      if (top + menuHeight > overlay.size.height - 12) {
+        top = rect.top - menuHeight - 8;
+      }
+      return Stack(
+        children: [
+          Positioned(
+            left: left,
+            top: top,
+            width: width,
+            child: Material(
+              color: Colors.transparent,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(QTokens.menuRadius),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: t.card.withValues(alpha: t.dark ? 0.86 : 0.82),
+                      borderRadius: BorderRadius.circular(QTokens.menuRadius),
+                      border: Border.all(
+                        color: Colors.white.withValues(
+                          alpha: t.dark ? 0.12 : 0.7,
+                        ),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 36,
+                          offset: const Offset(0, 14),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final e in items)
+                          InkWell(
+                            onTap: () => Navigator.pop(dialogContext, e.value),
+                            borderRadius: BorderRadius.circular(
+                              QTokens.menuItemRadius,
+                            ),
+                            child: Container(
+                              height: 48,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                              ),
+                              decoration: BoxDecoration(
+                                color: e.selected
+                                    ? t.accentSofter
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(
+                                  QTokens.menuItemRadius,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      e.label,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                        color: e.danger
+                                            ? t.danger
+                                            : e.selected
+                                            ? t.primary
+                                            : t.text,
+                                      ),
+                                    ),
+                                  ),
+                                  if (e.selected)
+                                    Icon(
+                                      QIcons.check,
+                                      size: 16,
+                                      color: t.primary,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+    transitionBuilder: (_, anim, _, child) => FadeTransition(
+      opacity: anim,
+      child: ScaleTransition(
+        scale: Tween(
+          begin: 0.96,
+          end: 1.0,
+        ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+        alignment: Alignment.topRight,
+        child: child,
+      ),
+    ),
+  );
+}
+
+/// 统一底部弹层壳：拖拽柄、30 顶圆角、统一内边距与标题档。
+class QSheet extends StatelessWidget {
+  const QSheet({
+    super.key,
+    this.title,
+    required this.child,
+    this.scrollable = false,
+  });
+  final String? title;
+  final Widget child;
+  final bool scrollable;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final body = Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null) ...[
+            Text(title!, style: t.titleMd),
+            const SizedBox(height: 12),
+          ],
+          child,
+        ],
+      ),
+    );
+    return SafeArea(
+      child: scrollable ? SingleChildScrollView(child: body) : body,
+    );
+  }
+}
+
+/// 统一底部弹层入口：顶圆角、拖拽柄、表面色全走 token。
+Future<T?> showQSheet<T>(
+  BuildContext context, {
+  required WidgetBuilder builder,
+  bool isScrollControlled = false,
+  bool draggable = false,
+}) {
+  final t = QTokens.of(context);
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: isScrollControlled || draggable,
+    showDragHandle: true,
+    backgroundColor: t.card,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(QTokens.sheetRadius),
+      ),
+    ),
+    builder: builder,
+  );
 }
 
 /// 玻璃下拉框（mock）：胶囊按钮显示当前值，点开半透明模糊圆角浮层，
@@ -1204,129 +1527,13 @@ class QDropdown<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
 
   Future<void> _open(BuildContext context) async {
-    final button = context.findRenderObject() as RenderBox?;
-    final overlay =
-        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
-    if (button == null || overlay == null) return;
-    final rect = Rect.fromPoints(
-      button.localToGlobal(Offset.zero, ancestor: overlay),
-      button.localToGlobal(
-        button.size.bottomRight(Offset.zero),
-        ancestor: overlay,
-      ),
-    );
-    final t = QTokens.of(context);
-    final entries = options.entries.toList();
-    final result = await showGeneralDialog<T>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: '关闭下拉',
-      barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 160),
-      pageBuilder: (dialogContext, _, _) {
-        final menuWidth = 176.0;
-        final left = (rect.right - menuWidth).clamp(
-          12.0,
-          overlay.size.width - menuWidth - 12,
-        );
-        final menuHeight = entries.length * 48.0 + 12;
-        var top = rect.bottom + 8;
-        if (top + menuHeight > overlay.size.height - 12) {
-          top = rect.top - menuHeight - 8;
-        }
-        return Stack(
-          children: [
-            Positioned(
-              left: left,
-              top: top,
-              width: menuWidth,
-              child: Material(
-                color: Colors.transparent,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(22),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: t.card.withValues(alpha: t.dark ? 0.86 : 0.82),
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(
-                          color: Colors.white.withValues(
-                            alpha: t.dark ? 0.12 : 0.7,
-                          ),
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.16),
-                            blurRadius: 36,
-                            offset: const Offset(0, 14),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final e in entries)
-                            InkWell(
-                              onTap: () => Navigator.pop(dialogContext, e.key),
-                              borderRadius: BorderRadius.circular(16),
-                              child: Container(
-                                height: 48,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: e.key == value
-                                      ? t.accentSofter
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        e.value,
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w800,
-                                          color: e.key == value
-                                              ? t.primary
-                                              : t.text,
-                                        ),
-                                      ),
-                                    ),
-                                    if (e.key == value)
-                                      Icon(
-                                        QIcons.check,
-                                        size: 16,
-                                        color: t.primary,
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-      transitionBuilder: (_, anim, _, child) => FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: Tween(
-            begin: 0.96,
-            end: 1.0,
-          ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
-          alignment: Alignment.topRight,
-          child: child,
-        ),
-      ),
+    final result = await qShowMenu<T>(
+      context,
+      width: 176,
+      items: [
+        for (final e in options.entries)
+          QMenuItem(e.key, e.value, selected: e.key == value),
+      ],
     );
     if (result != null) onChanged(result);
   }
