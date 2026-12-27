@@ -124,13 +124,9 @@ void main() {
     expect(find.text('内容'), findsOneWidget);
   });
 
-  testWidgets('选项行按压不跟手拉动 maxPull=0', (tester) async {
-    await tester.pumpWidget(
-      _wrap(QRow(title: '歌词去重', onTap: () {})),
-    );
-    final press = tester.widget<prism.ElasticPress>(
-      find.byType(prism.ElasticPress),
-    );
-    expect(press.maxPull, 0);
+  testWidgets('选项行按压膨大 1.04 不跟手拉动', (tester) async {
+    await tester.pumpWidget(_wrap(QRow(title: '歌词去重', onTap: () {})));
+    expect(find.byType(QPress), findsOneWidget);
+    expect(QPress.pressScale, 1.04);
   });
 }

@@ -69,15 +69,43 @@ void main() {
     expect(controller.offset, controller.position.maxScrollExtent);
   });
 
-  testWidgets('选项行按压轻微膨大且不跟手拖动', (tester) async {
+  testWidgets('选项行按压膨大到约 1.04 且不跟手拖动', (tester) async {
+    expect(QPress.pressScale, 1.04);
     await tester.pumpWidget(
       _wrap(QRow(title: '重复歌曲', subtitle: '3 组', onTap: () {})),
     );
-    final press = tester.widget<prism.ElasticPress>(
-      find.byType(prism.ElasticPress),
+    double scaleOf() {
+      final transform = tester.widget<Transform>(
+        find.descendant(
+          of: find.byType(QPress),
+          matching: find.byType(Transform),
+        ),
+      );
+      return transform.transform.getMaxScaleOnAxis();
+    }
+
+    expect(scaleOf(), 1);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('重复歌曲')),
     );
-    expect(press.maxPull, 0);
-    // 行宽约 390 时 growth=7/390≈0.018，约 1.02 倍
-    expect(press.maxGrowth, 7);
+    // 拖动不位移：只膨大，变换无平移分量
+    await gesture.moveBy(const Offset(0, 60));
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(scaleOf(), greaterThan(1.03));
+    final matrix = tester
+        .widget<Transform>(
+          find.descendant(
+            of: find.byType(QPress),
+            matching: find.byType(Transform),
+          ),
+        )
+        .transform;
+    expect(matrix.getTranslation().x, 0);
+    expect(matrix.getTranslation().y, 0);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(scaleOf(), closeTo(1, 0.001));
   });
 }

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 import '../models/song_file.dart';
 import '../services/media_tags_service.dart';
@@ -88,14 +89,104 @@ class QScrollPhysics extends ClampingScrollPhysics {
       position.maxScrollExtent > 0.5;
 }
 
-/// 选项行统一按压：轻微膨大（约 1.02）增触感，松手回弹，
-/// 不跟手拖动（maxPull 0）。QRow、重复组行、曲库行共用。
-class QPress extends StatelessWidget {
+/// 选项行统一按压：膨大到约 1.04 增触感，弹簧稍快带过冲，
+/// 配合轻微高亮底色与阴影显眼但不夸张；不跟手拖动，页面静态不变。
+/// QRow、重复组行、曲库行共用。
+class QPress extends StatefulWidget {
   const QPress({super.key, required this.child});
   final Widget child;
+
+  /// 按住时目标放大倍数。
+  static const pressScale = 1.04;
+
+  /// 弹簧：比 prism 默认（刚度 311）更快，阻尼比 0.55 带一点过冲回弹。
+  static final spring = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 520,
+    ratio: 0.55,
+  );
+
   @override
-  Widget build(BuildContext context) =>
-      prism.ElasticPress(maxPull: 0, maxGrowth: 7, child: child);
+  State<QPress> createState() => _QPressState();
+}
+
+class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController.unbounded(
+    vsync: this,
+  );
+  int? _pointer;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _to(double target) {
+    _c.animateWith(
+      SpringSimulation(QPress.spring, _c.value, target, _c.velocity),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return Listener(
+      onPointerDown: (e) {
+        if (_pointer != null) return;
+        _pointer = e.pointer;
+        _to(1);
+      },
+      onPointerUp: (e) {
+        if (e.pointer != _pointer) return;
+        _pointer = null;
+        _to(0);
+      },
+      onPointerCancel: (e) {
+        if (e.pointer != _pointer) return;
+        _pointer = null;
+        _to(0);
+      },
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (context, child) {
+          final v = _c.value;
+          final glow = v.clamp(0.0, 1.0);
+          return Transform.scale(
+            scale: 1 + (QPress.pressScale - 1) * v,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                if (glow > 0.01)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: t.primary.withValues(alpha: 0.07 * glow),
+                          borderRadius: BorderRadius.circular(
+                            QTokens.rowRadius,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: t.primary.withValues(alpha: 0.16 * glow),
+                              blurRadius: 18 * glow,
+                              spreadRadius: -2,
+                              offset: Offset(0, 6 * glow),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                child!,
+              ],
+            ),
+          );
+        },
+        child: widget.child,
+      ),
+    );
+  }
 }
 
 class QTokens {
@@ -467,7 +558,7 @@ class QSection extends StatelessWidget {
 }
 
 /// 列表行：mock .row，padding 11/10，gap 13，圆角 22；
-/// 选中浅高亮底 + 高亮标题，按压走 prism ElasticPress 弹性。
+/// 选中浅高亮底 + 高亮标题，按压走 QPress 膨大。
 class QRow extends StatelessWidget {
   const QRow({
     super.key,
