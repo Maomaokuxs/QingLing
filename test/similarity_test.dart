@@ -26,6 +26,8 @@ SongFile mk({
     sizeBytes: sizeBytes,
     extension: ext,
     fingerprint: fingerprint,
+    // 预设指纹视为已全哈希复核
+    fullFingerprint: fingerprint,
   );
 }
 

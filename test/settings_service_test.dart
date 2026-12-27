@@ -10,7 +10,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('空落盘：14 项全部回到默认值', () async {
+  test('空落盘：16 项全部回到默认值', () async {
     await SettingsService.load();
     expect(SettingsService.themeModeNotifier.value, ThemeMode.system);
     expect(SettingsService.fingerprintEnabledNotifier.value, isTrue);
@@ -26,6 +26,8 @@ void main() {
     expect(SettingsService.autoScanDaysNotifier.value, 7);
     expect(SettingsService.trashRetentionDaysNotifier.value, 30);
     expect(SettingsService.updateCheckOnStartupNotifier.value, isTrue);
+    expect(SettingsService.accentColorNotifier.value, const Color(0xFF1687FF));
+    expect(SettingsService.fontFamilyNotifier.value, 'MiSans');
   });
 
   test('落盘值读回：主题/保留规则/天数等', () async {
@@ -39,6 +41,8 @@ void main() {
       'trash_retention_days': 0,
       'scan_all_dirs': false,
       'scan_dirs': ['/music', '/dl'],
+      'accent_color': '#12A150',
+      'font_family': 'system',
     });
     await SettingsService.load();
     expect(SettingsService.themeModeNotifier.value, ThemeMode.dark);
@@ -50,6 +54,8 @@ void main() {
     expect(SettingsService.trashRetentionDaysNotifier.value, 0);
     expect(SettingsService.scanAllDirsNotifier.value, isFalse);
     expect(SettingsService.scanDirsNotifier.value, ['/music', '/dl']);
+    expect(SettingsService.accentColorNotifier.value, const Color(0xFF12A150));
+    expect(SettingsService.fontFamilyNotifier.value, 'system');
   });
 
   test('非法落盘值回退默认', () async {
@@ -59,6 +65,8 @@ void main() {
       'keep_rule': 'newest',
       'auto_scan_days': 3,
       'trash_retention_days': -5,
+      'accent_color': 'not-a-color',
+      'font_family': 'serif',
     });
     await SettingsService.load();
     expect(SettingsService.themeModeNotifier.value, ThemeMode.system);
@@ -66,6 +74,8 @@ void main() {
     expect(SettingsService.keepRuleNotifier.value, 'quality');
     expect(SettingsService.autoScanDaysNotifier.value, 7);
     expect(SettingsService.trashRetentionDaysNotifier.value, 30);
+    expect(SettingsService.accentColorNotifier.value, const Color(0xFF1687FF));
+    expect(SettingsService.fontFamilyNotifier.value, 'MiSans');
   });
 
   test('老版本扫描范围迁移：scan_scope_mode=include', () async {
@@ -97,19 +107,25 @@ void main() {
     await SettingsService.load();
     SettingsService.keepBestNotifier.value = 2;
     SettingsService.themeModeNotifier.value = ThemeMode.light;
+    SettingsService.accentColorNotifier.value = const Color(0xFFE84393);
+    SettingsService.fontFamilyNotifier.value = 'system';
     await Future<void>.delayed(const Duration(milliseconds: 50));
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getInt('keep_best'), 2);
     expect(prefs.getString('theme_mode'), 'light');
+    expect(prefs.getString('accent_color'), '#E84393');
+    expect(prefs.getString('font_family'), 'system');
   });
 
-  test('备份导出 14 键全写出、缺失补默认', () async {
+  test('备份导出 19 键全写出、缺失补默认', () async {
     SharedPreferences.setMockInitialValues({'keep_best': 2});
     final settings = await SettingsService.exportSettings();
-    expect(settings.length, 14);
+    expect(settings.length, 19);
     expect(settings['keep_best'], 2);
     expect(settings['fingerprint_enabled'], isTrue);
     expect(settings['scan_dirs'], isEmpty);
+    expect(settings['accent_color'], '#1687FF');
+    expect(settings['font_family'], 'MiSans');
   });
 
   test('备份导入全覆盖：缺失键写回默认，reload 生效', () async {
@@ -121,7 +137,7 @@ void main() {
       'keep_best': 2,
       'theme_mode': 'dark',
     });
-    expect(applied, 14);
+    expect(applied, 19);
     await SettingsService.reload();
     expect(SettingsService.keepBestNotifier.value, 2);
     expect(SettingsService.themeModeNotifier.value, ThemeMode.dark);
@@ -132,12 +148,20 @@ void main() {
   test('备份校验：类型不对拒绝、缺失放行', () {
     expect(SettingsService.validateSettings({}), isTrue);
     expect(
-      SettingsService.validateSettings({'keep_best': 2, 'scan_dirs': ['/a']}),
+      SettingsService.validateSettings({
+        'keep_best': 2,
+        'scan_dirs': ['/a'],
+      }),
       isTrue,
     );
     expect(SettingsService.validateSettings({'keep_best': 'two'}), isFalse);
     expect(SettingsService.validateSettings({'auto_scan': 1}), isFalse);
-    expect(SettingsService.validateSettings({'scan_dirs': [1]}), isFalse);
+    expect(
+      SettingsService.validateSettings({
+        'scan_dirs': [1],
+      }),
+      isFalse,
+    );
     expect(SettingsService.validateSettings({'theme_mode': true}), isFalse);
   });
 }

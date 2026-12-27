@@ -1,7 +1,11 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:song_dedup/models/duplicate_group.dart';
 import 'package:song_dedup/models/song_file.dart';
+import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/services/settings_service.dart';
 
@@ -38,7 +42,15 @@ List<SongFile> sampleSongs() => [
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late Directory tmpDir;
   setUp(() async {
+    // 缓存写成功才盖章：给 path_provider 一个真实临时目录
+    tmpDir = await Directory.systemTemp.createTemp('qingling_coord_');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => tmpDir.path,
+    );
     SharedPreferences.setMockInitialValues({});
     await SettingsService.load();
     // 对账样本按改前基线条件：指纹/跨语言/频谱全关，保留 1 个、音质优先
@@ -53,7 +65,7 @@ void main() {
   test('整轮扫描对账：分组与自动勾选与改前一致', () async {
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          sampleSongs(),
+          ScanAllResult(sampleSongs()),
     );
     var notifications = 0;
     coordinator.addListener(() => notifications++);
@@ -82,6 +94,31 @@ void main() {
     expect(coordinator.selections[qingtian.key], {'/music/晴天.mp3'});
 
     expect(coordinator.totalSelected, 3);
+    coordinator.dispose();
+  });
+
+
+  test('重扫剔除已删歌：缓存有旧歌、新清单无旧歌 → 结果不含旧歌', () async {
+    final oldSong = mk('/music/旧测试曲.mp3', '旧测试曲', '测试', 60000, 'mp3', 1000000);
+    final keepA = mk('/music/夜曲.flac', '夜曲', '周杰伦', 210000, 'flac', 30000000);
+    final keepB = mk('/music/夜曲.mp3', '夜曲', '周杰伦', 211000, 'mp3', 8000000);
+    var round = 0;
+    final coordinator = ScanCoordinator(
+      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+          ScanAllResult(++round == 1 ? [oldSong, keepA, keepB] : [keepA, keepB]),
+    );
+    await coordinator.scan();
+    expect(coordinator.allSongs.map((s) => s.path), contains(oldSong.path));
+    expect(coordinator.totalSongs, 3);
+
+    await coordinator.scan();
+    expect(coordinator.allSongs.map((s) => s.path),
+        isNot(contains(oldSong.path)));
+    expect(coordinator.totalSongs, 2);
+    expect(
+      coordinator.groups.expand((g) => g.songs).map((s) => s.path),
+      isNot(contains(oldSong.path)),
+    );
     coordinator.dispose();
   });
 
@@ -122,7 +159,7 @@ void main() {
   test('勾选操作：切换/智能选中/清空/反选/选最差', () async {
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          sampleSongs(),
+          ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
     final g = coordinator.groups.first;
@@ -153,7 +190,7 @@ void main() {
   test('删除后剔除：组剩不足 2 首整组移除、状态更新', () async {
     final coordinator = ScanCoordinator(
       scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
-          sampleSongs(),
+          ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
     // 删掉晴天组勾选的 mp3 后该组只剩 1 首，应整组消失

@@ -1,14 +1,20 @@
+import 'dart:math' show cos;
+
 import 'package:flutter/material.dart';
 
 import '../services/app_version.dart';
 import '../services/lyrico_service.dart';
 import '../services/update_service.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 import '../widgets/update_prompt.dart';
 import '../services/app_log.dart';
+import '../services/diagnostics_service.dart';
+import 'changelog_screen.dart';
+import 'licenses_screen.dart';
+import 'settings_screen.dart' show UpdateCheckTile;
 import '../widgets/service_error_text.dart';
 
-/// 关于页：应用图标（真实应用图标 asset）+ 版本 + 简介 + 三行入口。
+/// 关于页：图标背景画 + 版本 + 合并更新卡 + 列表入口（mock 定版）。
 /// 图标必须用 assets/app_icon.png（即 android mipmap-xxxhdpi 的粗波浪图），
 /// 不手画 SVG，保证跟桌面图标完全一致。
 /// 版本号运行时读包信息（AppVersion），与 pubspec.yaml 同步，不手写。
@@ -41,12 +47,6 @@ class _AboutScreenState extends State<AboutScreen> {
 
   bool get _busy => _checking || _redownloading;
 
-  static const _spinner = SizedBox(
-    width: 18,
-    height: 18,
-    child: CircularProgressIndicator(strokeWidth: 2),
-  );
-
   @override
   void initState() {
     super.initState();
@@ -64,19 +64,14 @@ class _AboutScreenState extends State<AboutScreen> {
     setState(() => _checking = false);
     switch (result.status) {
       case UpdateStatus.upToDate:
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('已是最新版本')));
+        qSnack(context, '已是最新版本');
       case UpdateStatus.noReleases:
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('暂无可用更新')));
+        qSnack(context, '暂无可用更新');
       case UpdateStatus.error:
-        ScaffoldMessenger.of(
+        qSnack(
           context,
-        ).showSnackBar(SnackBar(
-            content: Text(
-                '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}')));
+          '检查失败：${result.error == null ? '' : serviceErrorText(result.error!)}',
+        );
       case UpdateStatus.available:
         showUpdatePrompt(context, result.info!);
     }
@@ -89,12 +84,11 @@ class _AboutScreenState extends State<AboutScreen> {
     if (!mounted) return;
     setState(() => _redownloading = false);
     if (result.info == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result.error == null
-              ? '获取最新版本失败，请检查网络'
-              : serviceErrorText(result.error!)),
-        ),
+      qSnack(
+        context,
+        result.error == null
+            ? '获取最新版本失败，请检查网络'
+            : serviceErrorText(result.error!),
       );
       return;
     }
@@ -105,140 +99,239 @@ class _AboutScreenState extends State<AboutScreen> {
   Future<void> _openFeedback() async {
     try {
       await (widget.openUrl ?? LyricoService.openUrl)(AboutScreen.issuesUrl);
-    } catch (e) { AppLog.warn('about_screen error', e);
+    } catch (e) {
+      AppLog.warn('about_screen error', e);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('打不开浏览器，请手动前往 github.com/Maomaokuxs/QingLing/issues'),
-        ),
-      );
+      qSnack(context, '打不开浏览器，请手动前往 github.com/Maomaokuxs/QingLing/issues');
     }
+  }
+
+  void _showChangelog() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChangelogScreen(currentVersion: _version),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 顶栏：返回 + 关于
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
-                children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '关于',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 4,
-                    ),
-                  ),
-                ],
-              ),
+    final t = QTokens.of(context);
+    return QPage(
+      title: '关于',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        children: [
+          _AboutBanner(version: _version),
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: t.accentSoft,
+              borderRadius: BorderRadius.circular(26),
             ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.only(bottom: 24),
-                children: [
-                  // 应用图标 + 名称 + 版本 + 简介
-                  const SizedBox(height: 28),
-                  Center(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: Image.asset(
-                        'assets/app_icon.png',
-                        width: 72,
-                        height: 72,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  const Center(
-                    child: Text(
-                      '清聆',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 6,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Center(
-                    child: Text(
-                      _version.isEmpty ? '版本 …' : '版本 $_version',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 32),
-                    child: Text(
-                      '相似歌曲识别与低音质清理，帮你找出重复歌曲，释放存储空间。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.7,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  // 三行入口卡片
-                  _AboutCard(
-                    children: [
-                      _AboutRow(
-                        title: '检查更新',
-                        trailing: _checking ? _spinner : null,
-                        onTap: _checkUpdate,
-                      ),
-                      _AboutRow(
-                        title: '重新下载安装',
-                        trailing: _redownloading ? _spinner : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('应用更新', style: t.titleLg),
+                const SizedBox(height: 4),
+                Text('检查新版本，或重新下载当前版本安装包。', style: t.rowSub),
+                const SizedBox(height: 8),
+                const UpdateCheckTile(),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _UpdateButton(
+                        label: '重新下载',
+                        busy: _redownloading,
+                        solid: false,
                         onTap: _redownload,
                       ),
-                      _AboutRow(
-                        title: '开源许可',
-                        onTap: () => showLicensePage(
-                          context: context,
-                          applicationName: '清聆',
-                          applicationVersion: _version,
-                          applicationIcon: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: Image.asset(
-                              'assets/app_icon.png',
-                              width: 40,
-                              height: 40,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-                        ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _UpdateButton(
+                        label: '检查更新',
+                        busy: _checking,
+                        solid: true,
+                        onTap: _checkUpdate,
                       ),
-                      _AboutRow(title: '问题反馈', onTap: _openFeedback),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          QCard(
+            child: Column(
+              children: [
+                QRow(
+                  leading: const QIconTile(QIcons.list),
+                  title: '更新日志',
+                  trailing: const QChevron(),
+                  onTap: _showChangelog,
+                ),
+                QRow(
+                  leading: const QIconTile(QIcons.scale),
+                  title: '开源许可',
+                  trailing: const QChevron(),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const LicensesScreen()),
+                  ),
+                ),
+                QRow(
+                  leading: const QIconTile(QIcons.feedback),
+                  title: '问题反馈',
+                  trailing: const QChevron(),
+                  onTap: _openFeedback,
+                ),
+                QRow(
+                  leading: const QIconTile(QIcons.bug),
+                  title: '导出诊断',
+                  subtitle: '日志与扫描摘要，可分享反馈问题',
+                  trailing: const QChevron(),
+                  onTap: () async {
+                    final path = await DiagnosticsService.exportAndShare();
+                    if (context.mounted) {
+                      qSnack(context, path == null ? '诊断导出失败' : '诊断已导出到 $path');
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 更新卡双胶囊：左重新下载（浅底）、右检查更新（高亮实底），
+/// 转圈只出现在被点的那个按钮内。
+class _UpdateButton extends StatelessWidget {
+  const _UpdateButton({
+    required this.label,
+    required this.busy,
+    required this.solid,
+    required this.onTap,
+  });
+  final String label;
+  final bool busy;
+  final bool solid;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final fg = solid ? Colors.white : t.primary;
+    return Material(
+      color: solid
+          ? t.primary
+          : (t.dark
+                ? Colors.white.withValues(alpha: 0.10)
+                : Colors.white.withValues(alpha: 0.75)),
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 50,
+          alignment: Alignment.center,
+          child: busy
+              ? QLoading(small: true, color: fg)
+              : Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: fg,
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 关于页顶部背景画（mock）：浅高亮渐变 + 右上 Q 环同心弧 +
+/// 底部双层声波线（金色点缀），应用图标居中柔光，版本号在画内下方。
+class _AboutBanner extends StatelessWidget {
+  const _AboutBanner({required this.version});
+  final String version;
+
+  /// 固定几何：画布高 212，图标 86 见方、顶距 28，
+  /// 图标中心 = (画布宽/2, 71)，下缘 y=114；
+  /// 波谷中心 x 与图标中心同为画布宽/2，波谷 y=124（图标下缘下方 10），
+  /// 图标坐在波谷里被波浪托住；版本号顶约 y=163，不被波浪压。
+  static const double height = 212;
+  static const double iconSize = 86;
+  static const double iconTop = 28;
+  static const double troughY = 124;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(30),
+      child: Container(
+        height: height,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [t.accentSoft, t.card, t.accentSoft],
+            stops: const [0, 0.55, 1],
+          ),
+        ),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(painter: _BannerPainter(t.primary)),
+            ),
+            // 图标严格水平居中：Align topCenter 占满画布宽，
+            // 不靠 Column 收缩宽度（旧版 Stack 默认左上对齐导致偏心）。
+            Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(top: iconTop),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(28),
+                    boxShadow: [
+                      BoxShadow(
+                        color: t.primary.withValues(alpha: 0.28),
+                        blurRadius: 34,
+                        offset: const Offset(0, 16),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 24),
-                  Center(
-                    child: Text(
-                      '清聆 · 让音乐库更干净',
-                      style: TextStyle(fontSize: 10, color: scheme.outline),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(28),
+                    child: Image.asset(
+                      'assets/app_icon.png',
+                      width: iconSize,
+                      height: iconSize,
+                      fit: BoxFit.cover,
                     ),
                   ),
-                ],
+                ),
+              ),
+            ),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 18),
+                child: Text(
+                  version.isEmpty ? '版本 …' : '版本 $version',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: t.text,
+                  ),
+                ),
               ),
             ),
           ],
@@ -248,77 +341,56 @@ class _AboutScreenState extends State<AboutScreen> {
   }
 }
 
-/// 关于页入口卡片：扁平白卡，1px 细边框，16px 圆角，行间细分隔线。
-class _AboutCard extends StatelessWidget {
-  final List<Widget> children;
-
-  const _AboutCard({required this.children});
-
+class _BannerPainter extends CustomPainter {
+  const _BannerPainter(this.accent);
+  final Color accent;
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final divided = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0) {
-        divided.add(
-          Divider(
-            height: 1,
-            thickness: 1,
-            indent: 14,
-            endIndent: 14,
-            color: scheme.outlineVariant.withValues(alpha: 0.5),
-          ),
-        );
-      }
-      divided.add(children[i]);
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width - 40, -24);
+    for (final (r, w, a) in [(95.0, 26.0, 0.16), (58.0, 18.0, 0.22)]) {
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = w
+          ..color = accent.withValues(alpha: a),
+      );
     }
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border.all(color: scheme.outlineVariant, width: 1),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(mainAxisSize: MainAxisSize.min, children: divided),
+    // 波浪：波谷（最低点）严格落在画布水平中心，与图标中心同 x；
+    // y = troughY - amp*(1-cos(2π(x-cx)/period))，中心处 y=troughY 最低，
+    // 两侧对称升起，像托住坐在波谷里的图标。
+    void wave(double troughY, Color color, double amp) {
+      final cx = size.width / 2;
+      final period = size.width * 1.5;
+      final path = Path();
+      for (var x = -10.0; x <= size.width + 10; x += 4) {
+        final y =
+            troughY - amp * (1 - cos(6.283185307179586 * (x - cx) / period));
+        if (x == -10.0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5
+          ..strokeCap = StrokeCap.round
+          ..color = color,
+      );
+    }
+
+    wave(_AboutBanner.troughY, accent.withValues(alpha: 0.35), 20);
+    wave(
+      _AboutBanner.troughY + 14,
+      const Color(0xFFFDC44A).withValues(alpha: 0.75),
+      16,
     );
   }
-}
-
-/// 关于页入口行：14px 加粗黑字 + 右箭头（或指定的 trailing）。
-class _AboutRow extends StatelessWidget {
-  final String title;
-  final VoidCallback onTap;
-  final Widget? trailing;
-
-  const _AboutRow({required this.title, required this.onTap, this.trailing});
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            trailing ??
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: scheme.outline,
-                  size: 18,
-                ),
-          ],
-        ),
-      ),
-    );
-  }
+  bool shouldRepaint(_BannerPainter old) => old.accent != accent;
 }

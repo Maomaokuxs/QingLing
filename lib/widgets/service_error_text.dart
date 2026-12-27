@@ -4,8 +4,8 @@ import '../services/service_error.dart';
 /// 收回前服务层文案逐字一致。
 String serviceErrorText(ServiceError error) {
   return switch (error.code) {
-    ServiceErrorCode.audioPermissionDenied =>
-      '未授予音频读取权限，请在系统设置中允许"音乐与音频"权限',
+    ServiceErrorCode.audioPermissionDenied => '未授予音频读取权限，请在系统设置中允许"音乐与音频"权限',
+    ServiceErrorCode.scanIncomplete => '扫描不完整（有目录读不了或文件批量失败），已保留上次完整结果',
     ServiceErrorCode.backupWriteFailed => '写入备份文件失败',
     ServiceErrorCode.backupVerifyFailed => '备份文件写入后校验失败',
     ServiceErrorCode.backupReadFailed => '备份文件读取失败',

@@ -2,11 +2,15 @@ package com.qingling.app
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 
 /// 更新通道：原生 HTTP GET、下载 APK（走 HttpURLConnection）、
@@ -14,6 +18,10 @@ import java.net.URL
 internal class UpdateChannel(private val activity: Activity) {
     private var channel: MethodChannel? = null
     @Volatile private var downloadCancelled = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /// 通道回调必须回主线程，后台线程直调 invokeMethod/result 不可靠。
+    private fun onMain(block: () -> Unit) = mainHandler.post(block)
 
     fun register(messenger: BinaryMessenger) {
         val ch = MethodChannel(messenger, NativeChannels.UPDATE)
@@ -24,7 +32,12 @@ internal class UpdateChannel(private val activity: Activity) {
                 val destPath = call.argument<String>("destPath")
                 if (url != null && destPath != null) {
                     downloadCancelled = false
-                    downloadFile(url, destPath, result)
+                    downloadFile(
+                        url, destPath,
+                        call.argument<String>("proxyHost"),
+                        call.argument<Int>("proxyPort"),
+                        result,
+                    )
                 } else {
                     result.error("ARG_ERROR", "url/destPath null", null)
                 }
@@ -35,7 +48,13 @@ internal class UpdateChannel(private val activity: Activity) {
                 val url = call.argument<String>("url")
                 val followRedirects = call.argument<Boolean>("followRedirects") ?: true
                 if (url != null) {
-                    httpGet(url, followRedirects, result)
+                    httpGet(
+                        url, followRedirects,
+                        call.argument<Int>("timeoutMs") ?: 6000,
+                        call.argument<String>("proxyHost"),
+                        call.argument<Int>("proxyPort"),
+                        result,
+                    )
                 } else {
                     result.error("ARG_ERROR", "url null", null)
                 }
@@ -79,13 +98,30 @@ internal class UpdateChannel(private val activity: Activity) {
     /// [followRedirects] 为 false 时不跟随重定向，返回 Location 供上层取 tag。
     /// 返回 map：status（Int）、location（String?）、body（String?）。
     /// 网络异常时 result.error("HTTP_ERROR", "异常类名: 信息", null)。
-    private fun httpGet(url: String, followRedirects: Boolean, result: MethodChannel.Result) {
+    private fun openConn(
+        url: String, proxyHost: String?, proxyPort: Int?,
+    ): java.net.HttpURLConnection {
+        // 显式代理时不走系统路由/TUN，TUN 假活时这是另一条路。
+        return if (proxyHost != null && proxyPort != null) {
+            URL(url).openConnection(
+                Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort)),
+            ) as java.net.HttpURLConnection
+        } else {
+            URL(url).openConnection() as java.net.HttpURLConnection
+        }
+    }
+
+    private fun httpGet(
+        url: String, followRedirects: Boolean, timeoutMs: Int,
+        proxyHost: String?, proxyPort: Int?,
+        result: MethodChannel.Result,
+    ) {
         Thread {
             try {
-                val conn = URL(url).openConnection() as java.net.HttpURLConnection
+                val conn = openConn(url, proxyHost, proxyPort)
                 conn.instanceFollowRedirects = followRedirects
-                conn.connectTimeout = 10000
-                conn.readTimeout = 10000
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
                 conn.setRequestProperty("User-Agent", "QingLing")
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
                 conn.requestMethod = "GET"
@@ -98,9 +134,9 @@ internal class UpdateChannel(private val activity: Activity) {
                 out["status"] = status
                 out["location"] = location
                 out["body"] = body
-                result.success(out)
+                onMain { result.success(out) }
             } catch (e: Exception) {
-                result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null)
+                onMain { result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null) }
             }
         }.start()
     }
@@ -109,10 +145,14 @@ internal class UpdateChannel(private val activity: Activity) {
     /// 进度经本通道回推 Dart（downloadProgress：received/total 字节，
     /// total 为 -1 表示未知）；取消由 cancelDownload 置标志位，中断后删残文件。
     /// 成功返回 destPath，失败 result.error。
-    private fun downloadFile(url: String, destPath: String, result: MethodChannel.Result) {
+    private fun downloadFile(
+        url: String, destPath: String,
+        proxyHost: String?, proxyPort: Int?,
+        result: MethodChannel.Result,
+    ) {
         Thread {
             try {
-                val conn = URL(url).openConnection() as java.net.HttpURLConnection
+                val conn = openConn(url, proxyHost, proxyPort)
                 conn.instanceFollowRedirects = true
                 conn.connectTimeout = 10000
                 conn.readTimeout = 30000
@@ -121,12 +161,13 @@ internal class UpdateChannel(private val activity: Activity) {
                 val status = conn.responseCode
                 if (status != 200) {
                     conn.disconnect()
-                    result.error("HTTP_ERROR", "下载失败：HTTP $status", null)
+                    onMain { result.error("HTTP_ERROR", "下载失败：HTTP $status", null) }
                     return@Thread
                 }
                 val total = conn.contentLengthLong
                 val outFile = File(destPath)
                 var received = 0L
+                var lastProgress = 0L
                 conn.inputStream.use { input ->
                     outFile.outputStream().use { output ->
                         val buf = ByteArray(8192)
@@ -136,22 +177,30 @@ internal class UpdateChannel(private val activity: Activity) {
                                 output.close()
                                 outFile.delete()
                                 conn.disconnect()
-                                result.error("CANCELLED", "已取消", null)
+                                onMain { result.error("CANCELLED", "已取消", null) }
                                 return@Thread
                             }
                             output.write(buf, 0, n)
                             received += n
-                            channel?.invokeMethod(
-                                "downloadProgress",
-                                mapOf("received" to received, "total" to total),
-                            )
+                            // 进度节流：每 256KB 或下完才回推，避免通道洪泛。
+                            if (received - lastProgress >= 262144 ||
+                                received == total) {
+                                lastProgress = received
+                                val r = received
+                                onMain {
+                                    channel?.invokeMethod(
+                                        "downloadProgress",
+                                        mapOf("received" to r, "total" to total),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 conn.disconnect()
-                result.success(destPath)
+                onMain { result.success(destPath) }
             } catch (e: Exception) {
-                result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null)
+                onMain { result.error("HTTP_ERROR", "${e.javaClass.simpleName}: ${e.message}", null) }
             }
         }.start()
     }

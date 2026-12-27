@@ -22,8 +22,9 @@ import 'app_log.dart';
 class ScanCache {
   static const _fileName = 'scan_cache.json';
 
-  /// 保存：分组结果 + 本次扫描的全部文件清单。
-  static Future<void> save({
+  /// 保存：分组结果 + 本次扫描的全部文件清单，即盖完整章。
+  /// 返回是否写成功：写失败不算盖章，调用方不得替换当前结果。
+  static Future<bool> save({
     required List<DuplicateGroup> groups,
     required Map<String, Set<String>> selections,
     required String scopeKey,
@@ -33,24 +34,32 @@ class ScanCache {
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
-      await f.writeAsString(jsonEncode({
-        'savedAt': DateTime.now().toIso8601String(),
-        'scopeKey': scopeKey,
-        // 分组逻辑版本：加载时对不上即失效（见类文档）
-        'groupingVersion': SimilarityService.groupingVersion,
-        'totalSongs': totalSongs,
-        'groups': [for (final g in groups) g.toJson()],
-        'selections': {
-          for (final e in selections.entries) e.key: e.value.toList(),
-        },
-        // 全部文件清单：增量 diff 用。存完整 SongFile（不只是
-        // path/mtime/size），这样原生扫描跳过未变文件时，Dart 层能
-        // 直接用缓存里的 SongFile，不用再读一遍元数据。
-        'allFiles': [for (final s in allSongs) s.toJson()],
-      }));
+      // 原子写：先写临时文件再改名。写一半被杀进程只坏临时文件，
+      // 上次完整扫描的缓存（完整章）不受影响。
+      final tmp = File('${dir.path}/$_fileName.tmp');
+      await tmp.writeAsString(
+        jsonEncode({
+          'savedAt': DateTime.now().toIso8601String(),
+          'scopeKey': scopeKey,
+          // 分组逻辑版本：加载时对不上即失效（见类文档）
+          'groupingVersion': SimilarityService.groupingVersion,
+          'totalSongs': totalSongs,
+          'groups': [for (final g in groups) g.toJson()],
+          'selections': {
+            for (final e in selections.entries) e.key: e.value.toList(),
+          },
+          // 全部文件清单：增量 diff 用。存完整 SongFile（不只是
+          // path/mtime/size），这样原生扫描跳过未变文件时，Dart 层能
+          // 直接用缓存里的 SongFile，不用再读一遍元数据。
+          'allFiles': [for (final s in allSongs) s.toJson()],
+        }),
+      );
+      await tmp.rename(f.path);
       await CacheService.enforceTotalLimit();
-    } catch (e) { AppLog.warn('scan_cache error', e);
-      // 缓存失败不影响主流程
+      return true;
+    } catch (e) {
+      AppLog.warn('scan_cache error', e);
+      return false;
     }
   }
 
@@ -60,19 +69,29 @@ class ScanCache {
     return raw['groupingVersion'] == SimilarityService.groupingVersion;
   }
 
-  /// 加载：scopeKey 不符 / 分组版本不符 / 解析失败 /
+  /// 加载并验完整章：scopeKey 不符 / 分组版本不符 / 解析失败 /
   /// 旧格式（allFiles 只有 path/mtime/size、无完整 SongFile）→ null，
-  /// 走全量扫描。
-  static Future<ScanCacheData?> load(String scopeKey) async {
+  /// 走全局扫描。章只在完整跑完的扫描保存时盖，取消/失败的半成品
+  /// 从不写缓存，所以能读到的必是某次完整扫描的结果。
+  static Future<ScanCacheData?> load(String scopeKey) =>
+      _load(requireScopeKey: scopeKey);
+
+  /// 不验章加载：只供启动恢复曲库列表。改开关后章对不上，
+  /// 曲库也不能变空——先用上次完整结果顶着，标记待重扫。
+  static Future<ScanCacheData?> loadAny() => _load();
+
+  static Future<ScanCacheData?> _load({String? requireScopeKey}) async {
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return null;
       final raw = jsonDecode(await f.readAsString());
       if (raw is! Map<String, dynamic>) return null;
-      if (raw['scopeKey'] != scopeKey) return null;
-      // 分组逻辑改过（或旧缓存无版本号）→ 缓存失效，全量重扫
-      if (!isGroupingVersionCurrent(raw)) return null;
+      if (requireScopeKey != null) {
+        if (raw['scopeKey'] != requireScopeKey) return null;
+        // 分组逻辑改过（或旧缓存无版本号）→ 章失效，全局重扫
+        if (!isGroupingVersionCurrent(raw)) return null;
+      }
       final allFilesRaw = raw['allFiles'];
       if (allFilesRaw is! List) return null; // 旧格式，无文件清单
       final allFiles = <SongFile>[];
@@ -83,16 +102,20 @@ class ScanCache {
         if (m['title'] is! String || m['durationMs'] is! num) return null;
         try {
           allFiles.add(SongFile.fromJson(m));
-        } catch (e) { AppLog.warn('scan_cache error', e);
+        } catch (e) {
+          AppLog.warn('scan_cache error', e);
           return null;
         }
       }
       final groups = <DuplicateGroup>[];
       for (final gj in (raw['groups'] as List? ?? [])) {
         try {
-          groups.add(DuplicateGroup.fromJson(
-              Map<String, dynamic>.from(gj as Map)));
-        } catch (e) { AppLog.warn('scan_cache ignored error', e); }
+          groups.add(
+            DuplicateGroup.fromJson(Map<String, dynamic>.from(gj as Map)),
+          );
+        } catch (e) {
+          AppLog.warn('scan_cache ignored error', e);
+        }
       }
       final selections = <String, Set<String>>{};
       final selRaw = raw['selections'];
@@ -106,10 +129,14 @@ class ScanCache {
         selections: selections,
         totalSongs: (raw['totalSongs'] as int?) ?? 0,
         savedAt:
-            DateTime.tryParse(raw['savedAt'] as String? ?? '') ?? DateTime.now(),
+            DateTime.tryParse(raw['savedAt'] as String? ?? '') ??
+            DateTime.now(),
         allFiles: allFiles,
+        scopeKey: (raw['scopeKey'] as String?) ?? '',
+        groupingVersion: (raw['groupingVersion'] as int?) ?? 0,
       );
-    } catch (e) { AppLog.warn('scan_cache error', e);
+    } catch (e) {
+      AppLog.warn('scan_cache error', e);
       return null;
     }
   }
@@ -159,13 +186,15 @@ class ScanCache {
         fresh.add(f);
       }
       if (fresh.length < 2) continue;
-      result.add(DuplicateGroup(
-        key: grp.key,
-        songs: fresh,
-        displayTitle: grp.displayTitle,
-        reason: grp.reason,
-        noAutoSelect: grp.noAutoSelect,
-      ));
+      result.add(
+        DuplicateGroup(
+          key: grp.key,
+          songs: fresh,
+          displayTitle: grp.displayTitle,
+          reason: grp.reason,
+          noAutoSelect: grp.noAutoSelect,
+        ),
+      );
     }
     return result;
   }
@@ -179,11 +208,18 @@ class ScanCacheData {
 
   /// 全部文件清单（完整 SongFile）：增量 diff 与原生跳读共用。
   final List<SongFile> allFiles;
+
+  /// 完整章内容：保存时的扫描范围指纹与分组版本，
+  /// 与 [savedAt]（完成时间）一起构成完整扫描的凭据。
+  final String scopeKey;
+  final int groupingVersion;
   ScanCacheData({
     required this.groups,
     required this.selections,
     required this.totalSongs,
     required this.savedAt,
     required this.allFiles,
+    this.scopeKey = '',
+    this.groupingVersion = 0,
   });
 }

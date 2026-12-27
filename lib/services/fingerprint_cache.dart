@@ -4,10 +4,10 @@ import 'dart:io';
 import 'cache_service.dart';
 import 'app_log.dart';
 
-/// 指纹缓存：path -> {mtime, fp}。
+/// 分层指纹缓存：path -> {mtime, size, coarse, full}。
 ///
-/// 文件内容哈希与文件路径+修改时间绑定：mtime 未变则上次算出的指纹
-/// 一定有效，直接复用，避免每次扫描重算几千个文件的哈希。
+/// 粗筛与全哈希都按路径+mtime+大小绑定：文件未变零重算，
+/// 局部扫描只算变化文件。旧格式（只有 fp）自然失效重算一次。
 class FingerprintCache {
   static const _fileName = 'fingerprint_cache.json';
   static const _maxEntries = CacheService.maxEntriesPerCache;
@@ -29,30 +29,53 @@ class FingerprintCache {
             if (v is Map<String, dynamic>) {
               c._entries[k] = _Entry(
                 v['mtime'] as int? ?? 0,
-                v['fp'] as String? ?? '',
+                v['size'] as int? ?? 0,
+                v['coarse'] as String? ?? '',
+                v['full'] as String? ?? '',
               );
             }
           });
         }
       }
-    } catch (e) { AppLog.warn('fingerprint_cache error', e);
+    } catch (e) {
+      AppLog.warn('fingerprint_cache error', e);
       // 缓存损坏就丢弃重建，不影响主流程
     }
     return c;
   }
 
-  /// 命中返回指纹；mtime 对不上/无记录时返回 null。
-  /// mtime 由调用方从 MediaStore DATE_MODIFIED 传入（秒），
-  /// 不再 FileStat 走直接路径（scoped storage 下可能无权限导致缓存永不命中）。
-  String? lookup(String path, int mtime) {
+  _Entry? _valid(String path, int mtime, int size) {
     final e = _entries[path];
-    if (e == null || e.fp.isEmpty) return null;
-    return mtime == e.mtime ? e.fp : null;
+    if (e == null) return null;
+    // mtime 由调用方从 MediaStore DATE_MODIFIED 传入（秒），
+    // 不再 FileStat 走直接路径（scoped storage 下可能无权限）。
+    // size 一并校验：同秒内改文件 mtime 不变时靠大小兜底。
+    return (mtime == e.mtime && size == e.size) ? e : null;
   }
 
-  void store(String path, int mtime, String fp) {
-    if (fp.isEmpty) return;
-    _entries[path] = _Entry(mtime, fp);
+  /// 粗筛命中返回指纹；未命中返回 null。
+  String? lookupCoarse(String path, int mtime, int size) {
+    final e = _valid(path, mtime, size);
+    return (e == null || e.coarse.isEmpty) ? null : e.coarse;
+  }
+
+  /// 全哈希命中返回哈希；未命中返回 null。
+  String? lookupFull(String path, int mtime, int size) {
+    final e = _valid(path, mtime, size);
+    return (e == null || e.full.isEmpty) ? null : e.full;
+  }
+
+  void storeCoarse(String path, int mtime, int size, String coarse) {
+    if (coarse.isEmpty) return;
+    final old = _valid(path, mtime, size);
+    _entries[path] = _Entry(mtime, size, coarse, old?.full ?? '');
+    _dirty = true;
+  }
+
+  void storeFull(String path, int mtime, int size, String full) {
+    if (full.isEmpty) return;
+    final old = _valid(path, mtime, size);
+    _entries[path] = _Entry(mtime, size, old?.coarse ?? '', full);
     _dirty = true;
   }
 
@@ -65,11 +88,23 @@ class FingerprintCache {
       }
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
-      await f.writeAsString(jsonEncode({
-        for (final e in list) e.key: {'mtime': e.value.mtime, 'fp': e.value.fp},
-      }));
+      // 原子写：写一半被杀只坏临时文件
+      final tmp = File('${dir.path}/$_fileName.tmp');
+      await tmp.writeAsString(
+        jsonEncode({
+          for (final e in list)
+            e.key: {
+              'mtime': e.value.mtime,
+              'size': e.value.size,
+              'coarse': e.value.coarse,
+              'full': e.value.full,
+            },
+        }),
+      );
+      await tmp.rename(f.path);
       _dirty = false;
-    } catch (e) { AppLog.warn('fingerprint_cache error', e);
+    } catch (e) {
+      AppLog.warn('fingerprint_cache error', e);
       // ignore
     }
   }
@@ -77,6 +112,8 @@ class FingerprintCache {
 
 class _Entry {
   final int mtime;
-  final String fp;
-  _Entry(this.mtime, this.fp);
+  final int size;
+  final String coarse;
+  final String full;
+  _Entry(this.mtime, this.size, this.coarse, this.full);
 }

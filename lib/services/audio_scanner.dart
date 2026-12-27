@@ -6,8 +6,38 @@ import 'app_log.dart';
 import 'native_channels.dart';
 import 'service_error.dart';
 
-class AudioScanner {
+/// 一轮原生扫描的结果与完整性计数。
+///
+/// 盖完整章的判定在协调器：遍历走完、无目录读不了被跳过、
+/// 每个发现文件都有结果（读到/明确过滤/失败计数）。
+class ScanAllResult {
+  final List<SongFile> songs;
 
+  /// 遍历发现的音频文件总数。
+  final int discovered;
+
+  /// 读不了被跳过的目录数（隐藏/Android/.nomedia 明确跳过不计）。
+  final int unreadableDirs;
+
+  /// 读失败跳过的文件数（单个损坏可跳过计数，超阈值不盖章）。
+  final int failedFiles;
+
+  /// 明确过滤掉的文件数（无时长/短音频/扩展名/范围外）。
+  final int filtered;
+
+  const ScanAllResult(
+    this.songs, {
+    int? discovered,
+    this.unreadableDirs = 0,
+    this.failedFiles = 0,
+    this.filtered = 0,
+  }) : discovered = discovered ?? songs.length;
+
+  /// 每个发现文件是否都有结果：读到 + 过滤 + 失败 = 发现总数。
+  bool get accounted => songs.length + filtered + failedFiles == discovered;
+}
+
+class AudioScanner {
   /// 短音频纳入判定：无时长永不纳入；30 秒以下仅开关打开时纳入。
   static bool shouldIncludeDuration(int durationMs, bool includeShort) =>
       durationMs > 0 && (includeShort || durationMs >= 30000);
@@ -20,11 +50,11 @@ class AudioScanner {
   /// （带 cached: true），这里直接用缓存的 SongFile，省掉十几秒。
   /// [onMediaProgress]：原生媒体扫描进度回调（阶段，0~1 的媒体扫描进度，
   /// 已处理数，总数）。阶段 walk=遍历目录（占大头），meta=读元数据。
-  Future<List<SongFile>> scanAll({
+  Future<ScanAllResult> scanAll({
     bool includeShort = false,
     Map<String, SongFile>? cachedSongs,
     void Function(String stage, double fraction, int processed, int total)?
-        onMediaProgress,
+    onMediaProgress,
   }) async {
     // 1. 请求权限 - 适配 Android 13+ READ_MEDIA_AUDIO 与旧版 READ_EXTERNAL_STORAGE
     Permission perm = Permission.audio;
@@ -54,8 +84,9 @@ class AudioScanner {
           final stage = (args['stage'] as String?) ?? 'meta';
           final processed = (args['processed'] as num?)?.toInt() ?? 0;
           final total = (args['total'] as num?)?.toInt() ?? 0;
-          final fraction =
-              total <= 0 ? 0.0 : (processed / total).clamp(0.0, 1.0);
+          final fraction = total <= 0
+              ? 0.0
+              : (processed / total).clamp(0.0, 1.0);
           onMediaProgress(stage, fraction, processed, total);
         }
         return null;
@@ -66,6 +97,9 @@ class AudioScanner {
     // MediaStore 经常漏索引文件（经 MTP/adb 拷入的 (1)~(5) 副本），文件在磁盘上
     // 就一定能扫到。失败时回退到 MediaStore 查询。
     late final List<dynamic> raw;
+    var discovered = 0;
+    var unreadableDirs = 0;
+    var failedFiles = 0;
     try {
       final dirs = SettingsService.scanAllDirsNotifier.value
           ? <String>[]
@@ -78,14 +112,23 @@ class AudioScanner {
           cached[e.key] = [e.value.dateModified, e.value.sizeBytes];
         }
       }
-      raw = await ScanChannel.channel.invokeMethod('querySongsFromFs', {
+      final res = await ScanChannel.channel.invokeMethod('querySongsFromFs', {
         'dirs': dirs,
         'cached': cached,
         'expectedTotal': cachedSongs?.length ?? 0,
       });
-    } catch (e) { AppLog.warn('audio_scanner error', e);
-      // 回退：MediaStore 查询
+      final m = Map<String, dynamic>.from(res as Map);
+      raw = (m['songs'] as List?) ?? const [];
+      discovered = (m['discovered'] as num?)?.toInt() ?? raw.length;
+      unreadableDirs = (m['unreadableDirs'] as num?)?.toInt() ?? 0;
+      failedFiles = (m['failedFiles'] as num?)?.toInt() ?? 0;
+    } catch (e) {
+      AppLog.warn('audio_scanner error', e);
+      // 回退：MediaStore 查询。回退路径无法证明遍历完整，
+      // 记一个不可读目录使本轮不盖章、不覆盖上次完整结果。
       raw = await ScanChannel.channel.invokeMethod('querySongs');
+      discovered = raw.length;
+      unreadableDirs = 1;
     } finally {
       // 进度回调只在本次扫描内有效，避免旧 handler 残留
       if (onMediaProgress != null) {
@@ -93,19 +136,30 @@ class AudioScanner {
       }
     }
     final result = <SongFile>[];
+    var filtered = 0;
     for (final item in raw) {
       final m = Map<String, dynamic>.from(item as Map);
       final String path = (m['path'] as String?) ?? '';
-      if (path.isEmpty) continue;
+      if (path.isEmpty) {
+        failedFiles++;
+        continue;
+      }
       // 原生跳过的文件：直接用缓存的 SongFile
       if (m['cached'] == true) {
         final cachedSong = cachedSongs?[path];
-        if (cachedSong != null) result.add(cachedSong);
+        if (cachedSong != null) {
+          result.add(cachedSong);
+        } else {
+          failedFiles++;
+        }
         continue;
       }
       final int duration = (m['duration'] as int?) ?? 0;
-      // 无时长无法分组；短于 30 秒默认不扫，开关打开时也扫
-      if (!shouldIncludeDuration(duration, includeShort)) continue;
+      // 无时长无法分组；短于 30 秒默认不扫，开关打开时也扫（明确过滤）
+      if (!shouldIncludeDuration(duration, includeShort)) {
+        filtered++;
+        continue;
+      }
       final String displayName =
           (m['displayName'] as String?) ?? (m['title'] as String? ?? '');
       final String ext = displayName.contains('.')
@@ -121,9 +175,12 @@ class AudioScanner {
         'wma',
         'opus',
         'aiff',
-        'mp2'
+        'mp2',
       };
-      if (!audioExts.contains(ext)) continue;
+      if (!audioExts.contains(ext)) {
+        filtered++;
+        continue;
+      }
 
       result.add(
         SongFile(
@@ -145,8 +202,20 @@ class AudioScanner {
     }
     // 扫描范围过滤：全部目录 或 仅扫描勾选的目录（前缀匹配）。
     // 文件系统直扫已按目录过滤，这里是 MediaStore 回退路径的保障。
-    if (SettingsService.scanAllDirsNotifier.value) return result;
-    final dirs = SettingsService.scanDirsNotifier.value;
-    return result.where((s) => dirs.any((d) => s.path.startsWith(d))).toList();
+    var songs = result;
+    if (!SettingsService.scanAllDirsNotifier.value) {
+      final dirs = SettingsService.scanDirsNotifier.value;
+      songs = result
+          .where((s) => dirs.any((d) => s.path.startsWith(d)))
+          .toList();
+      filtered += result.length - songs.length;
+    }
+    return ScanAllResult(
+      songs,
+      discovered: discovered,
+      unreadableDirs: unreadableDirs,
+      failedFiles: failedFiles,
+      filtered: filtered,
+    );
   }
 }

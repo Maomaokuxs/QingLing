@@ -9,6 +9,10 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
+import java.io.File
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -66,6 +70,23 @@ internal class ScanChannel(private val activity: Activity) {
                 val path = call.argument<String>("path")
                 if (path != null) {
                     mediaTags(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "coverArt") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                val maxSize = call.argument<Int>("maxSize") ?: 512
+                if (path != null) {
+                    coverArt(id, path, maxSize, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
+            } else if (call.method == "lyricsText") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    lyricsText(id, path, result)
                 } else {
                     result.error("ARG_ERROR", "path null", null)
                 }
@@ -297,12 +318,15 @@ internal class ScanChannel(private val activity: Activity) {
                 }
                 val files = mutableListOf<java.io.File>()
                 val visited = mutableSetOf<String>()
+                // 完整性计数：目录读不了/文件失败都要计数回传，
+                // Dart 层据此判定本轮能不能盖完整章
+                val stats = ScanStats()
                 // 遍历中每发现 50 个音频文件上报一次（分母用上次扫描总数估算）。
                 // 间隔不能太大：总数 3187 时若每 200 报一次，3000 之后
                 // 要到 3200 才再报、永远到不了，看着像卡在 3000。
                 var found = 0
                 for (root in roots) {
-                    collectAudioFiles(java.io.File(root), files, visited) {
+                    collectAudioFiles(java.io.File(root), files, visited, stats, isRoot = true) {
                         found++
                         if (found % 50 == 0) {
                             reportProgress("walk", found, expectedTotal)
@@ -312,6 +336,7 @@ internal class ScanChannel(private val activity: Activity) {
                 val total = files.size
                 reportProgress("walk", total, total)
                 val list = mutableListOf<Map<String, Any>>()
+                var failedFiles = 0
                 var processed = 0
                 for (f in files) {
                     try {
@@ -327,7 +352,8 @@ internal class ScanChannel(private val activity: Activity) {
                             list.add(metadataForFile(f))
                         }
                     } catch (_: Exception) {
-                        // 单个文件失败不影响整体
+                        // 单个文件损坏可跳过，但计数：超阈值 Dart 层不盖章
+                        failedFiles++
                     }
                     processed++
                     // 每 50 首上报一次，末尾必报
@@ -335,7 +361,14 @@ internal class ScanChannel(private val activity: Activity) {
                         reportProgress("meta", processed, total)
                     }
                 }
-                result.success(list)
+                result.success(
+                    mapOf(
+                        "songs" to list,
+                        "discovered" to total,
+                        "unreadableDirs" to stats.unreadableDirs,
+                        "failedFiles" to failedFiles + stats.failedFiles
+                    )
+                )
             } catch (e: Exception) {
                 result.error("FS_QUERY_ERROR", e.message, null)
             }
@@ -345,26 +378,44 @@ internal class ScanChannel(private val activity: Activity) {
     /// 递归收集音频文件。跳过隐藏目录、Android/ 目录（应用私有数据，
     /// 无权访问且无音乐），用 canonical 路径去重防符号链接循环。
     /// 每发现一个音频文件调一次 [onFound]（供遍历进度上报）。
+    /// 遍历完整性计数：读不了的目录与失败文件。
+    /// 隐藏/Android/.nomedia/已访问是明确跳过，不计数。
+    private class ScanStats {
+        var unreadableDirs = 0
+        var failedFiles = 0
+    }
+
     private fun collectAudioFiles(
         dir: java.io.File,
         out: MutableList<java.io.File>,
         visited: MutableSet<String>,
+        stats: ScanStats,
+        isRoot: Boolean = false,
         onFound: () -> Unit = {}
     ) {
         try {
-            if (!dir.exists() || !dir.isDirectory) return
+            if (!dir.exists() || !dir.isDirectory) {
+                // 扫描根不存在/不是目录：遍历没走完，不完整
+                if (isRoot) stats.unreadableDirs++
+                return
+            }
             val canon = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
             if (!visited.add(canon)) return
             // 带 .nomedia 的目录不扫（数据目录回收站等，避免删掉的歌被扫回来）
             if (java.io.File(dir, ".nomedia").exists()) return
-            val list = dir.listFiles() ?: return
+            val list = dir.listFiles()
+            if (list == null) {
+                // 目录存在却读不了（权限等）：被跳过，不完整
+                stats.unreadableDirs++
+                return
+            }
             for (f in list) {
                 try {
                     if (f.isDirectory) {
                         val name = f.name
                         if (name.startsWith(".")) continue
                         if (name == "Android") continue
-                        collectAudioFiles(f, out, visited, onFound)
+                        collectAudioFiles(f, out, visited, stats, onFound = onFound)
                     } else if (f.isFile) {
                         val lower = f.name.lowercase()
                         if (fsAudioExts.any { lower.endsWith(".$it") }) {
@@ -373,9 +424,11 @@ internal class ScanChannel(private val activity: Activity) {
                         }
                     }
                 } catch (_: Exception) {
+                    stats.failedFiles++
                 }
             }
         } catch (_: Exception) {
+            stats.unreadableDirs++
         }
     }
 
@@ -803,6 +856,299 @@ internal class ScanChannel(private val activity: Activity) {
             }
         } catch (_: Exception) { }
         return mapOf("hasCover" to hasCover, "hasLyrics" to hasLyrics)
+    }
+
+    /// 读取封面图字节：内嵌图优先，其次同目录 cover/folder 图。
+    /// 缩到 maxSize 内转 JPEG，避免大图过通道。无封面返回 null。
+    private fun coverArt(id: Long, path: String, maxSize: Int, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doCoverArt(id, path, maxSize.coerceIn(64, 1024)))
+            } catch (e: Exception) {
+                result.success(null)
+            }
+        }.start()
+    }
+
+    private fun doCoverArt(id: Long, path: String, maxSize: Int): ByteArray? {
+        var raw: ByteArray? = null
+        try {
+            val pfd = openAudioFdById(id) ?: openAudioFd(path)
+            if (pfd != null) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(pfd.fileDescriptor)
+                    raw = mmr.embeddedPicture
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                    try { pfd.close() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) { }
+        if (raw == null) {
+            // 同目录封面图（cover.jpg / folder.png 等常见命名）
+            try {
+                val dir = File(path).parentFile
+                if (dir != null) {
+                    for (name in listOf("cover.jpg", "cover.png", "folder.jpg",
+                            "folder.png", "album.jpg", "album.png", "front.jpg")) {
+                        val f = File(dir, name)
+                        if (f.isFile && f.length() in 1..20_000_000) {
+                            raw = f.readBytes(); break
+                        }
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        val bytes = raw ?: return null
+        // 解码缩图：先读尺寸算采样率，再转 JPEG
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxSize &&
+               bounds.outHeight / (sample * 2) >= maxSize) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: return null
+        val scale = maxSize.toFloat() / maxOf(bmp.width, bmp.height)
+        val out = if (scale < 1f) Bitmap.createScaledBitmap(
+            bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+            (bmp.height * scale).toInt().coerceAtLeast(1), true) else bmp
+        val bos = ByteArrayOutputStream()
+        out.compress(Bitmap.CompressFormat.JPEG, 85, bos)
+        if (out !== bmp) out.recycle()
+        bmp.recycle()
+        return bos.toByteArray()
+    }
+
+
+    /// 歌词文本：同目录同名 .lrc 优先，其次内嵌歌词
+    /// （MP3 ID3 USLT / FLAC Vorbis LYRICS / M4A ©lyr）。
+    /// 无歌词返回 null。跑在后台线程，日志不记歌词内容。
+    private fun lyricsText(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doLyricsText(id, path))
+            } catch (e: Exception) {
+                result.success(null)
+            }
+        }.start()
+    }
+
+    /// 歌词文件名模糊匹配分：归一（去符号空格、转小写）后相等最高，
+    /// 互为前缀次之（短边至少 4 字符防误配），其余 0。
+    private fun lrcMatchScore(audioBase: String, lrcBase: String): Int {
+        fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+        val a = norm(audioBase)
+        val l = norm(lrcBase)
+        if (a.isEmpty() || l.isEmpty()) return 0
+        if (a == l) return 1000 + l.length
+        val short = minOf(a.length, l.length)
+        if (short >= 4 && (a.startsWith(l) || l.startsWith(a))) return short
+        return 0
+    }
+
+    private fun doLyricsText(id: Long, path: String): String? {
+        // 1. 同目录 .lrc：先同名，再模糊匹配（音频名带 _320k/_假无损
+        // 等后缀、歌词名与音频名符号差异如 & 与 _，归一后互为前缀）。
+        try {
+            val audio = File(path)
+            val dir = audio.parentFile
+            val base = audio.nameWithoutExtension
+            val exact = listOf(File(dir, "$base.lrc"), File(dir, "$base.LRC"))
+            val fuzzy = dir?.listFiles()
+                ?.filter { it.isFile && it.extension.equals("lrc", true) }
+                ?.map { it to lrcMatchScore(base, it.nameWithoutExtension) }
+                ?.filter { it.second > 0 }
+                ?.sortedByDescending { it.second }
+                ?.map { it.first }
+                ?: emptyList()
+            for (f in exact + fuzzy) {
+                if (f.isFile && f.length() in 1..2_000_000) {
+                    val text = try { decodeText(f.readBytes()) } catch (_: Exception) { null }
+                    if (!text.isNullOrBlank()) return text
+                }
+            }
+        } catch (_: Exception) { }
+        // 2. 内嵌歌词：读文件头 8MB 内解析标签
+        return try {
+            val bytes = readHeadBytes(id, path, 8 * 1024 * 1024) ?: return null
+            embeddedLyrics(bytes)
+        } catch (_: Exception) { null }
+    }
+
+    private fun decodeText(bytes: ByteArray): String? {
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, Charsets.UTF_16BE)
+        }
+        return try {
+            val dec = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: Exception) {
+            try { String(bytes, charset("GBK")) } catch (_: Exception) { null }
+        }
+    }
+
+    private fun readHeadBytes(id: Long, path: String, max: Int): ByteArray? {
+        val pfd = openAudioFdById(id) ?: openAudioFd(path)
+        if (pfd != null) {
+            try {
+                java.io.FileInputStream(pfd.fileDescriptor).use { input ->
+                    val buf = ByteArray(max)
+                    var off = 0
+                    while (off < max) {
+                        val n = input.read(buf, off, max - off)
+                        if (n < 0) break
+                        off += n
+                    }
+                    return if (off > 0) buf.copyOf(off) else null
+                }
+            } finally {
+                try { pfd.close() } catch (_: Exception) {}
+            }
+        }
+        val f = File(path)
+        if (!f.isFile) return null
+        return f.inputStream().use { it.readNBytes(max) }
+    }
+
+    private fun embeddedLyrics(b: ByteArray): String? {
+        // MP3 ID3v2 USLT
+        if (b.size > 10 && b[0] == 'I'.code.toByte() && b[1] == 'D'.code.toByte() &&
+            b[2] == '3'.code.toByte()) {
+            val major = b[3].toInt() and 0xFF
+            val tagSize = ((b[6].toInt() and 0x7F) shl 21) or
+                ((b[7].toInt() and 0x7F) shl 14) or
+                ((b[8].toInt() and 0x7F) shl 7) or (b[9].toInt() and 0x7F)
+            var pos = 10
+            val end = minOf(b.size, 10 + tagSize)
+            while (pos + 10 <= end) {
+                val frameId = String(b, pos, 4, Charsets.ISO_8859_1)
+                if (!frameId.all { it.isLetterOrDigit() }) break
+                val frameSize = if (major >= 4) {
+                    ((b[pos + 4].toInt() and 0x7F) shl 21) or
+                        ((b[pos + 5].toInt() and 0x7F) shl 14) or
+                        ((b[pos + 6].toInt() and 0x7F) shl 7) or
+                        (b[pos + 7].toInt() and 0x7F)
+                } else {
+                    ((b[pos + 4].toInt() and 0xFF) shl 24) or
+                        ((b[pos + 5].toInt() and 0xFF) shl 16) or
+                        ((b[pos + 6].toInt() and 0xFF) shl 8) or
+                        (b[pos + 7].toInt() and 0xFF)
+                }
+                if (frameSize <= 0 || pos + 10 + frameSize > b.size) break
+                if (frameId == "USLT" && frameSize > 4) {
+                    val enc = b[pos + 10].toInt() and 0xFF
+                    // 跳过语言 3 字节与描述符（以终止符结尾）
+                    var start = pos + 14
+                    val frameEnd = pos + 10 + frameSize
+                    if (enc == 1 || enc == 2) {
+                        while (start + 1 < frameEnd &&
+                            !(b[start].toInt() == 0 && b[start + 1].toInt() == 0)) start += 2
+                        start += 2
+                    } else {
+                        while (start < frameEnd && b[start].toInt() != 0) start++
+                        start++
+                    }
+                    if (start < frameEnd) {
+                        val cs = when (enc) {
+                            0 -> Charsets.ISO_8859_1
+                            1 -> Charsets.UTF_16
+                            2 -> Charsets.UTF_16BE
+                            else -> Charsets.UTF_8
+                        }
+                        val text = String(b, start, frameEnd - start, cs)
+                            .trim('\u0000', ' ', '\n', '\r')
+                        if (text.isNotBlank()) return text
+                    }
+                }
+                pos += 10 + frameSize
+            }
+            return null
+        }
+        // FLAC Vorbis comment LYRICS
+        if (b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "fLaC") {
+            var pos = 4
+            while (pos + 4 <= b.size) {
+                val last = (b[pos].toInt() and 0x80) != 0
+                val type = b[pos].toInt() and 0x7F
+                val len = ((b[pos + 1].toInt() and 0xFF) shl 16) or
+                    ((b[pos + 2].toInt() and 0xFF) shl 8) or
+                    (b[pos + 3].toInt() and 0xFF)
+                val dataStart = pos + 4
+                if (type == 4 && dataStart + len <= b.size) {
+                    var p = dataStart
+                    fun le32(): Int {
+                        val v = (b[p].toInt() and 0xFF) or
+                            ((b[p + 1].toInt() and 0xFF) shl 8) or
+                            ((b[p + 2].toInt() and 0xFF) shl 16) or
+                            ((b[p + 3].toInt() and 0xFF) shl 24)
+                        p += 4; return v
+                    }
+                    val vendorLen = le32(); p += vendorLen
+                    if (p + 4 <= dataStart + len) {
+                        val count = le32()
+                        repeat(count) {
+                            if (p + 4 > dataStart + len) return@repeat
+                            val l = le32()
+                            if (l < 0 || p + l > dataStart + len) return@repeat
+                            val entry = String(b, p, l, Charsets.UTF_8)
+                            p += l
+                            val eq = entry.indexOf('=')
+                            if (eq > 0 && entry.substring(0, eq)
+                                    .equals("LYRICS", ignoreCase = true)) {
+                                val text = entry.substring(eq + 1).trim()
+                                if (text.isNotBlank()) return text
+                            }
+                        }
+                    }
+                }
+                if (last) break
+                pos = dataStart + len
+            }
+            return null
+        }
+        // M4A ©lyr atom（粗扫标记，取 data 原子文本）
+        val marker = byteArrayOf(0xA9.toByte(), 'l'.code.toByte(),
+            'y'.code.toByte(), 'r'.code.toByte())
+        var idx = indexOfBytes(b, marker)
+        if (idx >= 4) {
+            val atomSize = ((b[idx - 4].toInt() and 0xFF) shl 24) or
+                ((b[idx - 3].toInt() and 0xFF) shl 16) or
+                ((b[idx - 2].toInt() and 0xFF) shl 8) or
+                (b[idx - 1].toInt() and 0xFF)
+            val atomEnd = minOf(b.size, idx - 4 + atomSize)
+            val dataMarker = "data".toByteArray(Charsets.ISO_8859_1)
+            val d = indexOfBytes(b, dataMarker, idx, atomEnd)
+            if (d >= 0 && d + 12 < atomEnd) {
+                val text = String(b, d + 12, atomEnd - (d + 12), Charsets.UTF_8)
+                    .trim('\u0000', ' ', '\n', '\r')
+                if (text.isNotBlank()) return text
+            }
+        }
+        return null
+    }
+
+    private fun indexOfBytes(
+        b: ByteArray, needle: ByteArray, from: Int = 0, until: Int = b.size,
+    ): Int {
+        var i = from
+        while (i + needle.size <= until) {
+            var ok = true
+            for (j in needle.indices) if (b[i + j] != needle[j]) { ok = false; break }
+            if (ok) return i
+            i++
+        }
+        return -1
     }
 
     private data class MonoSegment(val samples: FloatArray, val filled: Int, val sampleRate: Int)

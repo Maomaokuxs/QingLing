@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/update_service.dart';
+import '../ui/qingling_ui.dart';
 import 'service_error_text.dart';
 
 /// 新版提示弹窗：版本号 + 更新说明，点「下载更新」后下载 APK 并调系统安装器。
@@ -14,7 +15,7 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
   if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => QDialog(
       title: Text(info.isHotfix ? '此版本已修复' : '发现新版本 ${info.version}'),
       content: SingleChildScrollView(
         child: Text(
@@ -23,14 +24,12 @@ Future<void> showUpdatePrompt(BuildContext context, UpdateInfo info) async {
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c, false),
-          child: const Text('稍后'),
+        QButton(
+          label: '稍后',
+          secondary: true,
+          onTap: () => Navigator.pop(c, false),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(c, true),
-          child: const Text('下载更新'),
-        ),
+        QButton(label: '下载更新', onTap: () => Navigator.pop(c, true)),
       ],
     ),
   );
@@ -49,19 +48,17 @@ Future<void> downloadAndInstallUpdate(
   final sha = await UpdateService.fetchExpectedSha256(info);
   if (!context.mounted) return;
   if (sha.missing) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('此版本无校验文件，无法校验，已取消自动安装，请手动下载'),
-        duration: Duration(seconds: 5),
-      ),
+    qSnack(
+      context,
+      '此版本无校验文件，无法校验，已取消自动安装，请手动下载',
+      duration: Duration(seconds: 5),
     );
     return;
   }
   if (sha.value == null) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-          content: Text(
-              '获取校验文件失败：${sha.error == null ? '' : serviceErrorText(sha.error!)}')),
+    qSnack(
+      context,
+      '获取校验文件失败：${sha.error == null ? '' : serviceErrorText(sha.error!)}',
     );
     return;
   }
@@ -73,25 +70,40 @@ Future<void> downloadAndInstallUpdate(
   var cancelled = false;
   Object? downloadError;
 
-  Future<String> tryDownload(String url) =>
+  Future<String> tryDownload(String url, {bool viaProxy = false}) =>
       UpdateService.downloadApk(url, (received, total) {
         if (total > 0) progressNotifier.value = received / total;
+      }, viaProxy: viaProxy);
+  // 主源失败切镜像源；两源都失败（同走 TUN）再探活本地代理经代理重试。
+  final downloadFuture =
+      () async {
+        // Gitee 镜像优先：github.com 资产直连常被断（unexpected EOF），
+        // API 能通不代表资产能下；镜像直连稳，GitHub 作兜底。
+        final urls = UpdateService.downloadUrlOrder(info);
+        Object? lastError;
+        for (final url in urls) {
+          try {
+            progressNotifier.value = 0;
+            return await tryDownload(url);
+          } catch (e) {
+            lastError = e;
+          }
+        }
+        if (await UpdateService.probeProxy()) {
+          for (final url in urls) {
+            try {
+              progressNotifier.value = 0;
+              return await tryDownload(url, viaProxy: true);
+            } catch (e) {
+              lastError = e;
+            }
+          }
+        }
+        throw lastError ?? StateError('download failed');
+      }().then<String?>((path) => path).catchError((Object e) {
+        downloadError = e;
+        return null;
       });
-  // 主源下载失败自动切镜像源（GitHub 与 Gitee 互为镜像）再试一次。
-  final downloadFuture = () async {
-    try {
-      return await tryDownload(info.apkUrl);
-    } catch (e) {
-      if (info.mirrorApkUrl.isEmpty || info.mirrorApkUrl == info.apkUrl) {
-        rethrow;
-      }
-      progressNotifier.value = 0;
-      return tryDownload(info.mirrorApkUrl);
-    }
-  }().then<String?>((path) => path).catchError((Object e) {
-    downloadError = e;
-    return null;
-  });
 
   final path = await showDialog<String?>(
     context: context,
@@ -105,7 +117,7 @@ Future<void> downloadAndInstallUpdate(
           Navigator.pop(c, p);
         }
       });
-      return AlertDialog(
+      return QDialog(
         title: Text('正在下载 ${info.version}'),
         content: ValueListenableBuilder<double>(
           valueListenable: progressNotifier,
@@ -113,7 +125,7 @@ Future<void> downloadAndInstallUpdate(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              LinearProgressIndicator(value: totalKnown ? p : null),
+              QProgress(value: totalKnown ? p : null),
               const SizedBox(height: 8),
               Text(
                 totalKnown ? '已下载 ${(p * 100).toStringAsFixed(0)}%' : '正在下载…',
@@ -123,14 +135,15 @@ Future<void> downloadAndInstallUpdate(
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () {
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () {
               cancelled = true;
               dialogOpen = false;
               UpdateService.cancelDownload();
               Navigator.pop(c, null);
             },
-            child: const Text('取消'),
           ),
         ],
       );
@@ -140,16 +153,11 @@ Future<void> downloadAndInstallUpdate(
   if (!context.mounted) return;
   if (path == null) {
     if (cancelled) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已取消下载')));
+      qSnack(context, '已取消下载');
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '下载失败：${serviceErrorText(UpdateService.describeDownloadError(downloadError))}',
-          ),
-        ),
+      qSnack(
+        context,
+        '下载失败：${serviceErrorText(UpdateService.describeDownloadError(downloadError))}',
       );
     }
     return;
@@ -157,16 +165,12 @@ Future<void> downloadAndInstallUpdate(
   final okSha = await UpdateService.verifyApkSha256(path, expected);
   if (!context.mounted) return;
   if (!okSha) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('校验不通过，安装包可能损坏，请重新下载')),
-    );
+    qSnack(context, '校验不通过，安装包可能损坏，请重新下载');
     return;
   }
   final installed = await UpdateService.installApk(path);
   if (!context.mounted) return;
   if (!installed) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('无法调起安装，请检查存储权限')));
+    qSnack(context, '无法调起安装，请检查存储权限');
   }
 }

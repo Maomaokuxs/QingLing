@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/duplicate_group.dart';
 import '../services/export_list_service.dart';
 import '../services/share_service.dart';
-import '../widgets/minimal_ui.dart';
+import '../ui/qingling_ui.dart';
 import 'export_list_detail_screen.dart';
 
 /// 导出清单页：设置 → 工具 → 导出清单的唯一入口。
@@ -39,25 +39,20 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
   /// 导出当前清单：本页内选格式，不弹回主页。
   Future<void> _exportCurrent() async {
     if (widget.groups.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('暂无重复清单，请先扫描')));
+      qSnack(context, '暂无重复清单，请先扫描');
       return;
     }
     final fmt = await showDialog<String>(
       context: context,
-      builder: (c) => SimpleDialog(
+      builder: (c) => QDialog(
         title: const Text('导出重复清单'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, 'text'),
-            child: const Text('文本格式（.txt）'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, 'm3u'),
-            child: const Text('播放列表（.m3u）'),
-          ),
-        ],
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QRow(title: '文本格式（.txt）', onTap: () => Navigator.pop(c, 'text')),
+            QRow(title: '播放列表（.m3u）', onTap: () => Navigator.pop(c, 'm3u')),
+          ],
+        ),
       ),
     );
     if (fmt == null || !mounted) return;
@@ -76,20 +71,21 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
   Future<void> _delete(ExportList list) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('删除清单'),
         content: Text(
           '将删除 ${_fmtTime(list.savedAt)} 的清单记录（${list.songs.length} 首），不影响曲库与回收站里的文件',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('删除'),
+          QButton(
+            label: '删除',
+            danger: true,
+            onTap: () => Navigator.pop(c, true),
           ),
         ],
       ),
@@ -114,145 +110,58 @@ class _ExportListsScreenState extends State<ExportListsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final songCount = widget.groups.fold(0, (p, g) => p + g.songs.length);
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 顶栏：返回 + 导出清单（与关于页同款）
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
-              child: Row(
-                children: [
-                  MinimalIconButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: '返回',
-                    size: 38,
-                    iconSize: 19,
-                    onPressed: () => Navigator.pop(context),
+    return QPage(
+      title: '导出清单',
+      child: loading
+          ? const QLoading()
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                QCard(
+                  child: QRow(
+                    leading: const QIconTile(QIcons.share),
+                    title: '导出当前清单',
+                    subtitle: widget.groups.isEmpty
+                        ? '暂无重复清单，请先扫描'
+                        : '${widget.groups.length} 组 · $songCount 首，导出为文本或播放列表并分享，同时保存一条清单记录',
+                    trailing: const QChevron(),
+                    onTap: _exportCurrent,
                   ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '导出清单',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 4,
-                    ),
+                ),
+                const SizedBox(height: 14),
+                QCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const QSection('历史清单'),
+                      if (lists.isEmpty)
+                        const QEmpty('暂无清单\n导出当前清单后，记录会留在这里', icon: QIcons.list)
+                      else
+                        for (final list in lists)
+                          QRow(
+                            leading: const QIconTile(QIcons.list),
+                            title: _fmtTime(list.savedAt),
+                            subtitle:
+                                '${list.source == 'delete' ? '删除备份 · ' : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
+                            trailing: QIconButton(
+                              icon: QIcons.delete,
+                              tooltip: '删除清单',
+                              onTap: () => _delete(list),
+                            ),
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    ExportListDetailScreen(list: list),
+                              ),
+                            ).then((_) => _load()),
+                          ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Expanded(
-              child: loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : ListView(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
-                      children: [
-                        // 导出当前清单入口
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          decoration: BoxDecoration(
-                            color: scheme.surface,
-                            border: Border.all(
-                              color: scheme.outlineVariant,
-                              width: 1,
-                            ),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: ListTile(
-                            onTap: _exportCurrent,
-                            leading: Icon(
-                              Icons.ios_share_rounded,
-                              size: 20,
-                              color: scheme.primary,
-                            ),
-                            title: const Text(
-                              '导出当前清单',
-                              style: TextStyle(fontSize: 13),
-                            ),
-                            subtitle: Text(
-                              widget.groups.isEmpty
-                                  ? '暂无重复清单，请先扫描'
-                                  : '${widget.groups.length} 组 · $songCount 首，导出为文本或播放列表并分享，同时保存一条清单记录',
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                          ),
-                        ),
-                        // 历史清单
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-                          child: Text(
-                            '历史清单',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                        if (lists.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 24),
-                            child: Center(
-                              child: Text(
-                                '暂无清单\n导出当前清单后，记录会留在这里',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(fontSize: 13, height: 1.8),
-                              ),
-                            ),
-                          )
-                        else
-                          for (final list in lists)
-                            Container(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              decoration: BoxDecoration(
-                                color: scheme.surface,
-                                border: Border.all(
-                                  color: scheme.outlineVariant,
-                                  width: 1,
-                                ),
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: ListTile(
-                                onTap: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        ExportListDetailScreen(list: list),
-                                  ),
-                                ).then((_) => _load()),
-                                leading: Icon(
-                                  Icons.list_alt_rounded,
-                                  size: 20,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                                title: Text(
-                                  _fmtTime(list.savedAt),
-                                  style: const TextStyle(fontSize: 13),
-                                ),
-                                subtitle: Text(
-                                  '${list.source == 'delete' ? '删除备份 · ' : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
-                                  style: const TextStyle(fontSize: 11),
-                                ),
-                                trailing: IconButton(
-                                  icon: Icon(
-                                    Icons.delete_outline_rounded,
-                                    size: 20,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                  tooltip: '删除清单',
-                                  onPressed: () => _delete(list),
-                                ),
-                              ),
-                            ),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

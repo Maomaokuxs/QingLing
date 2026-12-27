@@ -1,7 +1,6 @@
 import 'dart:isolate';
 import 'dart:math';
 
-
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import 'chroma_fp_cache.dart';
@@ -50,7 +49,9 @@ class SimilarityService {
   /// 歌手笔误容忍封顶 2 处；3 = Tier 1 时长细拆阈值 15s → 2s
   /// （「以太虚境++」19.2s 与「以太虚境」24.0s 曾被合成一组）；
   /// 4 = Tier 1 组 key 加时长桶（同上两组曾撞 key，selections 互覆）。
-  static const int groupingVersion = 9;
+  /// 10 = 分层指纹（跳标签粗筛+全哈希复核）、模糊组不自动勾选、
+  /// 增量旧组两两复验拆桥接组、音质分修正（opus/ALAC/假无损）。
+  static const int groupingVersion = 10;
 
   /// 主入口：四层递进，每层只处理上层剩下的歌曲。
   ///
@@ -91,6 +92,8 @@ class SimilarityService {
     void Function(int done, int total)? onSpectralProgress,
     // 分阶段耗时（毫秒），由调用方传入空 Map，方法内填入，供扫描历史统计。
     Map<String, int>? stageMs,
+    // 取消检查点：指纹层批次间检查，取消即停算（结果由调用方丢弃）。
+    bool Function()? isCancelled,
   }) async {
     if (all.isEmpty) return [];
     // Tier 1~3：同步 CPU 密集计算（O(n²) 字符串比对），在后台 isolate
@@ -107,7 +110,9 @@ class SimilarityService {
     );
     stageMs?['tier123Ms'] = sw.elapsedMilliseconds;
     var result = (syncOut['groups'] as List)
-        .map((e) => DuplicateGroup.fromJson(Map<String, dynamic>.from(e as Map)))
+        .map(
+          (e) => DuplicateGroup.fromJson(Map<String, dynamic>.from(e as Map)),
+        )
         .toList();
 
     // 组内验证层（见类文档）：Tier 1~3 出组后跑元数据兼容检查，
@@ -122,8 +127,10 @@ class SimilarityService {
     // 关闭则跳过，扫描更快。
     if (enableCrossLingual) {
       sw = Stopwatch()..start();
-      result = await _subdivideTitleGroupsByChroma(result,
-          onProgress: onChromaProgress);
+      result = await _subdivideTitleGroupsByChroma(
+        result,
+        onProgress: onChromaProgress,
+      );
       stageMs?['chromaMs'] = sw.elapsedMilliseconds;
     } else {
       stageMs?['chromaMs'] = 0;
@@ -136,10 +143,10 @@ class SimilarityService {
     // （三Z-STUDIO (1)(2) 副本案）。字节相同即同一音频，元数据差异
     // 只是标签差异，Tier 4 组不经过元数据细分。
     if (enableFingerprint) {
-      final inResult =
-          result.expand((g) => g.songs.map((s) => s.path)).toSet();
-      final tier4Candidates =
-          all.where((s) => !inResult.contains(s.path)).toList();
+      final inResult = result.expand((g) => g.songs.map((s) => s.path)).toSet();
+      final tier4Candidates = all
+          .where((s) => !inResult.contains(s.path))
+          .toList();
       stageMs?['tier4Candidates'] = tier4Candidates.length;
       if (tier4Candidates.length >= 2) {
         sw = Stopwatch()..start();
@@ -147,6 +154,8 @@ class SimilarityService {
           tier4Candidates,
           durationToleranceMs,
           onProgress,
+          isCancelled: isCancelled,
+          stageMs: stageMs,
         );
         stageMs?['fileHashMs'] = sw.elapsedMilliseconds;
         result.addAll(gs);
@@ -164,8 +173,10 @@ class SimilarityService {
     // 组内比较有关），全库无损不逐个分析。关闭则跳过，扫描更快。
     if (enableSpectral) {
       sw = Stopwatch()..start();
-      result = await _analyzeSpectralInGroups(result,
-          onProgress: onSpectralProgress);
+      result = await _analyzeSpectralInGroups(
+        result,
+        onProgress: onSpectralProgress,
+      );
       stageMs?['spectralMs'] = sw.elapsedMilliseconds;
     } else {
       stageMs?['spectralMs'] = 0;
@@ -256,8 +267,17 @@ class SimilarityService {
     void Function(int done, int total)? onSpectralProgress,
     // 分阶段耗时（毫秒），透传给全量分组方法，供扫描历史统计。
     Map<String, int>? stageMs,
+    bool Function()? isCancelled,
   }) async {
-    if (newSongs.isEmpty) return oldGroups;
+    // 无新增/变更（可能只有删除）：旧组也要复验——桥接歌被删后
+    // 剩下成员未必还两两匹配，不复验会残留成组自动勾选。
+    if (newSongs.isEmpty) {
+      return revalidateGroups(
+        oldGroups,
+        titleThreshold: titleThreshold,
+        durationToleranceMs: durationToleranceMs,
+      );
+    }
 
     // 候选旧歌：与任一新文件同标题 key，或时长在 ±durationToleranceMs 内。
     // 覆盖性：Tier 1 要求同标题 key；Tier 2 要求时长 ±2s；
@@ -322,9 +342,18 @@ class SimilarityService {
       onChromaProgress: onChromaProgress,
       onSpectralProgress: onSpectralProgress,
       stageMs: stageMs,
+      isCancelled: isCancelled,
     );
 
-    final result = [...untouched, ...rederived];
+    // 未触碰旧组同样复验：桥接成员删除/变更后组可能已不成立。
+    final result = [
+      ...revalidateGroups(
+        untouched,
+        titleThreshold: titleThreshold,
+        durationToleranceMs: durationToleranceMs,
+      ),
+      ...rederived,
+    ];
     result.sort((a, b) => b.songs.length.compareTo(a.songs.length));
     return result;
   }
@@ -448,9 +477,7 @@ class SimilarityService {
 
   /// 按歌手兼容聚类（并查集）：兼容即同簇。空/未知歌手视为兼容，
   /// 无法判断时不拆（宁可漏过）。
-  static List<List<SongFile>> _clusterByArtistCompatible(
-    List<SongFile> songs,
-  ) {
+  static List<List<SongFile>> _clusterByArtistCompatible(List<SongFile> songs) {
     final parent = <String, String>{for (final s in songs) s.path: s.path};
     String find(String x) {
       var r = x;
@@ -465,6 +492,7 @@ class SimilarityService {
       }
       return r;
     }
+
     for (var i = 0; i < songs.length; i++) {
       for (var j = i + 1; j < songs.length; j++) {
         if (artistsCompatible(songs[i].artist, songs[j].artist)) {
@@ -563,7 +591,11 @@ class SimilarityService {
     if (a.normKey.length >= 2 && a.normKey == b.normKey) return true;
     if (a.normTitle.length < 2 || b.normTitle.length < 2) return false;
     return _simOf(
-            a.normTitle, b.normTitle, a.normTitleBigrams, b.normTitleBigrams) >=
+          a.normTitle,
+          b.normTitle,
+          a.normTitleBigrams,
+          b.normTitleBigrams,
+        ) >=
         0.9;
   }
 
@@ -616,7 +648,11 @@ class SimilarityService {
           final sb = local[b];
           if (visited.contains(sb.path)) continue;
           if (_isSimilarKey(
-              kOf(sa), kOf(sb), titleThreshold, durationToleranceMs)) {
+            kOf(sa),
+            kOf(sb),
+            titleThreshold,
+            durationToleranceMs,
+          )) {
             cur.add(sb);
             visited.add(sb.path);
           }
@@ -629,6 +665,10 @@ class SimilarityService {
               songs: sorted,
               displayTitle: _displayTitle(sorted.first),
               reason: '标题相似+时长相近',
+              // 模糊组证据不足：只展示不自动勾选（智能选中同样跳过），
+              // 用户手动确认。确定组（标题歌手时长全对/全哈希一致）
+              // 才自动勾。
+              noAutoSelect: true,
             ),
           );
         }
@@ -639,26 +679,140 @@ class SimilarityService {
     return result;
   }
 
-  // ---------- Tier 4: 文件内容哈希 ----------
+  // ---------- Tier 4: 分层文件指纹 ----------
 
-  /// 文件名不同但字节内容相同的副本。哈希全等才算一组——
-  /// 修掉了原来"取哈希前 12 字符近似"的错误逻辑（密码学哈希的前缀
-  /// 不代表任何相似度，那样分组毫无意义）。
+  /// 旧组复验（增量/局部扫描）：成员必须两两仍匹配才保留整组。
+  ///
+  /// 桥接组问题：A 与桥 C 像、B 与 C 像凑成一组，C 删除或变更后
+  /// A、B 未必还匹配；旧逻辑原样复用旧组会残留自动勾选。
+  /// 复验按贪心团拆分：每团内两两匹配才成立，单首丢弃；
+  /// 拆出的团保留原 reason 与 noAutoSelect（模糊团仍不自动勾）。
+  /// 公开以便测试。
+  static List<DuplicateGroup> revalidateGroups(
+    List<DuplicateGroup> groups, {
+    double titleThreshold = 0.9,
+    int durationToleranceMs = 5000,
+  }) {
+    final out = <DuplicateGroup>[];
+    for (final g in groups) {
+      if (g.songs.length < 2) continue;
+      bool matches(SongFile a, SongFile b) => _pairStillMatches(
+        a,
+        b,
+        g.reason,
+        titleThreshold,
+        durationToleranceMs,
+      );
+      // 两两全匹配：整组原样保留（常见情况，零拆分）
+      var clique = true;
+      for (var i = 0; i < g.songs.length && clique; i++) {
+        for (var j = i + 1; j < g.songs.length; j++) {
+          if (!matches(g.songs[i], g.songs[j])) {
+            clique = false;
+            break;
+          }
+        }
+      }
+      if (clique) {
+        out.add(g);
+        continue;
+      }
+      // 贪心拆团：按音质序取种子，只收与团内每个成员都匹配的
+      final pool = QualityService.sortByQualityDesc(g.songs);
+      final used = <String>{};
+      var part = 0;
+      for (final seed in pool) {
+        if (used.contains(seed.path)) continue;
+        final members = [seed];
+        used.add(seed.path);
+        for (final cand in pool) {
+          if (used.contains(cand.path)) continue;
+          if (members.every((m) => matches(m, cand))) {
+            members.add(cand);
+            used.add(cand.path);
+          }
+        }
+        if (members.length < 2) continue;
+        out.add(
+          DuplicateGroup(
+            key: part == 0 ? g.key : '${g.key}::reval$part',
+            songs: QualityService.sortByQualityDesc(members),
+            displayTitle: g.displayTitle,
+            reason: g.reason,
+            noAutoSelect: g.noAutoSelect,
+          ),
+        );
+        part++;
+      }
+      AppLog.info(
+        '[song_dedup] revalidate split "${g.displayTitle}" '
+        '${g.songs.length} -> $part groups',
+      );
+    }
+    return out;
+  }
+
+  /// 复验用两两匹配：与各层分组证据对齐。
+  /// - 文件内容一致组：全哈希相同（无全哈希时退粗筛相同）；
+  /// - 其余：标题歌手时长全对，或时长锚定判同，或模糊相似。
+  static bool _pairStillMatches(
+    SongFile a,
+    SongFile b,
+    String reason,
+    double titleThreshold,
+    int durationToleranceMs,
+  ) {
+    if (reason == '文件内容一致') {
+      if (a.fullFingerprint.isNotEmpty && b.fullFingerprint.isNotEmpty) {
+        return a.fullFingerprint == b.fullFingerprint;
+      }
+      return a.fingerprint.isNotEmpty && a.fingerprint == b.fingerprint;
+    }
+    final ka = _simKeyOf(a);
+    final kb = _simKeyOf(b);
+    final durDiff = (a.durationMs - b.durationMs).abs();
+    // 标题/歌手一致层：归一化标题相同 + 歌手兼容 + 时长接近
+    if (ka.normTitle.isNotEmpty &&
+        ka.normTitle == kb.normTitle &&
+        artistsCompatible(a.artist, b.artist) &&
+        durDiff <= durationToleranceMs) {
+      return true;
+    }
+    // 时长锚定层：±2s + 歌手兼容 + 大小比合理 + 标题判同
+    if (durDiff <= 2000 &&
+        artistsCompatible(a.artist, b.artist) &&
+        _sizeRatioPlausible(a, b) &&
+        _sameSongLooseKey(ka, kb)) {
+      return true;
+    }
+    // 模糊层
+    return _isSimilarKey(ka, kb, titleThreshold, durationToleranceMs);
+  }
+
+  /// 分层指纹分组：粗筛（跳标签头/中/尾三段）找候选，
+  /// 候选才算全音频哈希复核，全哈希相同才判「文件内容一致」
+  /// 并自动勾选；粗筛同全哈希不同拆组不成立。
+  /// 证据标注与模糊组区分：本层 reason 恒为「文件内容一致」，
+  /// 模糊组为「标题相似+时长相近」且不自动勾选，不混。
+  /// 跨格式/不同语言同曲不归本层（字节不同），靠标题时长层
+  /// 与版本细分声学指纹。
   static Future<List<DuplicateGroup>> _fileHashGroups(
     List<SongFile> songs,
     int durationToleranceMs,
-    void Function(int done, int total)? onProgress,
-  ) async {
+    void Function(int done, int total)? onProgress, {
+    bool Function()? isCancelled,
+    Map<String, int>? stageMs,
+  }) async {
     final cache = await FingerprintCache.load();
     final pool = HashWorkerPool();
     await pool.start();
     try {
-      // 先查缓存：mtime 未变直接复用，不下发任务；
-      // 已有指纹的（预设/缓存命中）跳过，避免被空结果覆盖
+      // 第一层粗筛：缓存命中（路径+mtime+大小）零重算，
+      // 未变文件不下发任务；局部扫描只有变化文件进 toHash。
       final toHash = <SongFile>[];
       for (final s in songs) {
         if (s.fingerprint.isNotEmpty) continue;
-        final hit = cache.lookup(s.path, s.dateModified);
+        final hit = cache.lookupCoarse(s.path, s.dateModified, s.sizeBytes);
         if (hit != null) {
           s.fingerprint = hit;
         } else {
@@ -670,32 +824,80 @@ class SimilarityService {
       final total = songs.length;
       onProgress?.call(done, total);
       for (var i = 0; i < toHash.length; i += batch) {
+        if (isCancelled?.call() ?? false) return [];
         final slice = toHash.sublist(i, min(i + batch, toHash.length));
         final fps = await Future.wait(
-          slice.map(
-            (s) => pool.hashFile(s.path, s.sizeBytes, s.extension),
-          ),
+          slice.map((s) => pool.hashFile(s.path, s.sizeBytes, s.extension)),
         );
         for (var j = 0; j < slice.length; j++) {
           slice[j].fingerprint = fps[j];
           if (fps[j].isNotEmpty) {
-            cache.store(slice[j].path, slice[j].dateModified, fps[j]);
+            cache.storeCoarse(
+              slice[j].path,
+              slice[j].dateModified,
+              slice[j].sizeBytes,
+              fps[j],
+            );
           }
         }
         done += slice.length;
         onProgress?.call(done, total);
-        // 让出 UI 线程，避免进度条卡死
+        await Future.delayed(const Duration(milliseconds: 8));
+      }
+
+      // 粗筛候选组：同粗筛 >=2 首才值得算全哈希（候选优先，
+      // 全哈希任务只对候选下发，绝大多数文件不读全文件）。
+      final byCoarse = <String, List<SongFile>>{};
+      for (final s in songs) {
+        if (s.fingerprint.isEmpty) continue;
+        byCoarse.putIfAbsent(s.fingerprint, () => []).add(s);
+      }
+      final candidates = [
+        for (final e in byCoarse.entries)
+          if (e.value.length >= 2) ...e.value,
+      ];
+      stageMs?['fileHashCandidates'] = candidates.length;
+
+      // 第二层精确复核：全音频哈希（跳标签），缓存命中零重算。
+      final toFull = <SongFile>[];
+      for (final s in candidates) {
+        if (s.fullFingerprint.isNotEmpty) continue;
+        final hit = cache.lookupFull(s.path, s.dateModified, s.sizeBytes);
+        if (hit != null) {
+          s.fullFingerprint = hit;
+        } else {
+          toFull.add(s);
+        }
+      }
+      for (var i = 0; i < toFull.length; i += batch) {
+        if (isCancelled?.call() ?? false) return [];
+        final slice = toFull.sublist(i, min(i + batch, toFull.length));
+        final fps = await Future.wait(
+          slice.map((s) => pool.hashFileFull(s.path, s.extension)),
+        );
+        for (var j = 0; j < slice.length; j++) {
+          slice[j].fullFingerprint = fps[j];
+          if (fps[j].isNotEmpty) {
+            cache.storeFull(
+              slice[j].path,
+              slice[j].dateModified,
+              slice[j].sizeBytes,
+              fps[j],
+            );
+          }
+        }
         await Future.delayed(const Duration(milliseconds: 8));
       }
       await cache.save();
 
-      final byHash = <String, List<SongFile>>{};
-      for (final s in songs) {
-        if (s.fingerprint.isEmpty) continue;
-        byHash.putIfAbsent(s.fingerprint, () => []).add(s);
+      // 全哈希相同才成组；粗筛同、全哈希不同自然拆开。
+      final byFull = <String, List<SongFile>>{};
+      for (final s in candidates) {
+        if (s.fullFingerprint.isEmpty) continue;
+        byFull.putIfAbsent(s.fullFingerprint, () => []).add(s);
       }
       final result = <DuplicateGroup>[];
-      for (final e in byHash.entries) {
+      for (final e in byFull.entries) {
         if (e.value.length < 2) continue;
         final sorted = QualityService.sortByQualityDesc(e.value);
         result.add(
@@ -707,7 +909,10 @@ class SimilarityService {
           ),
         );
       }
-      AppLog.info('[song_dedup] file-hash groups=${result.length}');
+      AppLog.info(
+        '[song_dedup] file-hash groups=${result.length} '
+        'coarseCandidates=${candidates.length}/${songs.length}',
+      );
       return result;
     } finally {
       await pool.stop();
@@ -726,7 +931,8 @@ class SimilarityService {
     // 保留全部 Unicode 字母数字（中文/韩文/日文假名/字母）
     try {
       x = x.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
-    } catch (e) { AppLog.warn('similarity_service error', e);
+    } catch (e) {
+      AppLog.warn('similarity_service error', e);
       // 兼容旧引擎：显式保留 中文/韩文/日文 区间
       x = x.replaceAll(
         RegExp(
@@ -929,8 +1135,7 @@ class SimilarityService {
           (c >= 0x1100 && c <= 0x11FF) ||
           (c >= 0x3130 && c <= 0x318F)) {
         script = 'hangul';
-      } else if ((c >= 0x3040 && c <= 0x309F) ||
-          (c >= 0x30A0 && c <= 0x30FF)) {
+      } else if ((c >= 0x3040 && c <= 0x309F) || (c >= 0x30A0 && c <= 0x30FF)) {
         script = 'kana';
       } else if (c >= 0x4E00 && c <= 0x9FFF) {
         script = 'han';
@@ -984,9 +1189,10 @@ class SimilarityService {
     // 先去下载副本后缀："歌名 (1)" / "歌名[2]" / "歌名（3）" 里的 (数字)
     // 是系统下载重命名后缀，不是版本标记。只去 1~2 位数字，避免误删
     // (2021) 这类年份标注；去完为空则整段无标签。
-    var lower = text
-        .toLowerCase()
-        .replaceAll(RegExp(r'\s*[\(\[（]\d{1,2}[\)\]）]\s*$'), '');
+    var lower = text.toLowerCase().replaceAll(
+      RegExp(r'\s*[\(\[（]\d{1,2}[\)\]）]\s*$'),
+      '',
+    );
     final candidates = <String>{};
 
     // 1. 括号内容：(…)、[…]、【…】、（…）、〈…〉、『…』、「…」
@@ -1003,15 +1209,14 @@ class SimilarityService {
       r'\s*-\s*|\s*–\s*|\s*—\s*|\s*\|\s*|\s*_\s*|\s*~\s*|::',
     ).firstMatch(lower);
     if (sepMatch != null) {
-      _collectVersionTags(
-        lower.substring(sepMatch.end),
-        candidates,
-      );
+      _collectVersionTags(lower.substring(sepMatch.end), candidates);
     }
 
     // 3. 最后一个词（前面须有其他词）："夜曲 低频听障版" → 听障
-    final tokens =
-        lower.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final tokens = lower
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
     if (tokens.length > 1) {
       _collectVersionTags(tokens.last, candidates);
     }
@@ -1202,9 +1407,7 @@ class SimilarityService {
     final cut = RegExp(r'[\)\]\}\|\n]|\(|\[| - | – | — ').firstMatch(rest);
     if (cut != null) rest = rest.substring(0, cut.start);
     final out = <String>{};
-    for (final part in rest.split(
-      RegExp(r'[&、，,;；+／/・]|\band\b|与'),
-    )) {
+    for (final part in rest.split(RegExp(r'[&、，,;；+／/・]|\band\b|与'))) {
       final name = _normText(part);
       if (name.isNotEmpty) out.add(name);
     }
@@ -1286,27 +1489,36 @@ class SimilarityService {
       // 只保留 >= 2 的簇，单首簇丢弃
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
-        AppLog.info('[song_dedup] metadata subdivided "${g.displayTitle}": '
-            'all singletons, group dropped');
+        AppLog.info(
+          '[song_dedup] metadata subdivided "${g.displayTitle}": '
+          'all singletons, group dropped',
+        );
         continue;
       }
-      out.add(DuplicateGroup(
-        key: g.key,
-        songs: QualityService.sortByQualityDesc(valid.first),
-        displayTitle: g.displayTitle,
-        reason: g.reason,
-      ));
-      for (var i = 1; i < valid.length; i++) {
-        out.add(DuplicateGroup(
-          key: '${g.key}::meta$i',
-          songs: QualityService.sortByQualityDesc(valid[i]),
+      out.add(
+        DuplicateGroup(
+          key: g.key,
+          songs: QualityService.sortByQualityDesc(valid.first),
           displayTitle: g.displayTitle,
-          reason: '同名不同版本',
-          noAutoSelect: true,
-        ));
+          reason: g.reason,
+          noAutoSelect: g.noAutoSelect,
+        ),
+      );
+      for (var i = 1; i < valid.length; i++) {
+        out.add(
+          DuplicateGroup(
+            key: '${g.key}::meta$i',
+            songs: QualityService.sortByQualityDesc(valid[i]),
+            displayTitle: g.displayTitle,
+            reason: '同名不同版本',
+            noAutoSelect: true,
+          ),
+        );
       }
-      AppLog.info('[song_dedup] metadata subdivided "${g.displayTitle}": '
-          '${clusters.map((c) => c.length).toList()}');
+      AppLog.info(
+        '[song_dedup] metadata subdivided "${g.displayTitle}": '
+        '${clusters.map((c) => c.length).toList()}',
+      );
     }
     return out;
   }
@@ -1344,9 +1556,12 @@ class SimilarityService {
     await _parallel(toCompute, 3, (s) async {
       List<double>? fp;
       try {
-        fp = await ChromaFingerprintService.getChroma(s.id, s.path).timeout(
-            const Duration(seconds: 60), onTimeout: () => null);
-      } catch (e) { AppLog.warn('similarity_service error', e);
+        fp = await ChromaFingerprintService.getChroma(
+          s.id,
+          s.path,
+        ).timeout(const Duration(seconds: 60), onTimeout: () => null);
+      } catch (e) {
+        AppLog.warn('similarity_service error', e);
         fp = null;
       }
       if (fp != null) {
@@ -1374,27 +1589,36 @@ class SimilarityService {
       // 只保留 >= 2 的簇，单首簇丢弃；全是单首簇时整组丢弃
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
-        AppLog.info('[song_dedup] chroma subdivided "${g.displayTitle}": '
-            'all singletons, group dropped');
+        AppLog.info(
+          '[song_dedup] chroma subdivided "${g.displayTitle}": '
+          'all singletons, group dropped',
+        );
         continue;
       }
-      out.add(DuplicateGroup(
-        key: g.key,
-        songs: QualityService.sortByQualityDesc(valid.first),
-        displayTitle: g.displayTitle,
-        reason: g.reason,
-      ));
-      for (var i = 1; i < valid.length; i++) {
-        out.add(DuplicateGroup(
-          key: '${g.key}::ver$i',
-          songs: QualityService.sortByQualityDesc(valid[i]),
+      out.add(
+        DuplicateGroup(
+          key: g.key,
+          songs: QualityService.sortByQualityDesc(valid.first),
           displayTitle: g.displayTitle,
-          reason: '同名不同版本',
-          noAutoSelect: true,
-        ));
+          reason: g.reason,
+          noAutoSelect: g.noAutoSelect,
+        ),
+      );
+      for (var i = 1; i < valid.length; i++) {
+        out.add(
+          DuplicateGroup(
+            key: '${g.key}::ver$i',
+            songs: QualityService.sortByQualityDesc(valid[i]),
+            displayTitle: g.displayTitle,
+            reason: '同名不同版本',
+            noAutoSelect: true,
+          ),
+        );
       }
-      AppLog.info('[song_dedup] chroma subdivided "${g.displayTitle}": '
-          '${clusters.map((c) => c.length).toList()}');
+      AppLog.info(
+        '[song_dedup] chroma subdivided "${g.displayTitle}": '
+        '${clusters.map((c) => c.length).toList()}',
+      );
     }
     return out;
   }
@@ -1402,7 +1626,9 @@ class SimilarityService {
   /// 单链聚类：两两 chroma 相似度 >= 阈值则同簇。
   /// 指纹缺失的歌曲并入最大簇（无法判断时保守处理，不单独成组）。
   static List<List<SongFile>> clusterByChroma(
-      List<SongFile> songs, Map<String, List<double>> fps) {
+    List<SongFile> songs,
+    Map<String, List<double>> fps,
+  ) {
     final parent = <String, String>{for (final s in songs) s.path: s.path};
     String find(String x) {
       var r = x;
@@ -1442,8 +1668,9 @@ class SimilarityService {
     final main = clusters.first;
     final rest = <List<SongFile>>[];
     for (var i = 1; i < clusters.length; i++) {
-      final missing =
-          clusters[i].where((s) => !fps.containsKey(s.path)).toList();
+      final missing = clusters[i]
+          .where((s) => !fps.containsKey(s.path))
+          .toList();
       final kept = clusters[i].where((s) => fps.containsKey(s.path)).toList();
       main.addAll(missing);
       if (kept.isNotEmpty) rest.add(kept);
@@ -1454,7 +1681,10 @@ class SimilarityService {
   /// 简单并行：concurrency 个 worker 消费队列。
   /// Dart 单线程，取任务与自增之间无 await，原子安全。
   static Future<void> _parallel<T>(
-      List<T> items, int concurrency, Future<void> Function(T) fn) async {
+    List<T> items,
+    int concurrency,
+    Future<void> Function(T) fn,
+  ) async {
     if (items.isEmpty) return;
     var idx = 0;
     Future<void> worker() async {
@@ -1466,6 +1696,7 @@ class SimilarityService {
         await fn(item);
       }
     }
+
     await Future.wait(List.generate(concurrency, (_) => worker()));
   }
 }

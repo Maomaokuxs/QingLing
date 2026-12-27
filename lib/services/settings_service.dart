@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置服务：14 个设置项的唯一持有者。
+/// 设置服务：19 个设置项的唯一持有者。
 ///
 /// 界面、扫描服务、备份都从这里读写，不再各自 import main.dart
 /// 拿全局变量。每个设置是一个 [ValueNotifier]，改动自动落盘
@@ -9,16 +9,44 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 从 SharedPreferences 读回内存。
 class SettingsService {
   /// 全局主题模式：system 自动跟随系统，light/dark 手动切换
-  static final ValueNotifier<ThemeMode> themeModeNotifier =
-      ValueNotifier(ThemeMode.system);
+  static final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(
+    ThemeMode.system,
+  );
+
+  /// 高亮色（外观色点）：全界面单一高亮色，落盘为 #RRGGBB。
+  static final ValueNotifier<Color> accentColorNotifier = ValueNotifier(
+    const Color(0xFF1687FF),
+  );
+
+  /// 字体：'MiSans' 或 'system'（跟随系统字体）。
+  static final ValueNotifier<String> fontFamilyNotifier = ValueNotifier(
+    'MiSans',
+  );
+
+  /// 仪表盘样式：'geometry' 默认几何、'night' 深蓝夜空、'vinyl' 黑胶唱片。
+  static final ValueNotifier<String> dashboardStyleNotifier = ValueNotifier(
+    'geometry',
+  );
+
+  /// 预测性返回：默认关（普通返回动画流畅不跟手）；
+  /// 开时启用 Android 预测性返回手势动画。
+  static final ValueNotifier<bool> predictiveBackNotifier = ValueNotifier(
+    false,
+  );
+
+  /// 封面加歌词（歌词样式二）：默认开。只控制点封面是否显示
+  /// 中封面+歌词卡；关掉点封面直接进全屏歌词，横滑不受影响。
+  static final ValueNotifier<bool> coverLyricsNotifier = ValueNotifier(true);
 
   /// 声纹开关（设置页可自由开启）
-  static final ValueNotifier<bool> fingerprintEnabledNotifier =
-      ValueNotifier(true);
+  static final ValueNotifier<bool> fingerprintEnabledNotifier = ValueNotifier(
+    true,
+  );
 
   /// 跨语言版本匹配开关：默认关闭（chroma 计算重，扫描慢），需要时手动开。
-  static final ValueNotifier<bool> crossLingualEnabledNotifier =
-      ValueNotifier(false);
+  static final ValueNotifier<bool> crossLingualEnabledNotifier = ValueNotifier(
+    false,
+  );
 
   /// 扫描范围：true=扫描全部目录（默认）；false=仅扫描 scanDirs 中的目录（前缀匹配）。
   /// 清单语义：勾上就是扫，不勾就是不扫。
@@ -27,20 +55,24 @@ class SettingsService {
 
   /// 扫描短音频开关：默认关闭（短于 30 秒的不扫）；打开后也扫描 30 秒以下的
   /// 短音频（游戏 BGM、片段等），扫描总数会变多。
-  static final ValueNotifier<bool> includeShortSongsNotifier =
-      ValueNotifier(false);
+  static final ValueNotifier<bool> includeShortSongsNotifier = ValueNotifier(
+    false,
+  );
 
   /// 假无损检测开关：默认关闭。打开后扫描时对组内无损文件做频谱分析，
   /// 截止明显低于奈奎斯特的判疑似假无损、有效音质分降级；扫描变慢
   /// （组内无损文件每首多解码 3 段，首扫约 +26s，后续走缓存）。
-  static final ValueNotifier<bool> spectralEnabledNotifier =
-      ValueNotifier(false);
+  static final ValueNotifier<bool> spectralEnabledNotifier = ValueNotifier(
+    false,
+  );
 
   /// 每组保留的音质最佳版本数（1~3）
   static final ValueNotifier<int> keepBestNotifier = ValueNotifier(1);
 
   /// 保留规则：quality=音质优先，lossless=优先无损，dir=优先指定目录
-  static final ValueNotifier<String> keepRuleNotifier = ValueNotifier('quality');
+  static final ValueNotifier<String> keepRuleNotifier = ValueNotifier(
+    'quality',
+  );
 
   /// 优先保留的目录（keepRule=dir 时生效）
   static final ValueNotifier<String> keepDirNotifier = ValueNotifier('');
@@ -50,12 +82,14 @@ class SettingsService {
   static final ValueNotifier<int> autoScanDaysNotifier = ValueNotifier(7);
 
   /// 回收站自动清理：超过 N 天的记录自动删除，0=永不
-  static final ValueNotifier<int> trashRetentionDaysNotifier =
-      ValueNotifier(30);
+  static final ValueNotifier<int> trashRetentionDaysNotifier = ValueNotifier(
+    30,
+  );
 
   /// 启动时检查更新：默认开启。有新版时启动后弹更新提示；关闭则不检查、不提示。
-  static final ValueNotifier<bool> updateCheckOnStartupNotifier =
-      ValueNotifier(true);
+  static final ValueNotifier<bool> updateCheckOnStartupNotifier = ValueNotifier(
+    true,
+  );
 
   static bool _listenersAttached = false;
 
@@ -68,13 +102,22 @@ class SettingsService {
     'scan_all_dirs',
     'auto_scan',
     'update_check_on_startup',
+    'predictive_back',
+    'cover_lyrics',
   ];
   static const intKeys = [
     'keep_best',
     'auto_scan_days',
     'trash_retention_days',
   ];
-  static const stringKeys = ['theme_mode', 'keep_rule', 'keep_dir'];
+  static const stringKeys = [
+    'theme_mode',
+    'keep_rule',
+    'keep_dir',
+    'accent_color',
+    'font_family',
+    'dashboard_style',
+  ];
   static const stringListKeys = ['scan_dirs'];
 
   /// 全部设置键的默认值，与各 notifier 初值一致。
@@ -88,16 +131,21 @@ class SettingsService {
     'scan_all_dirs': true,
     'auto_scan': false,
     'update_check_on_startup': true,
+    'predictive_back': false,
+    'cover_lyrics': true,
     'keep_best': 1,
     'auto_scan_days': 7,
     'trash_retention_days': 30,
     'theme_mode': 'system',
+    'accent_color': '#1687FF',
+    'font_family': 'MiSans',
+    'dashboard_style': 'geometry',
     'keep_rule': 'quality',
     'keep_dir': '',
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，14 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，19 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -187,8 +235,7 @@ class SettingsService {
         prefs.getBool('crosslingual_enabled') ?? false;
     includeShortSongsNotifier.value =
         prefs.getBool('include_short_songs') ?? false;
-    spectralEnabledNotifier.value =
-        prefs.getBool('spectral_enabled') ?? false;
+    spectralEnabledNotifier.value = prefs.getBool('spectral_enabled') ?? false;
     themeModeNotifier.value = switch (prefs.getString('theme_mode')) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -224,28 +271,57 @@ class SettingsService {
     final kb = prefs.getInt('keep_best');
     keepBestNotifier.value = (kb != null && kb >= 1 && kb <= 3) ? kb : 1;
     final kr = prefs.getString('keep_rule');
-    keepRuleNotifier.value = (kr == 'lossless' || kr == 'dir') ? kr! : 'quality';
+    keepRuleNotifier.value = (kr == 'lossless' || kr == 'dir')
+        ? kr!
+        : 'quality';
     keepDirNotifier.value = prefs.getString('keep_dir') ?? '';
     autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
     final asd = prefs.getInt('auto_scan_days');
-    autoScanDaysNotifier.value = (asd == 7 || asd == 14 || asd == 30) ? asd! : 7;
+    autoScanDaysNotifier.value = (asd == 7 || asd == 14 || asd == 30)
+        ? asd!
+        : 7;
     final tr = prefs.getInt('trash_retention_days');
     trashRetentionDaysNotifier.value = (tr != null && tr >= 0) ? tr : 30;
     updateCheckOnStartupNotifier.value =
         prefs.getBool('update_check_on_startup') ?? true;
+    accentColorNotifier.value =
+        parseAccentColor(prefs.getString('accent_color')) ??
+        const Color(0xFF1687FF);
+    fontFamilyNotifier.value = prefs.getString('font_family') == 'system'
+        ? 'system'
+        : 'MiSans';
+    final ds = prefs.getString('dashboard_style');
+    dashboardStyleNotifier.value = (ds == 'night' || ds == 'vinyl')
+        ? ds!
+        : 'geometry';
+    predictiveBackNotifier.value = prefs.getBool('predictive_back') ?? false;
+    coverLyricsNotifier.value = prefs.getBool('cover_lyrics') ?? true;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('fingerprint_enabled', fingerprintEnabledNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) =>
+            p.setBool('fingerprint_enabled', fingerprintEnabledNotifier.value),
+      );
     });
     crossLingualEnabledNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('crosslingual_enabled', crossLingualEnabledNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool(
+          'crosslingual_enabled',
+          crossLingualEnabledNotifier.value,
+        ),
+      );
     });
     includeShortSongsNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('include_short_songs', includeShortSongsNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) =>
+            p.setBool('include_short_songs', includeShortSongsNotifier.value),
+      );
     });
     spectralEnabledNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('spectral_enabled', spectralEnabledNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('spectral_enabled', spectralEnabledNotifier.value),
+      );
     });
     themeModeNotifier.addListener(() {
       final v = switch (themeModeNotifier.value) {
@@ -256,31 +332,93 @@ class SettingsService {
       SharedPreferences.getInstance().then((p) => p.setString('theme_mode', v));
     });
     scanAllDirsNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('scan_all_dirs', scanAllDirsNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('scan_all_dirs', scanAllDirsNotifier.value),
+      );
     });
     scanDirsNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setStringList('scan_dirs', scanDirsNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setStringList('scan_dirs', scanDirsNotifier.value),
+      );
     });
     keepBestNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setInt('keep_best', keepBestNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setInt('keep_best', keepBestNotifier.value),
+      );
     });
     keepRuleNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setString('keep_rule', keepRuleNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setString('keep_rule', keepRuleNotifier.value),
+      );
     });
     keepDirNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setString('keep_dir', keepDirNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setString('keep_dir', keepDirNotifier.value),
+      );
     });
     autoScanNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('auto_scan', autoScanNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('auto_scan', autoScanNotifier.value),
+      );
     });
     autoScanDaysNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setInt('auto_scan_days', autoScanDaysNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setInt('auto_scan_days', autoScanDaysNotifier.value),
+      );
     });
     trashRetentionDaysNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setInt('trash_retention_days', trashRetentionDaysNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) =>
+            p.setInt('trash_retention_days', trashRetentionDaysNotifier.value),
+      );
     });
     updateCheckOnStartupNotifier.addListener(() {
-      SharedPreferences.getInstance().then((p) => p.setBool('update_check_on_startup', updateCheckOnStartupNotifier.value));
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool(
+          'update_check_on_startup',
+          updateCheckOnStartupNotifier.value,
+        ),
+      );
+    });
+    accentColorNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setString(
+          'accent_color',
+          formatAccentColor(accentColorNotifier.value),
+        ),
+      );
+    });
+    fontFamilyNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setString('font_family', fontFamilyNotifier.value),
+      );
+    });
+    dashboardStyleNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setString('dashboard_style', dashboardStyleNotifier.value),
+      );
+    });
+    predictiveBackNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('predictive_back', predictiveBackNotifier.value),
+      );
+    });
+    coverLyricsNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('cover_lyrics', coverLyricsNotifier.value),
+      );
     });
   }
+
+  /// 高亮色落盘格式 #RRGGBB；解析失败返回 null（回退默认蓝）。
+  static Color? parseAccentColor(String? v) {
+    if (v == null) return null;
+    final hex = v.replaceFirst('#', '');
+    if (hex.length != 6) return null;
+    final n = int.tryParse(hex, radix: 16);
+    return n == null ? null : Color(0xFF000000 | n);
+  }
+
+  static String formatAccentColor(Color c) =>
+      '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
 }
