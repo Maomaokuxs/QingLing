@@ -477,6 +477,7 @@ class ScanCoordinator extends ChangeNotifier {
             );
           },
           stageMs: stageMs,
+          isCancelled: () => _cancelRequested,
         );
       } else {
         // 全局：全部重分组（Tier 1~3 在后台 isolate 跑）
@@ -504,6 +505,7 @@ class ScanCoordinator extends ChangeNotifier {
             );
           },
           stageMs: stageMs,
+          isCancelled: () => _cancelRequested,
         );
       }
       if (_cancelRequested) return _finishCancelled(prevStatus);

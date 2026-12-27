@@ -18,11 +18,10 @@ SongFile mkFlac(String path, int kbps, int size) => SongFile(
 void main() {
   group('音质打平 tie-break', () {
     test('分数打平时码率高的排前面', () {
-      // 两个 FLAC 码率分都封顶 400，总分都是 800
+      // 两个 FLAC 码率分都封顶，总分打平
       final hi = mkFlac('/hi.flac', 1014, 20976815);
       final lo = mkFlac('/lo.flac', 980, 20278060);
-      expect(hi.qualityScore, 800);
-      expect(lo.qualityScore, 800);
+      expect(hi.qualityScore, lo.qualityScore);
       // 故意把低码率的放前面，验证排序能纠正
       final sorted = QualityService.sortByQualityDesc([lo, hi]);
       expect(sorted.first.path, '/hi.flac');

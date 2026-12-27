@@ -180,7 +180,7 @@ void main() {
       );
     });
 
-    test('无新增 → 旧组原样返回', () async {
+    test('无新增 → 旧组复验后原样保留', () async {
       final oldA = mk(
           path: '/old/夜曲.flac',
           title: '夜曲',
@@ -202,7 +202,9 @@ void main() {
         enableFingerprint: false,
       );
 
-      expect(identical(result, oldGroups), isTrue);
+      expect(result.length, 1);
+      expect(result.first.songs.map((s) => s.path).toSet(),
+          {'/old/夜曲.flac', '/old/夜曲.mp3'});
     });
   });
 

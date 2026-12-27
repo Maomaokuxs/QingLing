@@ -26,20 +26,24 @@ class QualityService {
   }
 
   /// 自动选择音质较差的 n 个（默认保留最好的1个，选中其余）
-  static Set<String> autoSelectWorst(List<SongFile> sortedDesc, {int keepBest = 1}) {
+  static Set<String> autoSelectWorst(
+    List<SongFile> sortedDesc, {
+    int keepBest = 1,
+  }) {
     if (sortedDesc.length <= keepBest) return {};
     return sortedDesc.sublist(keepBest).map((e) => e.path).toSet();
   }
 
-  static const _losslessExts = {'flac', 'wav', 'aiff', 'aif', 'alac', 'ape'};
-
   /// 按保留规则排序（从高到低）：quality=音质分，lossless=无损优先，
   /// dir=指定目录优先（目录内再按音质）
   static List<SongFile> sortByRuleDesc(
-      List<SongFile> list, String rule, String preferredDir) {
+    List<SongFile> list,
+    String rule,
+    String preferredDir,
+  ) {
     final copy = List<SongFile>.from(list);
-    bool isLossless(SongFile s) =>
-        _losslessExts.contains(s.extension.toLowerCase());
+    // 含 ALAC（m4a 高码率判定，见 SongFile.isLosslessLike）
+    bool isLossless(SongFile s) => s.isLosslessLike;
     copy.sort((a, b) {
       if (rule == 'lossless') {
         final la = isLossless(a) ? 1 : 0;
@@ -56,8 +60,12 @@ class QualityService {
   }
 
   /// 按规则自动选择待删除（保留每组最好的 keepBest 个）
-  static Set<String> autoSelectByRule(List<SongFile> songs,
-      {int keepBest = 1, String rule = 'quality', String preferredDir = ''}) {
+  static Set<String> autoSelectByRule(
+    List<SongFile> songs, {
+    int keepBest = 1,
+    String rule = 'quality',
+    String preferredDir = '',
+  }) {
     final sorted = sortByRuleDesc(songs, rule, preferredDir);
     if (sorted.length <= keepBest) return {};
     return sorted.sublist(keepBest).map((e) => e.path).toSet();
