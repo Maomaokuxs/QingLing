@@ -57,6 +57,8 @@ void main() {
     // 空状态：待处理整段隐藏，只留轻提示；工具入口保留。
     expect(find.text("曲库很干净，没有待处理项"), findsOneWidget);
     expect(find.text("待处理"), findsNothing);
+    // 定版：整理页只留开始整理，无重新扫描按钮。
+    expect(find.text("重新扫描"), findsNothing);
     expect(find.text("歌词去重"), findsOneWidget);
     expect(find.text("回收站"), findsOneWidget);
   });

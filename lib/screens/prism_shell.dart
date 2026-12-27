@@ -36,6 +36,9 @@ class _PrismShellState extends State<PrismShell> {
   int _tab = 0;
   bool _hasMini = PlayerService.instance.current != null;
 
+  /// 开始整理扫描后自动进二级页的防重入标记（扫描中与跳转间隙都算）。
+  bool _organizePending = false;
+
   void _playerChanged() {
     final has = PlayerService.instance.current != null;
     if (has != _hasMini && mounted) setState(() => _hasMini = has);
@@ -56,6 +59,56 @@ class _PrismShellState extends State<PrismShell> {
 
   void _changed() {
     if (mounted) setState(() {});
+  }
+
+  /// 开始整理定版流程：切到整理页看仪表盘原地扫描，
+  /// 扫完自动跳重复歌曲二级页出结果；扫描失败停在整理页。
+  Future<void> _scanThenDecision({String? focusGroupKey}) async {
+    if (_organizePending || coordinator.scanning) return;
+    _organizePending = true;
+    try {
+      if (_tab != 1) {
+        setState(() => _tab = 1);
+        _pageController.animateToPage(
+          1,
+          duration: const Duration(milliseconds: 420),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      await coordinator.scan();
+      if (!mounted || coordinator.lastScanError != null) return;
+      _pushDecision(focusGroupKey: focusGroupKey);
+    } finally {
+      _organizePending = false;
+    }
+  }
+
+  /// 详情页跳组：现有结果里有这一组就直接进二级页定位，
+  /// 没有结果（或组已不在结果里）先扫描再进二级页定位。
+  Future<void> _openDecisionGroup(String key) async {
+    if (coordinator.groups.any((g) => g.key == key)) {
+      _pushDecision(focusGroupKey: key);
+    } else {
+      await _scanThenDecision(focusGroupKey: key);
+    }
+  }
+
+  /// 重复歌曲二级页：一级整理页不展开结果列表。
+  /// 页内再次整理退回整理页扫描，扫完自动重新进二级页。
+  void _pushDecision({String? focusGroupKey}) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => HomeScreen(
+          coordinator: coordinator,
+          focusGroupKey: focusGroupKey,
+          onRescanInOrganize: () {
+            Navigator.pop(ctx);
+            _scanThenDecision(focusGroupKey: focusGroupKey);
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _maybeCheckUpdate() async {
@@ -110,11 +163,15 @@ class _PrismShellState extends State<PrismShell> {
               _KeepAlivePage(
                 child: _LibraryPage(
                   coordinator: coordinator,
-                  onOpenDecisionGroup: (key) =>
-                      _pushDecision(context, coordinator, focusGroupKey: key),
+                  onOpenDecisionGroup: _openDecisionGroup,
                 ),
               ),
-              _KeepAlivePage(child: _OrganizePage(coordinator: coordinator)),
+              _KeepAlivePage(
+                child: _OrganizePage(
+                  coordinator: coordinator,
+                  onStartOrganize: () => _scanThenDecision(),
+                ),
+              ),
               _KeepAlivePage(child: _MinePage(coordinator: coordinator)),
             ],
           ),
@@ -176,28 +233,6 @@ double _pageBottomInset() => PlayerService.instance.current == null ? 104 : 182;
 
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
-
-/// 重复歌曲二级页：开始整理/待处理/详情跳组都进这里，
-/// 一级整理页不展开结果列表。页内重扫退回整理页原地扫描。
-void _pushDecision(
-  BuildContext context,
-  ScanCoordinator coordinator, {
-  String? focusGroupKey,
-}) {
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (ctx) => HomeScreen(
-        coordinator: coordinator,
-        focusGroupKey: focusGroupKey,
-        onRescanInOrganize: () {
-          Navigator.pop(ctx);
-          coordinator.scan();
-        },
-      ),
-    ),
-  );
-}
 
 /// 播放页进入自下而上滑入，收回向下退出。
 void _pushPlayer(BuildContext context) {
@@ -599,8 +634,14 @@ class _LibraryPageState extends State<_LibraryPage>
 // ---------------- 整理（仪表盘） ----------------
 
 class _OrganizePage extends StatelessWidget {
-  const _OrganizePage({required this.coordinator});
+  const _OrganizePage({
+    required this.coordinator,
+    required this.onStartOrganize,
+  });
   final ScanCoordinator coordinator;
+
+  /// 开始整理：直接扫描，扫完自动进重复歌曲二级页。
+  final VoidCallback onStartOrganize;
 
   @override
   Widget build(BuildContext context) {
@@ -744,50 +785,23 @@ class _OrganizePage extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 13),
-                          // 原分工：开始整理不扫描、进重复歌曲二级页；
-                          // 重新扫描原地查曲库，扫完停在整理页。
-                          Row(
-                            children: [
-                              Expanded(
-                                child: QButton(
-                                  label: '开始整理',
-                                  bgOverride: night
-                                      ? Colors.white
-                                      : vinyl
-                                      ? const Color(0xFF17212B)
-                                      : null,
-                                  fgOverride: night
-                                      ? const Color(0xFF0E4D8F)
-                                      : vinyl
-                                      ? Colors.white
-                                      : null,
-                                  onTap: coordinator.scanning
-                                      ? null
-                                      : () =>
-                                            _pushDecision(context, coordinator),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: QButton(
-                                  label: coordinator.scanning ? '扫描中' : '重新扫描',
-                                  secondary: true,
-                                  bgOverride: night
-                                      ? Colors.white.withValues(alpha: 0.18)
-                                      : vinyl
-                                      ? const Color(0xFFEEF3F8)
-                                      : null,
-                                  fgOverride: night
-                                      ? Colors.white
-                                      : vinyl
-                                      ? const Color(0xFF17212B)
-                                      : null,
-                                  onTap: coordinator.scanning
-                                      ? null
-                                      : coordinator.scan,
-                                ),
-                              ),
-                            ],
+                          // 定版：只留开始整理一个按钮，点它直接扫描，
+                          // 扫完自动跳重复歌曲二级页出结果。
+                          QButton(
+                            label: coordinator.scanning ? '扫描中' : '开始整理',
+                            bgOverride: night
+                                ? Colors.white
+                                : vinyl
+                                ? const Color(0xFF17212B)
+                                : null,
+                            fgOverride: night
+                                ? const Color(0xFF0E4D8F)
+                                : vinyl
+                                ? Colors.white
+                                : null,
+                            onTap: coordinator.scanning
+                                ? null
+                                : onStartOrganize,
                           ),
                         ],
                       ),
@@ -825,9 +839,7 @@ class _OrganizePage extends StatelessWidget {
                     title: '重复歌曲',
                     subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
                     trailing: const QChevron(),
-                    onTap: coordinator.scanning
-                        ? null
-                        : () => _pushDecision(context, coordinator),
+                    onTap: coordinator.scanning ? null : onStartOrganize,
                   ),
                 if (fakeCount > 0)
                   QRow(
@@ -838,9 +850,7 @@ class _OrganizePage extends StatelessWidget {
                     title: '假无损检测',
                     subtitle: '$fakeCount 首疑似转制 FLAC',
                     trailing: const QChevron(),
-                    onTap: coordinator.scanning
-                        ? null
-                        : () => _pushDecision(context, coordinator),
+                    onTap: coordinator.scanning ? null : onStartOrganize,
                   ),
               ],
             ),

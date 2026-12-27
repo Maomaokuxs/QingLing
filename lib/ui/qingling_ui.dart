@@ -1372,7 +1372,7 @@ class QAccentDots extends StatelessWidget {
 /// 整理页仪表盘几何图案（dashboard-dynamic mock 定版）：
 /// 右上实心圆贴右上角只露四分之一，扫描时收缩到最小时同步释放
 /// 一圈波纹扩散（同一 3.2s 周期）；底部空心渐变圆环圆心在
-/// 「重新扫描」按钮中心正下方、卡片底边外，只露顶部小段，
+/// 底部按钮区往右偏位置正下方、卡片底边外，只露顶部小段，
 /// 扫描时旋转靠渐变深浅流动看出来、不砍断。
 /// 扫完两路动画减速走完当前周期，停回静态原样。
 class QDashboardGeo extends StatefulWidget {
@@ -1510,8 +1510,8 @@ class _DashboardGeoPainter extends CustomPainter {
           ..color = primary.withValues(alpha: 0.55 * (1 - k)),
       );
     }
-    // 底部空心渐变圆环：圆心对齐「重新扫描」按钮中心
-    // （卡片内边距 20、两按钮等宽、间距 10），底边外只露顶部小段。
+    // 底部空心渐变圆环：圆心保持往右偏定版位置
+    // （原双按钮右钮中心），底边外只露顶部小段。
     final buttonW = (w - 40 - 10) / 2;
     final cx = 20 + buttonW + 10 + buttonW / 2;
     final ringR = 54 * w / 400;

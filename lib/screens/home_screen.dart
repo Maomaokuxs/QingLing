@@ -25,7 +25,7 @@ class HomeScreen extends StatefulWidget {
   /// prism 骨架传入的共享协调器；为空时自建（旧入口）。
   final ScanCoordinator? coordinator;
 
-  /// 页内触发重扫时退回整理页原地扫描；为空（旧入口）才本页扫。
+  /// 页内再次整理时退回整理页扫描、扫完自动重新进本页；为空（旧入口）才本页扫。
   final VoidCallback? onRescanInOrganize;
 
   /// 要定位到的重复组 key（详情页重复检查跳组）。
@@ -647,7 +647,7 @@ class _HomeScreenState extends State<HomeScreen> {
               if (!mounted) return;
               ScaffoldMessenger.of(context).clearSnackBars();
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(n > 0 ? '已撤销 $n 个，请重新扫描' : '无可撤销')),
+                SnackBar(content: Text(n > 0 ? '已撤销 $n 个，请再次整理扫描' : '无可撤销')),
               );
             },
             child: const Text('撤销'),
@@ -926,7 +926,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 28),
             QButton(
-              label: isNoDup ? '重新扫描' : '扫描相似歌曲',
+              label: isNoDup ? '再次整理' : '开始整理',
               icon: isNoDup ? QIcons.refresh : QIcons.radar,
               onTap: widget.onRescanInOrganize ?? coordinator.scan,
             ),

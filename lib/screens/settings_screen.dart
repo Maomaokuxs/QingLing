@@ -501,7 +501,7 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                         final key = keys[index];
                         return QRow(
                           title: IgnoreService.labelFor(key),
-                          subtitle: '恢复后，重新扫描时会再次出现',
+                          subtitle: '恢复后，下次开始整理扫描时会再次出现',
                           trailing: TextButton(
                             onPressed: () => IgnoreService.unignore(key),
                             child: const Text('恢复'),
@@ -556,7 +556,7 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
     if (context.mounted) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('已全部清除，请重新扫描')));
+      ).showSnackBar(const SnackBar(content: Text('已全部清除，请开始整理扫描')));
     }
   }
 }
