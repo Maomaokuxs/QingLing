@@ -13,8 +13,10 @@ void main() {
         'apkSizeBytes': 123,
       })!;
       expect(info.tag, 'v0.2.2');
-      expect(info.apkUrl, contains('gitee.com'));
-      expect(info.mirrorApkUrl, contains('github.com'));
+      expect(info.apkUrl, contains('github.com'));
+      expect(info.mirrorApkUrl, contains('gitee.com'));
+      expect(info.sha256Url, contains('github.com'));
+      expect(info.mirrorSha256Url, contains('gitee.com'));
       expect(info.buildId, 'abc1234');
       expect(info.expectedSha256, 'a' * 64);
     });
