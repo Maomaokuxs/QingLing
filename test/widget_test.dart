@@ -25,9 +25,11 @@ void main() {
     await tester.pump();
     await tester.tap(find.text("我的").last);
     await tester.pumpAndSettle();
-    expect(find.text("备份与恢复"), findsWidgets);
+    expect(find.text("备份与恢复"), findsOneWidget);
+    // 三个入口不带左上角分组小标签，入口本身保留
+    expect(find.text("数据"), findsNothing);
     // 外观收缩到二级页：我的页只留入口，六项不在一级页
-    expect(find.text("外观"), findsWidgets);
+    expect(find.text("外观"), findsOneWidget);
     expect(find.text("高亮色"), findsNothing);
     expect(find.text("昼夜模式"), findsNothing);
     await tester.tap(find.text("外观").last);
@@ -42,7 +44,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).last, const Offset(0, -900));
     await tester.pumpAndSettle();
-    expect(find.text("扫描设置"), findsWidgets);
+    expect(find.text("扫描设置"), findsOneWidget);
     expect(find.text("关于清聆"), findsNothing);
     expect(find.text("关于"), findsOneWidget);
     expect(find.text("启动时检查更新"), findsNothing);

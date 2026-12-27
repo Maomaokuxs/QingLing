@@ -1023,39 +1023,23 @@ class _MinePage extends StatelessWidget {
       ),
       children: [
         const QPageTitle('我的'),
-        QCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [const QSection('数据'), const BackupTile()],
-          ),
-        ),
+        const QCard(child: BackupTile()),
+        const SizedBox(height: 14),
+        const QCard(child: AppearanceTile()),
         const SizedBox(height: 14),
         QCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [const QSection('外观'), const AppearanceTile()],
-          ),
-        ),
-        const SizedBox(height: 14),
-        QCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const QSection('扫描设置'),
-              QRow(
-                leading: const QIconTile(QIcons.radar, shape: QTileShape.arch),
-                title: '扫描设置',
-                subtitle: '扫描范围、识别、保留规则、回收站清理与缓存',
-                trailing: const QChevron(),
-                onTap: () => _push(
-                  context,
-                  SettingsScreen(
-                    dirGroups: coordinator.groups,
-                    totalBytes: totalBytes,
-                  ),
-                ),
+          child: QRow(
+            leading: const QIconTile(QIcons.radar, shape: QTileShape.arch),
+            title: '扫描设置',
+            subtitle: '扫描范围、识别、保留规则、回收站清理与缓存',
+            trailing: const QChevron(),
+            onTap: () => _push(
+              context,
+              SettingsScreen(
+                dirGroups: coordinator.groups,
+                totalBytes: totalBytes,
               ),
-            ],
+            ),
           ),
         ),
         const SizedBox(height: 14),
