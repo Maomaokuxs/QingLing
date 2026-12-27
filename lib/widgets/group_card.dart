@@ -122,21 +122,20 @@ class _GroupCardState extends State<GroupCard> {
               ...songs.map((s) => _buildSongRow(context, scheme, s)),
               if (!_expanded && group.songs.length > _collapsedCount)
                 Center(
-                  child: TextButton.icon(
-                    onPressed: () => setState(() => _expanded = true),
-                    icon: const Icon(QIcons.expandMore, size: 16),
-                    label: Text(
-                      '展开全部 ${group.songs.length} 首（已选 $selectedInGroup）',
-                      style: const TextStyle(fontSize: 12),
-                    ),
+                  child: QButton(
+                    label: '展开全部 ${group.songs.length} 首（已选 $selectedInGroup）',
+                    icon: QIcons.expandMore,
+                    secondary: true,
+                    onTap: () => setState(() => _expanded = true),
                   ),
                 )
               else if (_expanded && group.songs.length > _collapsedCount)
                 Center(
-                  child: TextButton.icon(
-                    onPressed: () => setState(() => _expanded = false),
-                    icon: const Icon(QIcons.expandLess, size: 16),
-                    label: const Text('收起', style: TextStyle(fontSize: 12)),
+                  child: QButton(
+                    label: '收起',
+                    icon: QIcons.expandLess,
+                    secondary: true,
+                    onTap: () => setState(() => _expanded = false),
                   ),
                 ),
             ],

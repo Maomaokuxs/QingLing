@@ -204,16 +204,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
           Widget playButton(String tag, SongFile? pick, Color color) {
             return Expanded(
-              child: FilledButton.icon(
-                onPressed: pick == null ? null : () => _comparePlay(pick),
-                icon: const Icon(QIcons.play, size: 20),
-                label: Text(
-                  pick == null ? '未选$tag' : '$tag · ${pick.displayName}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13),
-                ),
-                style: FilledButton.styleFrom(backgroundColor: color),
+              child: QButton(
+                label: pick == null ? '未选$tag' : '$tag · ${pick.displayName}',
+                icon: QIcons.play,
+                bgOverride: color,
+                onTap: pick == null ? null : () => _comparePlay(pick),
               ),
             );
           }
@@ -246,22 +241,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       shrinkWrap: true,
                       children: [
                         for (final s in g.songs)
-                          ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              s.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 13),
-                            ),
-                            subtitle: Text(
-                              '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize}',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
+                          QRow(
+                            title: s.displayName,
+                            subtitle:
+                                '${s.extension.toUpperCase()} · ${s.formattedBitrate} · ${s.formattedSize}',
+                            selected:
+                                pickA?.path == s.path || pickB?.path == s.path,
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -270,11 +255,6 @@ class _HomeScreenState extends State<HomeScreen> {
                                 if (pickB?.path == s.path)
                                   abChip('B', const Color(0xFF15181C)),
                               ],
-                            ),
-                            selected:
-                                pickA?.path == s.path || pickB?.path == s.path,
-                            selectedTileColor: scheme.primary.withValues(
-                              alpha: 0.08,
                             ),
                             onTap: () => assign(s),
                           ),
@@ -442,14 +422,14 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 12),
               _statRow('总歌曲', '$totalSongs 首 · ${_fmt(totalBytes)}'),
               _statRow('重复组', '${groups.length} 组'),
-              const Divider(height: 20),
+              const SizedBox(height: 12),
               for (final label in order)
                 if (byLabel.containsKey(label))
                   _statRow(
                     label,
                     '${byLabel[label]!.length} 首 · ${_fmt(byLabel[label]!.fold(0, (p, e) => p + e.sizeBytes))}',
                   ),
-              const Divider(height: 20),
+              const SizedBox(height: 12),
               _statRow('已选删除', '$totalSelected 首'),
               _statRow('可释放', _fmt(totalSelectedBytes)),
             ],
@@ -537,12 +517,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPressed: () => Navigator.pop(c2, false),
                     child: const Text('取消'),
                   ),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFC0392B),
-                    ),
-                    onPressed: () => Navigator.pop(c2, true),
-                    child: const Text('移至回收站'),
+                  QButton(
+                    label: '移至回收站',
+                    danger: true,
+                    onTap: () => Navigator.pop(c2, true),
                   ),
                 ],
               ),
@@ -575,21 +553,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     for (final f in e.value)
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(QIcons.music, size: 20),
-                        title: Text(
-                          f.displayName,
-                          style: const TextStyle(fontSize: 13),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${f.formattedSize} · ${f.formattedBitrate} · ${f.path}',
-                          style: const TextStyle(fontSize: 11),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                      QRow(
+                        leading: const QIconTile(QIcons.music, size: 40),
+                        title: f.displayName,
+                        subtitle:
+                            '${f.formattedSize} · ${f.formattedBitrate} · ${f.path}',
                       ),
                   ],
                 ],
@@ -654,7 +622,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final freedBytes = deletedRecords.fold(0, (p, e) => p + e.size);
     await showDialog(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => QDialog(
         title: const Text('已移至回收站'),
         content: Text(
           '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
