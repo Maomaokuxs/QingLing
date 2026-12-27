@@ -831,7 +831,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return QEmpty(
       isNoDup ? '已扫描 $totalSongs 首，未发现重复歌曲。' : status,
       title: isNoDup ? '没有重复项目' : '发现重复歌曲',
-      coverSeed: isNoDup ? 1 : 0,
+      icon: QIcons.organize,
       actionLabel: isNoDup ? '再次整理' : '开始整理',
       onAction: widget.onRescanInOrganize ?? coordinator.scan,
     );

@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../models/song_file.dart';
@@ -110,8 +113,59 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 广播当前曲目到媒体会话/通知栏：先发无封面版不阻塞切歌，
   /// 封面字节异步落缓存文件后带 file Uri 补发（audio_service
   /// 原生层 decodeFile 读图）；切歌后旧封面结果丢弃不串歌。
+  Uri? _placeholderUri;
+  Future<Uri?>? _placeholderFuture;
+
+  /// 通知栏无封面占位 A：浅灰底深灰音符位图，生成一次落缓存复用。
+  Future<Uri?> _placeholderCoverUri() {
+    if (_placeholderUri != null) return Future.value(_placeholderUri);
+    return _placeholderFuture ??= () async {
+      try {
+        final dir = await CacheService.cacheDir();
+        final coverDir = Directory('${dir.path}/notification_cover');
+        if (!await coverDir.exists()) await coverDir.create(recursive: true);
+        final file = File('${coverDir.path}/placeholder_a.png');
+        if (!await file.exists()) {
+          const size = 512.0;
+          final recorder = ui.PictureRecorder();
+          final canvas = ui.Canvas(recorder);
+          canvas.drawRect(
+            const ui.Rect.fromLTWH(0, 0, size, size),
+            ui.Paint()..color = const ui.Color(0xFFEDF1F4),
+          );
+          const icon = MingCuteFilledConst.music;
+          final painter = TextPainter(
+            text: TextSpan(
+              text: String.fromCharCode(icon.codePoint),
+              style: TextStyle(
+                fontSize: size * 0.42,
+                fontFamily: icon.fontFamily,
+                package: icon.fontPackage,
+                color: const ui.Color(0xFF6D7D8B),
+              ),
+            ),
+            textDirection: ui.TextDirection.ltr,
+          )..layout();
+          painter.paint(
+            canvas,
+            ui.Offset((size - painter.width) / 2, (size - painter.height) / 2),
+          );
+          final image = await recorder.endRecording().toImage(512, 512);
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (data == null) return null;
+          await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
+        }
+        return _placeholderUri = file.uri;
+      } catch (e) {
+        AppLog.warn('player placeholder cover failed', e);
+        return null;
+      }
+    }();
+  }
+
   void _publishMediaItem(SongFile s) {
-    mediaItem.add(_mediaItemOf(s));
+    // 先发占位 A（已生成时）不阻塞切歌，真封面异步补发替换。
+    mediaItem.add(_mediaItemOf(s, artUri: _placeholderUri));
     unawaited(_attachCover(s));
   }
 
@@ -123,7 +177,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         s.sizeBytes,
         mtime: s.dateModified,
       );
-      if (bytes == null || bytes.isEmpty) return;
+      if (bytes == null || bytes.isEmpty) {
+        final uri = await _placeholderCoverUri();
+        if (uri != null && current?.path == s.path) {
+          mediaItem.add(_mediaItemOf(s, artUri: uri));
+        }
+        return;
+      }
       final dir = await CacheService.cacheDir();
       final coverDir = Directory('${dir.path}/notification_cover');
       if (!await coverDir.exists()) await coverDir.create(recursive: true);

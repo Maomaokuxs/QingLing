@@ -681,8 +681,8 @@ class QIconTile extends StatelessWidget {
   }
 }
 
-/// 封面：只用大圆角方形 squircle（列表/迷你条/全屏统一），
-/// 高亮色底 + 白色 Q 环几何 + 实心音符，不再蓝金渐变随机换色。
+/// 封面：只用大圆角方形 squircle（列表/迷你条/全屏统一）；
+/// 无封面占位 A 浅灰底深灰音符。
 class QCover extends StatelessWidget {
   const QCover({
     super.key,
@@ -717,45 +717,20 @@ class QCover extends StatelessWidget {
         ),
       );
     }
+    // 无封面占位 A：浅灰底 + 深灰实心音符（小尺寸与大图统一，
+    // 2026-12-27 定版；深色模式走中性徽章色对自动适配）。
     return ClipRRect(
       borderRadius: BorderRadius.circular(r),
       child: Container(
         width: size,
         height: size,
-        color: t.primary,
-        child: Stack(
-          children: [
-            Positioned(
-              right: -size * 0.28,
-              top: -size * 0.28,
-              child: Container(
-                width: size * 0.74,
-                height: size * 0.74,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.82),
-                    width: size * 0.13,
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              left: -size * 0.15,
-              bottom: -size * 0.17,
-              child: Container(
-                width: size * 0.41,
-                height: size * 0.41,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: 0.24),
-                ),
-              ),
-            ),
-            Center(
-              child: Icon(QIcons.music, color: Colors.white, size: size * 0.42),
-            ),
-          ],
+        color: t.neutralBadgeBg,
+        child: Center(
+          child: Icon(
+            QIcons.music,
+            color: t.neutralBadgeText,
+            size: size * 0.42,
+          ),
         ),
       ),
     );
@@ -1150,7 +1125,6 @@ class QEmpty extends StatelessWidget {
     this.actionLabel,
     this.onAction,
     this.compact = false,
-    this.coverSeed = 0,
   });
   final String text;
   final IconData icon;
@@ -1162,7 +1136,6 @@ class QEmpty extends StatelessWidget {
 
   /// 轻提示变体：一行灰字（如整理页「曲库很干净」定版长相，只收口）。
   final bool compact;
-  final int coverSeed;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -1182,7 +1155,22 @@ class QEmpty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            QCover(seed: coverSeed, size: title == null ? 64 : 72),
+            // 空状态各自图标，灰色简单风（与无封面 A 同色对）。
+            Container(
+              width: title == null ? 64 : 72,
+              height: title == null ? 64 : 72,
+              decoration: BoxDecoration(
+                color: t.neutralBadgeBg,
+                borderRadius: BorderRadius.circular(
+                  (title == null ? 64 : 72) * 0.35,
+                ),
+              ),
+              child: Icon(
+                icon,
+                color: t.neutralBadgeText,
+                size: (title == null ? 64 : 72) * 0.42,
+              ),
+            ),
             const SizedBox(height: 16),
             if (title != null) ...[
               Text(title!, textAlign: TextAlign.center, style: t.titleLg),

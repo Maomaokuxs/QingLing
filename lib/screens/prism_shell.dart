@@ -510,6 +510,9 @@ class _LibraryPageState extends State<_LibraryPage>
                     widget.coordinator.allSongs.isEmpty
                         ? '共 0 首\n曲库为空，点右上角刷新扫描'
                         : '没有匹配的歌曲',
+                    icon: widget.coordinator.allSongs.isEmpty
+                        ? QIcons.music
+                        : QIcons.search,
                   )
                 : Stack(
                     children: [
@@ -1639,7 +1642,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
         const SizedBox(height: 12),
         Expanded(
           child: _lyrics.isEmpty
-              ? const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示')
+              ? const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示', icon: QIcons.lyrics)
               : ListView.builder(
                   controller: _lyricScroll,
                   physics: const ClampingScrollPhysics(),
