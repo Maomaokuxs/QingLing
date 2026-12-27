@@ -68,6 +68,7 @@ class QIcons {
   static const bug = MingCuteFilledConst.bug;
   static const newFolder = MingCuteFilledConst.folder;
   static const heart = MingCuteFilledConst.heart;
+  static const box = MingCuteFilledConst.box;
 }
 
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
@@ -1120,14 +1121,14 @@ class QEmpty extends StatelessWidget {
   const QEmpty(
     this.text, {
     super.key,
-    this.icon = QIcons.music,
+    this.icon,
     this.title,
     this.actionLabel,
     this.onAction,
     this.compact = false,
   });
   final String text;
-  final IconData icon;
+  final IconData? icon;
 
   /// 大标题（重复页无重复等整页空状态）；为空只显示说明文案。
   final String? title;
@@ -1140,12 +1141,25 @@ class QEmpty extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     if (compact) {
+      // 轻提示：给了图标就图标+文字一行（如曲库干净对勾），没给纯文字。
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Text(
-          text,
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 13, color: t.muted),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 16, color: t.neutralBadgeText),
+              const SizedBox(width: 6),
+            ],
+            Flexible(
+              child: Text(
+                text,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: t.muted),
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -1166,7 +1180,7 @@ class QEmpty extends StatelessWidget {
                 ),
               ),
               child: Icon(
-                icon,
+                icon ?? QIcons.music,
                 color: t.neutralBadgeText,
                 size: (title == null ? 64 : 72) * 0.42,
               ),

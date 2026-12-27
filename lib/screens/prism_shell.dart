@@ -951,7 +951,7 @@ class _OrganizePage extends StatelessWidget {
           const SizedBox(height: 14),
           const Align(
             alignment: Alignment.centerLeft,
-            child: QEmpty('曲库很干净，没有待处理项', compact: true),
+            child: QEmpty('曲库很干净，没有待处理项', icon: QIcons.check, compact: true),
           ),
         ] else ...[
           const SizedBox(height: 14),
@@ -1563,7 +1563,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 borderRadius: BorderRadius.circular(24),
               ),
               child: _lyrics.isEmpty
-                  ? const QEmpty('暂无歌词', compact: true)
+                  ? const QEmpty('暂无歌词', icon: QIcons.lyrics, compact: true)
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.center,

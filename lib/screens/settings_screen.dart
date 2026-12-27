@@ -421,7 +421,11 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                 valueListenable: IgnoreService.labels,
                 builder: (context, labels, _) {
                   if (ignored.isEmpty) {
-                    return const QEmpty('没有被忽略的分组。', compact: true);
+                    return const QEmpty(
+                      '没有被忽略的分组。',
+                      icon: QIcons.list,
+                      compact: true,
+                    );
                   }
                   final keys = ignored.toList()
                     ..sort((a, b) {

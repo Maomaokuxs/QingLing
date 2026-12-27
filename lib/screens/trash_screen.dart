@@ -113,7 +113,7 @@ class _TrashScreenState extends State<TrashScreen> {
       child: loading
           ? const QLoading()
           : records.isEmpty
-          ? const QEmpty('回收站为空\n删除的歌曲将移至此处，可恢复或永久删除', icon: QIcons.recycle)
+          ? const QEmpty('回收站为空\n删除的歌曲将移至此处，可恢复或永久删除', icon: QIcons.box)
           : Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
               child: QCard(

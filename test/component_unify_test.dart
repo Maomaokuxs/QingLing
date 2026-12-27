@@ -137,14 +137,14 @@ void main() {
           children: [
             QCover(size: 52),
             QCover(size: 200),
-            QEmpty('回收站为空', icon: QIcons.recycle),
+            QEmpty('回收站为空', icon: QIcons.box),
           ],
         ),
       ),
     );
     // 小图与大图都是灰音符；空状态是回收站图标不是音符。
     expect(find.byIcon(QIcons.music), findsNWidgets(2));
-    expect(find.byIcon(QIcons.recycle), findsOneWidget);
+    expect(find.byIcon(QIcons.box), findsOneWidget);
     final icon = tester.widget<Icon>(find.byIcon(QIcons.music).first);
     expect(icon.color, const Color(0xFF6D7D8B));
     final containers = tester.widgetList<Container>(find.byType(Container));
