@@ -82,6 +82,14 @@ internal class ScanChannel(private val activity: Activity) {
                 } else {
                     result.error("ARG_ERROR", "path null", null)
                 }
+            } else if (call.method == "lyricsText") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    lyricsText(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
             } else if (call.method == "chromaFingerprint") {
                 val id = call.argument<Number>("id")?.toLong() ?: 0L
                 val path = call.argument<String>("path")
@@ -880,6 +888,213 @@ internal class ScanChannel(private val activity: Activity) {
         if (out !== bmp) out.recycle()
         bmp.recycle()
         return bos.toByteArray()
+    }
+
+
+    /// 歌词文本：同目录同名 .lrc 优先，其次内嵌歌词
+    /// （MP3 ID3 USLT / FLAC Vorbis LYRICS / M4A ©lyr）。
+    /// 无歌词返回 null。跑在后台线程，日志不记歌词内容。
+    private fun lyricsText(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doLyricsText(id, path))
+            } catch (e: Exception) {
+                result.success(null)
+            }
+        }.start()
+    }
+
+    private fun doLyricsText(id: Long, path: String): String? {
+        // 1. 同目录同名 .lrc（大小写两种扩展名都试）
+        try {
+            val dot = path.lastIndexOf('.')
+            val base = if (dot > 0) path.substring(0, dot) else path
+            for (ext in listOf(".lrc", ".LRC")) {
+                val f = File(base + ext)
+                if (f.isFile && f.length() in 1..2_000_000) {
+                    val text = decodeText(f.readBytes())
+                    if (!text.isNullOrBlank()) return text
+                }
+            }
+        } catch (_: Exception) { }
+        // 2. 内嵌歌词：读文件头 8MB 内解析标签
+        return try {
+            val bytes = readHeadBytes(id, path, 8 * 1024 * 1024) ?: return null
+            embeddedLyrics(bytes)
+        } catch (_: Exception) { null }
+    }
+
+    private fun decodeText(bytes: ByteArray): String? {
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, Charsets.UTF_16BE)
+        }
+        return try {
+            val dec = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: Exception) {
+            try { String(bytes, charset("GBK")) } catch (_: Exception) { null }
+        }
+    }
+
+    private fun readHeadBytes(id: Long, path: String, max: Int): ByteArray? {
+        val pfd = openAudioFdById(id) ?: openAudioFd(path)
+        if (pfd != null) {
+            try {
+                java.io.FileInputStream(pfd.fileDescriptor).use { input ->
+                    val buf = ByteArray(max)
+                    var off = 0
+                    while (off < max) {
+                        val n = input.read(buf, off, max - off)
+                        if (n < 0) break
+                        off += n
+                    }
+                    return if (off > 0) buf.copyOf(off) else null
+                }
+            } finally {
+                try { pfd.close() } catch (_: Exception) {}
+            }
+        }
+        val f = File(path)
+        if (!f.isFile) return null
+        return f.inputStream().use { it.readNBytes(max) }
+    }
+
+    private fun embeddedLyrics(b: ByteArray): String? {
+        // MP3 ID3v2 USLT
+        if (b.size > 10 && b[0] == 'I'.code.toByte() && b[1] == 'D'.code.toByte() &&
+            b[2] == '3'.code.toByte()) {
+            val major = b[3].toInt() and 0xFF
+            val tagSize = ((b[6].toInt() and 0x7F) shl 21) or
+                ((b[7].toInt() and 0x7F) shl 14) or
+                ((b[8].toInt() and 0x7F) shl 7) or (b[9].toInt() and 0x7F)
+            var pos = 10
+            val end = minOf(b.size, 10 + tagSize)
+            while (pos + 10 <= end) {
+                val frameId = String(b, pos, 4, Charsets.ISO_8859_1)
+                if (!frameId.all { it.isLetterOrDigit() }) break
+                val frameSize = if (major >= 4) {
+                    ((b[pos + 4].toInt() and 0x7F) shl 21) or
+                        ((b[pos + 5].toInt() and 0x7F) shl 14) or
+                        ((b[pos + 6].toInt() and 0x7F) shl 7) or
+                        (b[pos + 7].toInt() and 0x7F)
+                } else {
+                    ((b[pos + 4].toInt() and 0xFF) shl 24) or
+                        ((b[pos + 5].toInt() and 0xFF) shl 16) or
+                        ((b[pos + 6].toInt() and 0xFF) shl 8) or
+                        (b[pos + 7].toInt() and 0xFF)
+                }
+                if (frameSize <= 0 || pos + 10 + frameSize > b.size) break
+                if (frameId == "USLT" && frameSize > 4) {
+                    val enc = b[pos + 10].toInt() and 0xFF
+                    // 跳过语言 3 字节与描述符（以终止符结尾）
+                    var start = pos + 14
+                    val frameEnd = pos + 10 + frameSize
+                    if (enc == 1 || enc == 2) {
+                        while (start + 1 < frameEnd &&
+                            !(b[start].toInt() == 0 && b[start + 1].toInt() == 0)) start += 2
+                        start += 2
+                    } else {
+                        while (start < frameEnd && b[start].toInt() != 0) start++
+                        start++
+                    }
+                    if (start < frameEnd) {
+                        val cs = when (enc) {
+                            0 -> Charsets.ISO_8859_1
+                            1 -> Charsets.UTF_16
+                            2 -> Charsets.UTF_16BE
+                            else -> Charsets.UTF_8
+                        }
+                        val text = String(b, start, frameEnd - start, cs)
+                            .trim('\u0000', ' ', '\n', '\r')
+                        if (text.isNotBlank()) return text
+                    }
+                }
+                pos += 10 + frameSize
+            }
+            return null
+        }
+        // FLAC Vorbis comment LYRICS
+        if (b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "fLaC") {
+            var pos = 4
+            while (pos + 4 <= b.size) {
+                val last = (b[pos].toInt() and 0x80) != 0
+                val type = b[pos].toInt() and 0x7F
+                val len = ((b[pos + 1].toInt() and 0xFF) shl 16) or
+                    ((b[pos + 2].toInt() and 0xFF) shl 8) or
+                    (b[pos + 3].toInt() and 0xFF)
+                val dataStart = pos + 4
+                if (type == 4 && dataStart + len <= b.size) {
+                    var p = dataStart
+                    fun le32(): Int {
+                        val v = (b[p].toInt() and 0xFF) or
+                            ((b[p + 1].toInt() and 0xFF) shl 8) or
+                            ((b[p + 2].toInt() and 0xFF) shl 16) or
+                            ((b[p + 3].toInt() and 0xFF) shl 24)
+                        p += 4; return v
+                    }
+                    val vendorLen = le32(); p += vendorLen
+                    if (p + 4 <= dataStart + len) {
+                        val count = le32()
+                        repeat(count) {
+                            if (p + 4 > dataStart + len) return@repeat
+                            val l = le32()
+                            if (l < 0 || p + l > dataStart + len) return@repeat
+                            val entry = String(b, p, l, Charsets.UTF_8)
+                            p += l
+                            val eq = entry.indexOf('=')
+                            if (eq > 0 && entry.substring(0, eq)
+                                    .equals("LYRICS", ignoreCase = true)) {
+                                val text = entry.substring(eq + 1).trim()
+                                if (text.isNotBlank()) return text
+                            }
+                        }
+                    }
+                }
+                if (last) break
+                pos = dataStart + len
+            }
+            return null
+        }
+        // M4A ©lyr atom（粗扫标记，取 data 原子文本）
+        val marker = byteArrayOf(0xA9.toByte(), 'l'.code.toByte(),
+            'y'.code.toByte(), 'r'.code.toByte())
+        var idx = indexOfBytes(b, marker)
+        if (idx >= 4) {
+            val atomSize = ((b[idx - 4].toInt() and 0xFF) shl 24) or
+                ((b[idx - 3].toInt() and 0xFF) shl 16) or
+                ((b[idx - 2].toInt() and 0xFF) shl 8) or
+                (b[idx - 1].toInt() and 0xFF)
+            val atomEnd = minOf(b.size, idx - 4 + atomSize)
+            val dataMarker = "data".toByteArray(Charsets.ISO_8859_1)
+            val d = indexOfBytes(b, dataMarker, idx, atomEnd)
+            if (d >= 0 && d + 12 < atomEnd) {
+                val text = String(b, d + 12, atomEnd - (d + 12), Charsets.UTF_8)
+                    .trim('\u0000', ' ', '\n', '\r')
+                if (text.isNotBlank()) return text
+            }
+        }
+        return null
+    }
+
+    private fun indexOfBytes(
+        b: ByteArray, needle: ByteArray, from: Int = 0, until: Int = b.size,
+    ): Int {
+        var i = from
+        while (i + needle.size <= until) {
+            var ok = true
+            for (j in needle.indices) if (b[i + j] != needle[j]) { ok = false; break }
+            if (ok) return i
+            i++
+        }
+        return -1
     }
 
     private data class MonoSegment(val samples: FloatArray, val filled: Int, val sampleRate: Int)
