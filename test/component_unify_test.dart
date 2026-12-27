@@ -123,4 +123,14 @@ void main() {
     expect(find.text('曲库统计'), findsOneWidget);
     expect(find.text('内容'), findsOneWidget);
   });
+
+  testWidgets('选项行按压不跟手拉动 maxPull=0', (tester) async {
+    await tester.pumpWidget(
+      _wrap(QRow(title: '歌词去重', onTap: () {})),
+    );
+    final press = tester.widget<prism.ElasticPress>(
+      find.byType(prism.ElasticPress),
+    );
+    expect(press.maxPull, 0);
+  });
 }

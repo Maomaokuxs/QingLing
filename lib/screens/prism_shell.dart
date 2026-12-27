@@ -1113,7 +1113,7 @@ class QMiniPlayer extends StatelessWidget {
             : 0.0;
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
-          child: prism.ElasticPress(
+          child: prism.ElasticPress(maxPull: 0, 
             child: GestureDetector(
               onTap: () => _pushPlayer(context),
               behavior: HitTestBehavior.opaque,
@@ -1192,7 +1192,7 @@ class QMiniPlayer extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            prism.ElasticPress(
+                            prism.ElasticPress(maxPull: 0, 
                               child: GestureDetector(
                                 onTap: player.toggle,
                                 behavior: HitTestBehavior.opaque,
@@ -1221,7 +1221,7 @@ class QMiniPlayer extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 6),
-                            prism.ElasticPress(
+                            prism.ElasticPress(maxPull: 0, 
                               child: GestureDetector(
                                 onTap: player.skipToNext,
                                 behavior: HitTestBehavior.opaque,
@@ -1630,7 +1630,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           onPressed: player.skipToPrevious,
           icon: Icon(QIcons.previous, color: t.text),
         ),
-        prism.ElasticPress(
+        prism.ElasticPress(maxPull: 0, 
           child: GestureDetector(
             onTap: player.toggle,
             behavior: HitTestBehavior.opaque,
