@@ -9,6 +9,7 @@ import '../ui/qingling_ui.dart';
 import '../widgets/update_prompt.dart';
 import '../services/app_log.dart';
 import '../services/diagnostics_service.dart';
+import 'changelog_screen.dart';
 import 'licenses_screen.dart';
 import 'settings_screen.dart' show UpdateCheckTile;
 import '../widgets/service_error_text.dart';
@@ -105,19 +106,11 @@ class _AboutScreenState extends State<AboutScreen> {
     }
   }
 
-  Future<void> _showChangelog() async {
-    final notes = await UpdateService.fetchChangelogNotes(_version);
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (c) => QDialog(
-        title: Text('更新日志 · $_version'),
-        content: SingleChildScrollView(
-          child: Text(notes.isEmpty ? '暂时拉不到更新日志，请检查网络。' : notes),
-        ),
-        actions: [
-          QButton(label: '关闭', secondary: true, onTap: () => Navigator.pop(c)),
-        ],
+  void _showChangelog() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChangelogScreen(currentVersion: _version),
       ),
     );
   }

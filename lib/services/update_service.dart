@@ -64,10 +64,18 @@ class UpdateInfo {
     this.mirrorSha256Url = '',
   });
 
-  UpdateInfo copyWith({String? buildId, String? expectedSha256, bool? isHotfix}) {
+  UpdateInfo copyWith({
+    String? buildId,
+    String? expectedSha256,
+    bool? isHotfix,
+  }) {
     return UpdateInfo(
-      tag: tag, name: name, notes: notes, apkUrl: apkUrl,
-      apkSizeBytes: apkSizeBytes, sha256Url: sha256Url,
+      tag: tag,
+      name: name,
+      notes: notes,
+      apkUrl: apkUrl,
+      apkSizeBytes: apkSizeBytes,
+      sha256Url: sha256Url,
       updateJsonUrl: updateJsonUrl,
       buildId: buildId ?? this.buildId,
       expectedSha256: expectedSha256 ?? this.expectedSha256,
@@ -97,8 +105,9 @@ class UpdateInfo {
     final url = apk['browser_download_url'] as String? ?? '';
     if (url.isEmpty) return null;
     final tag = j['tag_name'] as String? ?? '';
-    final version =
-        tag.startsWith('v') || tag.startsWith('V') ? tag.substring(1) : tag;
+    final version = tag.startsWith('v') || tag.startsWith('V')
+        ? tag.substring(1)
+        : tag;
     return UpdateInfo(
       tag: tag,
       name: j['name'] as String? ?? '',
@@ -151,8 +160,7 @@ class UpdateService {
       'https://api.github.com/repos/Maomaokuxs/QingLing/releases/latest';
 
   /// Gitee 镜像仓库：只放 update.json/changelog.json 与 Release 附件。
-  static const giteeRawBase =
-      'https://gitee.com/Maomaokuxs/QingLing/raw/main';
+  static const giteeRawBase = 'https://gitee.com/Maomaokuxs/QingLing/raw/main';
   static const githubRawBase =
       'https://raw.githubusercontent.com/Maomaokuxs/QingLing/main';
 
@@ -196,8 +204,49 @@ class UpdateService {
         if (notes is! List) return '';
         return notes.map((n) => '· $n').join('\n');
       }
-    } catch (e) { AppLog.warn('update_service ignored error', e); }
+    } catch (e) {
+      AppLog.warn('update_service ignored error', e);
+    }
     return '';
+  }
+
+  /// 解析 changelog.json 全部版本（新到旧原样保留）。
+  static List<({String version, String date, List<String> notes})>
+  parseChangelog(String body) {
+    try {
+      final j = jsonDecode(body);
+      if (j is! Map) return const [];
+      final versions = j['versions'];
+      if (versions is! List) return const [];
+      return [
+        for (final v in versions)
+          if (v is Map && (v['version'] as String? ?? '').isNotEmpty)
+            (
+              version: v['version'] as String,
+              date: v['date'] as String? ?? '',
+              notes: [for (final n in (v['notes'] as List? ?? const [])) '$n'],
+            ),
+      ];
+    } catch (e) {
+      AppLog.warn('update_service ignored error', e);
+    }
+    return const [];
+  }
+
+  /// 拉全部更新日志：GitHub raw 失败切 Gitee 镜像。拉不到返回空表。
+  static Future<List<({String version, String date, List<String> notes})>>
+  fetchChangelog() async {
+    for (final base in [githubRawBase, giteeRawBase]) {
+      try {
+        final res = await _nativeGet('$base/changelog.json');
+        if ((res['status'] as int? ?? 0) != 200) continue;
+        final list = parseChangelog(res['body'] as String? ?? '');
+        if (list.isNotEmpty) return list;
+      } catch (e) {
+        AppLog.warn('update_service ignored error', e);
+      }
+    }
+    return const [];
   }
 
   /// 拉更新日志：GitHub raw 失败切 Gitee 镜像。拉不到返回 ''。
@@ -206,10 +255,11 @@ class UpdateService {
       try {
         final res = await _nativeGet('$base/changelog.json');
         if ((res['status'] as int? ?? 0) != 200) continue;
-        final notes =
-            changelogNotesFor(res['body'] as String? ?? '', version);
+        final notes = changelogNotesFor(res['body'] as String? ?? '', version);
         if (notes.isNotEmpty) return notes;
-      } catch (e) { AppLog.warn('update_service ignored error', e); }
+      } catch (e) {
+        AppLog.warn('update_service ignored error', e);
+      }
     }
     return '';
   }
@@ -244,9 +294,12 @@ class UpdateService {
     String current;
     try {
       current = await AppVersion.get();
-    } catch (e) { AppLog.warn('update_service error', e);
-      return const UpdateCheckResult(UpdateStatus.error,
-          error: ServiceError(ServiceErrorCode.updateCurrentVersionUnreadable));
+    } catch (e) {
+      AppLog.warn('update_service error', e);
+      return const UpdateCheckResult(
+        UpdateStatus.error,
+        error: ServiceError(ServiceErrorCode.updateCurrentVersionUnreadable),
+      );
     }
     try {
       final apiResult = await _checkViaApi(current);
@@ -273,15 +326,20 @@ class UpdateService {
       final info = await _infoViaGitee();
       if (info == null) return fallback;
       final decision = decideUpdate(
-        releaseVersion: info.version, currentVersion: current,
-        releaseBuild: info.buildId, currentBuild: AppVersion.buildId,
+        releaseVersion: info.version,
+        currentVersion: current,
+        releaseBuild: info.buildId,
+        currentBuild: AppVersion.buildId,
       );
       if (decision != UpdateDecision.upToDate) {
-        return UpdateCheckResult(UpdateStatus.available,
-            info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix));
+        return UpdateCheckResult(
+          UpdateStatus.available,
+          info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix),
+        );
       }
       return UpdateCheckResult(UpdateStatus.upToDate, info: info);
-    } catch (e) { AppLog.warn('update_service error', e);
+    } catch (e) {
+      AppLog.warn('update_service error', e);
       return fallback;
     }
   }
@@ -298,14 +356,18 @@ class UpdateService {
     if (status != 200) {
       return UpdateCheckResult(
         UpdateStatus.error,
-        error: ServiceError(ServiceErrorCode.updateServerStatus,
-            statusCode: status),
+        error: ServiceError(
+          ServiceErrorCode.updateServerStatus,
+          statusCode: status,
+        ),
       );
     }
     final raw = jsonDecode(body);
     if (raw is! Map<String, dynamic>) {
-      return const UpdateCheckResult(UpdateStatus.error,
-          error: ServiceError(ServiceErrorCode.updateMalformedData));
+      return const UpdateCheckResult(
+        UpdateStatus.error,
+        error: ServiceError(ServiceErrorCode.updateMalformedData),
+      );
     }
     final info = UpdateInfo.fromReleaseJson(raw);
     if (info == null) {
@@ -313,12 +375,16 @@ class UpdateService {
     }
     final enriched = await _enrich(info);
     final decision = decideUpdate(
-      releaseVersion: enriched.version, currentVersion: current,
-      releaseBuild: enriched.buildId, currentBuild: AppVersion.buildId,
+      releaseVersion: enriched.version,
+      currentVersion: current,
+      releaseBuild: enriched.buildId,
+      currentBuild: AppVersion.buildId,
     );
     if (decision != UpdateDecision.upToDate) {
-      return UpdateCheckResult(UpdateStatus.available,
-          info: enriched.copyWith(isHotfix: decision == UpdateDecision.hotfix));
+      return UpdateCheckResult(
+        UpdateStatus.available,
+        info: enriched.copyWith(isHotfix: decision == UpdateDecision.hotfix),
+      );
     }
     return UpdateCheckResult(UpdateStatus.upToDate, info: enriched);
   }
@@ -335,7 +401,8 @@ class UpdateService {
         buildId: j['build'] as String? ?? '',
         expectedSha256: (j['sha256'] as String? ?? '').toLowerCase(),
       );
-    } catch (e) { AppLog.warn('update_service error', e);
+    } catch (e) {
+      AppLog.warn('update_service error', e);
       return info;
     }
   }
@@ -357,13 +424,15 @@ class UpdateService {
         apiError = const ServiceError(ServiceErrorCode.updateMalformedData);
       } else if (status == 404) {
         return const LatestInfoResult(
-            error: ServiceError(ServiceErrorCode.updateNoReleases));
+          error: ServiceError(ServiceErrorCode.updateNoReleases),
+        );
       } else {
         apiError = classifyHttpFailure(status: status);
       }
     } on PlatformException catch (e) {
       apiError = classifyHttpFailure(exceptionMessage: e.message);
-    } catch (e) { AppLog.warn('update_service error', e);
+    } catch (e) {
+      AppLog.warn('update_service error', e);
       apiError = const ServiceError(ServiceErrorCode.updateMalformedData);
     }
     // 网页兜底：不依赖 API 限流额度。
@@ -378,10 +447,15 @@ class UpdateService {
     try {
       final info = await _infoViaGitee();
       if (info != null) return LatestInfoResult(info: info);
-    } catch (e) { AppLog.warn('update_service ignored error', e); }
+    } catch (e) {
+      AppLog.warn('update_service ignored error', e);
+    }
     return LatestInfoResult(
-        error: ServiceError(ServiceErrorCode.updateLatestFetchFailed,
-            cause: webError));
+      error: ServiceError(
+        ServiceErrorCode.updateLatestFetchFailed,
+        cause: webError,
+      ),
+    );
   }
 
   /// 网页兜底取最新 release 信息：302 Location 取 tag，按命名规则拼资产地址，
@@ -414,8 +488,10 @@ class UpdateService {
   }
 
   /// HTTP 失败分类：区分限流、服务器错误与网络不通，只回错误码。
-  static ServiceError classifyHttpFailure(
-      {int? status, String? exceptionMessage}) {
+  static ServiceError classifyHttpFailure({
+    int? status,
+    String? exceptionMessage,
+  }) {
     if (status != null) {
       if (status == 403 || status == 429) {
         return const ServiceError(ServiceErrorCode.httpRateLimited);
@@ -423,8 +499,10 @@ class UpdateService {
       if (status == 404) {
         return const ServiceError(ServiceErrorCode.httpNotFound);
       }
-      return ServiceError(ServiceErrorCode.updateServerStatus,
-          statusCode: status);
+      return ServiceError(
+        ServiceErrorCode.updateServerStatus,
+        statusCode: status,
+      );
     }
     final m = exceptionMessage ?? '';
     if (m.contains('UnknownHost') || m.contains('Unable to resolve')) {
@@ -452,9 +530,10 @@ class UpdateService {
     if (info.sha256Url.isEmpty && info.mirrorSha256Url.isEmpty) {
       return const Sha256FetchResult.missing();
     }
-    final urls = [info.sha256Url, info.mirrorSha256Url]
-        .where((u) => u.isNotEmpty)
-        .toList();
+    final urls = [
+      info.sha256Url,
+      info.mirrorSha256Url,
+    ].where((u) => u.isNotEmpty).toList();
     Sha256FetchResult? lastError;
     for (final url in urls) {
       final r = await _fetchSha256From(url);
@@ -471,9 +550,7 @@ class UpdateService {
       final status = res['status'] as int? ?? 0;
       if (status == 404) return const Sha256FetchResult.missing();
       if (status != 200) {
-        return Sha256FetchResult(
-          error: classifyHttpFailure(status: status),
-        );
+        return Sha256FetchResult(error: classifyHttpFailure(status: status));
       }
       final value = parseSha256File(res['body'] as String? ?? '');
       if (value == null) return const Sha256FetchResult.missing();
@@ -521,12 +598,16 @@ class UpdateService {
       );
     }
     final decision = decideUpdate(
-      releaseVersion: info.version, currentVersion: current,
-      releaseBuild: info.buildId, currentBuild: AppVersion.buildId,
+      releaseVersion: info.version,
+      currentVersion: current,
+      releaseBuild: info.buildId,
+      currentBuild: AppVersion.buildId,
     );
     if (decision != UpdateDecision.upToDate) {
-      return UpdateCheckResult(UpdateStatus.available,
-          info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix));
+      return UpdateCheckResult(
+        UpdateStatus.available,
+        info: info.copyWith(isHotfix: decision == UpdateDecision.hotfix),
+      );
     }
     return UpdateCheckResult(UpdateStatus.upToDate, info: info);
   }
@@ -551,7 +632,8 @@ class UpdateService {
     if (isNewerVersion(releaseVersion, currentVersion)) {
       return UpdateDecision.newVersion;
     }
-    final same = _parseSemver(releaseVersion) != null &&
+    final same =
+        _parseSemver(releaseVersion) != null &&
         _parseSemver(currentVersion) != null &&
         _parseSemver(releaseVersion).toString() ==
             _parseSemver(currentVersion).toString();
@@ -649,21 +731,25 @@ class UpdateService {
   static Future<void> cancelDownload() async {
     try {
       await UpdateChannel.channel.invokeMethod<bool>('cancelDownload');
-    } catch (e) { AppLog.warn('update_service ignored error', e); }
+    } catch (e) {
+      AppLog.warn('update_service ignored error', e);
+    }
   }
 
   /// 调原生安装器安装指定 APK。返回是否成功调起安装界面。
   /// 首次安装需用户在系统提示里允许「安装未知应用」。
   static Future<bool> installApk(String path) async {
     try {
-      final ok = await UpdateChannel.channel.invokeMethod<bool>('installApk', {'path': path});
+      final ok = await UpdateChannel.channel.invokeMethod<bool>('installApk', {
+        'path': path,
+      });
       return ok ?? false;
-    } catch (e) { AppLog.warn('update_service error', e);
+    } catch (e) {
+      AppLog.warn('update_service error', e);
       return false;
     }
   }
 }
-
 
 /// latestInfo 结果：info 与 error 二选一。
 class LatestInfoResult {
@@ -679,9 +765,9 @@ class Sha256FetchResult {
   final ServiceError? error;
   const Sha256FetchResult({this.value, this.error}) : missing = false;
   const Sha256FetchResult.missing()
-      : value = null,
-        missing = true,
-        error = null;
+    : value = null,
+      missing = true,
+      error = null;
 }
 
 enum UpdateDecision { newVersion, hotfix, upToDate }
