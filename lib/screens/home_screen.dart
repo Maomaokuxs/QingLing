@@ -441,7 +441,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
               const SizedBox(height: 12),
               _statRow('已选删除', '$totalSelected 首'),
-              _statRow('可释放', _fmt(totalSelectedBytes)),
             ],
           ),
         ),
@@ -701,14 +700,6 @@ class _HomeScreenState extends State<HomeScreen> {
       child: QPage(
         title: '重复歌曲',
         actions: [
-          if (groups.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Text(
-                '${groups.length} 组',
-                style: TextStyle(color: QTokens.of(context).muted),
-              ),
-            ),
           QIconButton(
             icon: QIcons.recycle,
             tooltip: '回收站',
@@ -762,43 +753,50 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// 数据总览：一行文字，数字加粗，点击弹出曲库统计（原汇总行逻辑保留）
+  /// 顶部汇总三卡（C3）：组数 / 已选 / 可释放总数，可释放只此一处。
+  /// 点击弹出曲库统计（原汇总行逻辑保留）。
   Widget _buildStatsLine(ColorScheme scheme) {
-    return InkWell(
-      onTap: _showStatsSheet,
-      borderRadius: BorderRadius.circular(6),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-        child: RichText(
-          text: TextSpan(
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+    final t = QTokens.of(context);
+    Widget sum(String value, String label, {bool accent = false}) {
+      return Expanded(
+        flex: accent ? 3 : 2,
+        child: QCard(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const TextSpan(text: '共 '),
-              TextSpan(
-                text: '$totalSongs',
+              Text(
+                value,
                 style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurface,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w900,
+                  color: accent ? t.primary : t.text,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              const TextSpan(text: ' 首 · '),
-              TextSpan(
-                text: '${groups.length}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurface,
-                ),
-              ),
-              const TextSpan(text: ' 组重复 · 可释放 '),
-              TextSpan(
-                text: _fmt(totalSelectedBytes),
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurface,
-                ),
-              ),
+              const SizedBox(height: 2),
+              Text(label, style: TextStyle(fontSize: 13, color: t.muted)),
             ],
           ),
+        ),
+      );
+    }
+
+    return InkWell(
+      onTap: _showStatsSheet,
+      borderRadius: BorderRadius.circular(20),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+        child: Row(
+          children: [
+            sum('${groups.length} 组', '重复组'),
+            const SizedBox(width: 10),
+            sum('$totalSelected 首', '已选删除'),
+            const SizedBox(width: 10),
+            sum('可释放 ${_fmt(totalSelectedBytes)}', '移入回收站可恢复', accent: true),
+          ],
         ),
       ),
     );
@@ -886,9 +884,8 @@ class _HomeScreenState extends State<HomeScreen> {
             Expanded(
               flex: 2,
               child: QButton(
-                label: totalSelected > 0
-                    ? '删除已选 $totalSelected 首 · ${_fmt(totalSelectedBytes)}'
-                    : '删除已选 0 首',
+                // 可释放只在顶部汇总统计总数，底栏不重复
+                label: '删除已选 $totalSelected 首',
                 onTap: totalSelected > 0 ? _confirmDelete : null,
               ),
             ),
@@ -941,7 +938,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // 统计/chips/搜索钉在顶部，不随滚动消失（顶栏已在外层）
     return Column(
       children: [
-        Align(alignment: Alignment.centerLeft, child: _buildStatsLine(scheme)),
+        _buildStatsLine(scheme),
         _buildChipRow(scheme),
         _buildSearchRow(scheme),
         const SizedBox(height: 8),

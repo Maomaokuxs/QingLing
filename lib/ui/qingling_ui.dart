@@ -618,23 +618,27 @@ class QSongCover extends StatelessWidget {
 }
 
 class QBadge extends StatelessWidget {
-  const QBadge(this.text, {super.key});
+  const QBadge(this.text, {super.key, this.bg, this.fg});
   final String text;
+
+  /// 覆盖底色/字色（如扫描结果页需确认组黄色标注）；为空走高亮色。
+  final Color? bg;
+  final Color? fg;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: t.badgeBg,
+        color: bg ?? t.badgeBg,
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 11,
+          fontSize: 12,
           fontWeight: FontWeight.w800,
-          color: t.badgeText,
+          color: fg ?? t.badgeText,
         ),
       ),
     );
@@ -661,12 +665,45 @@ class QSwitch extends StatelessWidget {
 }
 
 class QCheckbox extends StatelessWidget {
-  const QCheckbox({super.key, required this.checked, required this.onTap});
+  const QCheckbox({
+    super.key,
+    required this.checked,
+    required this.onTap,
+    this.color,
+  });
   final bool checked;
   final VoidCallback onTap;
+
+  /// 标注色：给定则画同色圆圈（未选描边、已选实心），
+  /// 如扫描结果页确定组蓝、需确认组黄；为空走 prism 默认。
+  final Color? color;
   @override
-  Widget build(BuildContext context) =>
-      prism.Checkbox(value: checked, isCircle: true, onChanged: (_) => onTap());
+  Widget build(BuildContext context) {
+    final c = color;
+    if (c == null) {
+      return prism.Checkbox(
+        value: checked,
+        isCircle: true,
+        onChanged: (_) => onTap(),
+      );
+    }
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        width: 27,
+        height: 27,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: checked ? c : QTokens.of(context).card,
+          border: Border.all(color: c, width: 2.5),
+        ),
+        child: checked
+            ? const Icon(QIcons.check, size: 14, color: Colors.white)
+            : null,
+      ),
+    );
+  }
 }
 
 /// 圆形白底图标钮（mock .roundbtn）；plain 时无底。
