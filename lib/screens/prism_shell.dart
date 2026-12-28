@@ -1253,7 +1253,12 @@ class _OrganizePage extends StatelessWidget {
                 title: '歌词去重',
                 subtitle: '内容相同的歌词文件',
                 trailing: const QChevron(),
-                onTap: () => _push(context, const LrcDedupScreen()),
+                onTap: () => _push(
+                  context,
+                  LrcDedupScreen(
+                    songPaths: coordinator.allSongs.map((s) => s.path).toList(),
+                  ),
+                ),
               ),
               QRow(
                 leading: const QIconTile(QIcons.recycle),

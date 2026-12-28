@@ -65,23 +65,31 @@ internal class DeleteChannel(private val activity: Activity) {
 
     /// 删除 LRC 文件（MediaStore.Files 集合，需系统确认）
     private fun deleteLrcFiles(ids: List<Long>, paths: List<String>, result: MethodChannel.Result) {
+        // 返回实际删掉的路径：调用方先备份进回收站，
+        // 没删掉的要回滚记录，不能谎报全删。
+        val paired = paths.mapIndexed { i, path -> (ids.getOrNull(i) ?: 0L) to path }
+        // 直扫独有的文件 id=0，删除前按路径补查 MediaStore id；
+        // 补查不到的直接删文件（与歌曲删除同口径）。
+        val resolved = paired.map { (id, path) ->
+            (if (id > 0) id else lrcIdForPath(path)) to path
+        }
+        val directDeleted = directDelete(
+            resolved.filter { it.first <= 0 }.map { it.second }
+        ).toMutableList()
+        val valid = resolved.filter { it.first > 0 }
+        if (valid.isEmpty()) {
+            result.success(directDeleted)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                // 直扫独有的文件 id=0，删除前按路径补查 MediaStore id；
-                // 补查不到的跳过（无 id 无法走系统删除确认）
-                val resolvedIds = ids.mapIndexed { i, id ->
-                    if (id > 0) id else lrcIdForPath(paths.getOrNull(i) ?: "")
-                }.filter { it > 0 }
-                if (resolvedIds.isEmpty()) {
-                    result.error("DELETE_ERROR", "no media id", null)
-                    return
-                }
-                val uris = resolvedIds.map { id ->
+                val uris = valid.map { (id, _) ->
                     Uri.withAppendedPath(MediaStore.Files.getContentUri("external"), id.toString())
                 }
                 val pendingIntent = MediaStore.createDeleteRequest(activity.contentResolver, uris)
                 pendingResult = result
-                pendingDeletePaths = paths
+                pendingDeletePaths = valid.map { it.second } + directDeleted
+                pendingDirectDeleted = directDeleted
                 activity.startIntentSenderForResult(
                     pendingIntent.intentSender,
                     deleteRequestCode,
@@ -91,7 +99,8 @@ internal class DeleteChannel(private val activity: Activity) {
                 result.error("DELETE_ERROR", e.message, null)
             }
         } else {
-            result.error("DELETE_ERROR", "need Android 11+", null)
+            // Android 10 以下直接删文件
+            result.success(directDelete(valid.map { it.second }) + directDeleted)
         }
     }
 
