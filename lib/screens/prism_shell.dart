@@ -25,7 +25,6 @@ import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
 import 'about_screen.dart';
 import 'dir_stats_screen.dart';
-import 'export_lists_screen.dart';
 import 'home_screen.dart';
 import 'lrc_dedup_screen.dart';
 import 'pending_fix_screen.dart';
@@ -1264,19 +1263,10 @@ class _OrganizePage extends StatelessWidget {
                 leading: const QIconTile(QIcons.recycle),
                 title: '回收站',
                 subtitle:
-                    '可恢复 · ${SettingsService.trashRetentionDaysNotifier.value} 天自动清理',
+                    '可恢复 · 删除记录 · ${SettingsService.trashRetentionDaysNotifier.value} 天自动清理',
                 trailing: const QChevron(),
-                onTap: () => _push(context, const TrashScreen()),
-              ),
-              QRow(
-                leading: const QIconTile(QIcons.list),
-                title: '导出清单',
-                subtitle: '删除记录与历史清单',
-                trailing: const QChevron(),
-                onTap: () => _push(
-                  context,
-                  ExportListsScreen(groups: coordinator.groups),
-                ),
+                onTap: () =>
+                    _push(context, TrashScreen(groups: coordinator.groups)),
               ),
               QRow(
                 leading: const QIconTile(QIcons.chart),

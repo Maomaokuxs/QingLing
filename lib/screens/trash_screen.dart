@@ -2,19 +2,28 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../models/duplicate_group.dart';
+import '../services/export_list_service.dart';
 import '../services/media_tags_service.dart';
-
+import '../services/share_service.dart';
 import '../services/trash_service.dart';
+import 'export_list_detail_screen.dart';
 import '../ui/qingling_ui.dart';
 
+/// 回收站：回收站文件 + 删除记录（原导出清单并入此处，
+/// 整理页不再有独立入口）。导出当前清单分享也在本页。
 class TrashScreen extends StatefulWidget {
-  const TrashScreen({super.key});
+  const TrashScreen({super.key, this.groups = const []});
+
+  /// 当前重复分组，用于导出当前清单分享。
+  final List<DuplicateGroup> groups;
   @override
   State<TrashScreen> createState() => _TrashScreenState();
 }
 
 class _TrashScreenState extends State<TrashScreen> {
   List<TrashRecord> records = [];
+  List<ExportList> lists = [];
   bool loading = true;
 
   @override
@@ -27,6 +36,7 @@ class _TrashScreenState extends State<TrashScreen> {
     setState(() => loading = true);
     records = await TrashService.loadLog();
     records.sort((a, b) => b.time.compareTo(a.time));
+    lists = await ExportListService.loadAll();
     if (mounted) setState(() => loading = false);
   }
 
@@ -92,6 +102,73 @@ class _TrashScreenState extends State<TrashScreen> {
     _load();
   }
 
+  /// 导出当前清单：选格式分享，同时存一条删除记录快照。
+  Future<void> _exportCurrent() async {
+    if (widget.groups.isEmpty) {
+      qSnack(context, '暂无重复清单，请先扫描');
+      return;
+    }
+    final fmt = await showDialog<String>(
+      context: context,
+      builder: (c) => QDialog(
+        title: const Text('导出重复清单'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QRow(title: '文本格式（.txt）', onTap: () => Navigator.pop(c, 'text')),
+            QRow(title: '播放列表（.m3u）', onTap: () => Navigator.pop(c, 'm3u')),
+          ],
+        ),
+      ),
+    );
+    if (fmt == null || !mounted) return;
+    await ExportListService.save(widget.groups);
+    final content = fmt == 'm3u'
+        ? ExportListService.buildM3u(widget.groups)
+        : ExportListService.buildText(widget.groups);
+    await ShareService.shareText(
+      content,
+      title: fmt == 'm3u' ? '分享重复清单（M3U）' : '分享重复清单',
+    );
+    if (mounted) _load();
+  }
+
+  Future<void> _deleteList(ExportList list) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => QDialog(
+        title: const Text('删除记录'),
+        content: Text(
+          '将删除 ${_fmtTime(list.savedAt)} 的删除记录（${list.songs.length} 首），不影响曲库与回收站里的文件',
+        ),
+        actions: [
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
+          ),
+          QButton(
+            label: '删除',
+            danger: true,
+            onTap: () => Navigator.pop(c, true),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ExportListService.delete(list.id);
+    if (mounted) _load();
+  }
+
+  String _fmtBytes(int b) {
+    if (b < 1024) return '$b B';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
+    if (b < 1024 * 1024 * 1024) {
+      return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+    }
+    return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+  }
+
   String _fmtTime(DateTime t) =>
       '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} '
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
@@ -112,41 +189,96 @@ class _TrashScreenState extends State<TrashScreen> {
       ],
       child: loading
           ? const QLoading()
-          : records.isEmpty
-          ? const QEmpty('回收站为空\n删除的歌曲将移至此处，可恢复或永久删除', icon: QIcons.box)
-          : Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-              child: QCard(
-                child: ListView.builder(
-                  itemCount: records.length,
-                  itemBuilder: (c, i) {
-                    final r = records[i];
-                    return QRow(
-                      leading: _TrashCover(record: r),
-                      title: r.name,
-                      subtitle:
-                          '${TrashService.formatSize(r.size)} · ${_fmtTime(r.time)}\n${r.originalPath}',
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          QIconButton(
-                            icon: QIcons.restore,
-                            tooltip: '恢复',
-                            onTap: () => _restore(r),
-                          ),
-                          QIconButton(
-                            icon: QIcons.delete,
-                            tooltip: '永久删除',
-                            plain: true,
-                            color: QTokens.of(c).danger,
-                            onTap: () => _deletePermanent(r),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                QCard(
+                  child: QRow(
+                    leading: const QIconTile(QIcons.share),
+                    title: '导出当前清单',
+                    subtitle: widget.groups.isEmpty
+                        ? '暂无重复清单，请先扫描'
+                        : '${widget.groups.length} 组 · ${widget.groups.fold(0, (p, g) => p + g.songs.length)} 首，导出为文本或播放列表并分享，同时保存一条删除记录',
+                    trailing: const QChevron(),
+                    onTap: _exportCurrent,
+                  ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                QCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const QSection('回收站文件'),
+                      if (records.isEmpty)
+                        const QEmpty(
+                          '回收站为空\n删除的歌曲与歌词将移至此处，可恢复或永久删除',
+                          icon: QIcons.box,
+                          compact: true,
+                        )
+                      else
+                        for (final r in records)
+                          QRow(
+                            leading: _TrashCover(record: r),
+                            title: r.name,
+                            subtitle:
+                                '${TrashService.formatSize(r.size)} · ${_fmtTime(r.time)}\n${r.originalPath}',
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                QIconButton(
+                                  icon: QIcons.restore,
+                                  tooltip: '恢复',
+                                  onTap: () => _restore(r),
+                                ),
+                                QIconButton(
+                                  icon: QIcons.delete,
+                                  tooltip: '永久删除',
+                                  plain: true,
+                                  color: QTokens.of(context).danger,
+                                  onTap: () => _deletePermanent(r),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                QCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const QSection('删除记录'),
+                      if (lists.isEmpty)
+                        const QEmpty(
+                          '暂无删除记录\n删除歌曲或导出清单后，记录会留在这里',
+                          icon: QIcons.list,
+                          compact: true,
+                        )
+                      else
+                        for (final list in lists)
+                          QRow(
+                            leading: const QIconTile(QIcons.list),
+                            title: _fmtTime(list.savedAt),
+                            subtitle:
+                                '${list.source == 'delete' ? '删除备份 · ' : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
+                            trailing: QIconButton(
+                              icon: QIcons.delete,
+                              tooltip: '删除记录',
+                              onTap: () => _deleteList(list),
+                            ),
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    ExportListDetailScreen(list: list),
+                              ),
+                            ).then((_) => _load()),
+                          ),
+                    ],
+                  ),
+                ),
+              ],
             ),
     );
   }

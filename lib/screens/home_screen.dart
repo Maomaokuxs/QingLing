@@ -490,7 +490,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await TrashService.discardRecords(trashRecords);
       return;
     }
-    // 删除成功：先把被删的歌存一份删除备份到导出清单，
+    // 删除成功：先把被删的歌存一份删除备份到删除记录，
     // 之后可从清单里恢复回收站里的歌。
     final deletedSongs = toDelete.values
         .expand((e) => e)
@@ -519,7 +519,7 @@ class _HomeScreenState extends State<HomeScreen> {
         content: Text(
           '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
           '${exportPath != null ? '\n清单已导出到 $exportPath。' : ''}'
-          '\n删除备份已保存，可在导出清单中查看并恢复。',
+          '\n删除备份已保存，可在回收站的删除记录中查看并恢复。',
         ),
         actions: [
           QButton(
@@ -577,7 +577,7 @@ class _HomeScreenState extends State<HomeScreen> {
           tooltip: '回收站',
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => const TrashScreen()),
+            MaterialPageRoute(builder: (_) => TrashScreen(groups: groups)),
           ),
         ),
       ],
