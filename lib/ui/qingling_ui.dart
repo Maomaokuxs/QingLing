@@ -941,6 +941,7 @@ class QCheckbox extends StatelessWidget {
 }
 
 /// 圆形白底图标钮（mock .roundbtn）；plain 时无底。
+/// bg 可覆盖圆底色（如重复行试听钮浅高亮底），为空走卡面色。
 class QIconButton extends StatelessWidget {
   const QIconButton({
     super.key,
@@ -948,12 +949,14 @@ class QIconButton extends StatelessWidget {
     required this.onTap,
     this.tooltip,
     this.color,
+    this.bg,
     this.plain = false,
   });
   final IconData icon;
   final VoidCallback? onTap;
   final String? tooltip;
   final Color? color;
+  final Color? bg;
   final bool plain;
   @override
   Widget build(BuildContext context) {
@@ -970,7 +973,7 @@ class QIconButton extends StatelessWidget {
           decoration: plain
               ? null
               : BoxDecoration(
-                  color: t.card,
+                  color: bg ?? t.card,
                   shape: BoxShape.circle,
                   boxShadow: [
                     BoxShadow(

@@ -52,14 +52,12 @@ class _HomeScreenState extends State<HomeScreen> {
   double get scanProgress => coordinator.scanProgress;
   String get scanPhase => coordinator.scanPhase;
   List<DuplicateGroup> get groups => coordinator.groups;
-  List<SongFile> get allSongs => coordinator.allSongs;
   Map<String, Set<String>> get selections => coordinator.selections;
   int get totalSongs => coordinator.totalSongs;
   int get totalSelected => coordinator.totalSelected;
   int get totalSelectedBytes => coordinator.totalSelectedBytes;
-  String searchQuery = '';
   String sortBy = 'count'; // count | size | free
-  String reasonFilter = '全部'; // 全部 | 标题一致 | 不同版本
+  String tierFilter = '全部'; // 全部 | 确定 | 需确认
   final _groupKeys = <String, GlobalKey>{};
   String? _focusedKey;
 
@@ -305,14 +303,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   List<DuplicateGroup> get filtered {
-    var list = groups
-        .where(
-          (g) =>
-              searchQuery.isEmpty ||
-              g.displayTitle.toLowerCase().contains(searchQuery.toLowerCase()),
-        )
-        .where((g) => _matchReasonFilter(g.reason))
-        .toList();
+    var list = groups.where(_matchTierFilter).toList();
     if (sortBy == 'size') {
       list.sort((a, b) => b.totalSize.compareTo(a.totalSize));
     } else if (sortBy == 'free') {
@@ -326,11 +317,12 @@ class _HomeScreenState extends State<HomeScreen> {
     return list;
   }
 
-  /// 筛选 chips 的原因映射：标题一致=同曲重复的各原因；不同版本=同名不同版本
-  bool _matchReasonFilter(String reason) {
-    return switch (reasonFilter) {
-      '标题一致' => reason != '同名不同版本',
-      '不同版本' => reason == '同名不同版本',
+  /// 筛选 chips 的分档映射，与组卡勾选圈同口径：
+  /// 确定=可自动勾选组（蓝圈），需确认=noAutoSelect 组（黄圈）。
+  bool _matchTierFilter(DuplicateGroup g) {
+    return switch (tierFilter) {
+      '确定' => !g.noAutoSelect,
+      '需确认' => g.noAutoSelect,
       _ => true,
     };
   }
@@ -361,64 +353,6 @@ class _HomeScreenState extends State<HomeScreen> {
           coordinator.scan();
         }
       },
-    );
-  }
-
-  /// 曲库统计：点汇总行弹出
-  void _showStatsSheet() {
-    final byLabel = <String, List<SongFile>>{};
-    for (final s in allSongs) {
-      byLabel.putIfAbsent(s.effectiveQualityLabel, () => []).add(s);
-    }
-    const order = ['无损', '高音质', '标准', '较差'];
-    final totalBytes = allSongs.fold(0, (p, e) => p + e.sizeBytes);
-    showQSheet(
-      context,
-      builder: (ctx) => QSheet(
-        title: '曲库统计',
-        scrollable: true,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _statRow('总歌曲', '$totalSongs 首 · ${_fmt(totalBytes)}'),
-            _statRow('重复组', '${groups.length} 组'),
-            const SizedBox(height: 12),
-            for (final label in order)
-              if (byLabel.containsKey(label))
-                _statRow(
-                  label,
-                  '${byLabel[label]!.length} 首 · ${_fmt(byLabel[label]!.fold(0, (p, e) => p + e.sizeBytes))}',
-                ),
-            const SizedBox(height: 12),
-            _statRow('已选删除', '$totalSelected 首'),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _statRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 72,
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          Text(
-            value,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-          ),
-        ],
-      ),
     );
   }
 
@@ -682,102 +616,40 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// 顶部大卡（v7 V1）：可释放总数醒目只此一处，
-  /// 副行带已选与组数。点击弹出曲库统计（原汇总行逻辑保留）。
-  Widget _buildStatsLine(ColorScheme scheme) {
-    final t = QTokens.of(context);
-    // mock .release 满宽（与搜索框同 16 边距）、26 圆角、1px 细边框；
-    // 高度收窄：内边距与字号压缩，不占重复项空间，总数仍醒目。
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-      child: Material(
-        color: t.card,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(26),
-          side: BorderSide(color: t.cardBorder),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: _showStatsSheet,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 11, 18, 11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '可释放空间',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    height: 1.2,
-                    color: t.muted,
-                  ),
-                ),
-                Text(
-                  _fmt(totalSelectedBytes),
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w900,
-                    height: 1.1,
-                    color: t.primary,
-                  ),
-                  maxLines: 1,
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '已选删除 $totalSelected 首 · 共 ${groups.length} 组 · 移入回收站可恢复',
-                  style: TextStyle(fontSize: 12, height: 1.2, color: t.muted),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 标签排：筛选 chips；有已选时尾随清空（复选框即多选）
+  /// 筛选栏：全部/确定/需确认 chips，有已选时尾随清空（复选框即多选），
+  /// 排序胶囊固定同行右侧；窄屏/大字号时 chips 区横向滚动，排序不被挤走。
   Widget _buildChipRow(ColorScheme scheme) {
-    const filters = ['全部', '标题一致', '不同版本'];
+    const filters = ['全部', '确定', '需确认'];
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-      child: Row(
-        children: [
-          for (int i = 0; i < filters.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            QChip(
-              label: filters[i],
-              selected: reasonFilter == filters[i],
-              onTap: () => setState(() => reasonFilter = filters[i]),
-            ),
-          ],
-          if (totalSelected > 0) ...[
-            const SizedBox(width: 8),
-            QChip(
-              label: '清空',
-              selected: false,
-              onTap: coordinator.clearSelections,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchRow(ColorScheme scheme) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
       child: Row(
         children: [
           Expanded(
-            child: QSearch(
-              dense: true,
-              hint: '搜索歌曲、歌手',
-              onChanged: (v) => setState(() => searchQuery = v),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (int i = 0; i < filters.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    QChip(
+                      label: filters[i],
+                      selected: tierFilter == filters[i],
+                      onTap: () => setState(() => tierFilter = filters[i]),
+                    ),
+                  ],
+                  if (totalSelected > 0) ...[
+                    const SizedBox(width: 8),
+                    QChip(
+                      label: '清空',
+                      selected: false,
+                      onTap: coordinator.clearSelections,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 8),
           _SortMenuButton(
             value: sortBy,
             onChanged: (v) => setState(() => sortBy = v),
@@ -813,7 +685,7 @@ class _HomeScreenState extends State<HomeScreen> {
               Expanded(
                 flex: 2,
                 child: QButton(
-                  // 可释放只在顶部汇总统计总数，底栏不重复
+                  // 底栏只报已选计数，不显示可释放总数
                   label: '删除已选 $totalSelected 首',
                   onTap: totalSelected > 0 ? _confirmDelete : null,
                 ),
@@ -839,18 +711,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildResults(ColorScheme scheme, List<DuplicateGroup> list) {
     _maybeFocusGroup(list);
-    // 统计/chips/搜索钉在顶部，不随滚动消失（顶栏已在外层）。
-    // stretch：大卡/chips/搜索满宽（默认 center 会按内容收缩变窄）。
+    // 标题下直接筛选栏（无搜索、无可释放卡、无小字），钉在顶部不随滚动消失。
+    // stretch：筛选栏满宽（默认 center 会按内容收缩变窄）。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildStatsLine(scheme),
         _buildChipRow(scheme),
-        _buildSearchRow(scheme),
-        const SizedBox(height: 4),
+        const SizedBox(height: 12),
         Expanded(
           child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
             itemCount: list.length,
             itemBuilder: (ctx, i) {
               final g = list[i];
@@ -868,7 +738,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 playProgress: _playProgress,
                 onPreview: _togglePreview,
                 onCompare: () => _showCompareSheet(g),
-                freeBytes: coordinator.freeBytesOf(g),
                 hasCover: coordinator.hasCoverMap,
                 hasLyrics: coordinator.hasLyricsMap,
               );
@@ -880,7 +749,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// 排序菜单按钮：统一玻璃菜单 QMenu，与下拉框同款浮层，选中项高亮加对勾。
+/// 排序胶囊：筛选栏同行右侧，点开统一玻璃菜单 QMenu，选中项高亮加对勾。
 class _SortMenuButton extends StatelessWidget {
   final String value;
   final ValueChanged<String> onChanged;
@@ -904,18 +773,13 @@ class _SortMenuButton extends StatelessWidget {
     if (result != null) onChanged(result);
   }
 
+  @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: '排序',
-      child: InkWell(
-        onTap: () => _showMenu(context),
-        customBorder: const CircleBorder(),
-        child: Padding(
-          padding: const EdgeInsets.all(7),
-          child: Icon(QIcons.sort, size: 22, color: scheme.onSurfaceVariant),
-        ),
-      ),
+    return QChip(
+      label: '排序',
+      icon: QIcons.sort,
+      selected: false,
+      onTap: () => _showMenu(context),
     );
   }
 }

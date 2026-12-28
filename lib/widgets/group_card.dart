@@ -8,7 +8,8 @@ import '../ui/qingling_ui.dart';
 /// 组头在白卡外：组名两行完整可读，下行带色原因徽章 + 首数徽章；
 /// 白底列表统一不整段染色，选中行不染底，左侧复选框即多选。
 /// 确定组勾选圈与徽章走高亮色（蓝），需确认组（noAutoSelect）走黄色。
-/// 无组别说明句；可释放只在页面顶部大卡统计总数，本卡不显示。
+/// 无组别说明句，本卡不显示可释放数。
+/// 试听按钮固定行右侧垂直居中；底部标签全显示自然换行，卡片自适应长高。
 /// 组内歌曲多时默认收起只显示前 3 首，避免长组把页面拉得过长。
 class GroupCard extends StatefulWidget {
   final DuplicateGroup group;
@@ -22,7 +23,6 @@ class GroupCard extends StatefulWidget {
   final ValueNotifier<double> playProgress;
   final void Function(SongFile) onPreview;
   final VoidCallback onCompare;
-  final int freeBytes;
   final Map<String, bool> hasCover;
   final Map<String, bool> hasLyrics;
 
@@ -39,7 +39,6 @@ class GroupCard extends StatefulWidget {
     required this.playProgress,
     required this.onPreview,
     required this.onCompare,
-    required this.freeBytes,
     this.hasCover = const {},
     this.hasLyrics = const {},
   });
@@ -167,111 +166,120 @@ class _GroupCardState extends State<GroupCard> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 14),
           color: Colors.transparent,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: QCheckbox(
-                  checked: checked,
-                  onTap: toggle,
-                  color: tierColor,
+          // IntrinsicHeight + stretch：勾选圈贴顶、试听钮在整行高度内垂直居中
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: QCheckbox(
+                      checked: checked,
+                      onTap: toggle,
+                      color: tierColor,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // 歌名两行完整可读，徽章与大小下移不占名字宽度
-                    Text(
-                      s.displayName,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        height: 1.4,
-                        color: t.text,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // 歌名两行完整可读，徽章与大小下移不占名字宽度
+                      Text(
+                        s.displayName,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.4,
+                          color: t.text,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      [
-                        if (s.artist.isNotEmpty) s.artist,
-                        if (s.album.isNotEmpty) s.album,
-                        '${s.extension.toUpperCase()} ${s.formattedBitrate}',
-                        s.formattedDuration,
-                      ].join(' · '),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: t.muted,
-                        height: 1.4,
+                      const SizedBox(height: 3),
+                      Text(
+                        [
+                          if (s.artist.isNotEmpty) s.artist,
+                          if (s.album.isNotEmpty) s.album,
+                          '${s.extension.toUpperCase()} ${s.formattedBitrate}',
+                          s.formattedDuration,
+                        ].join(' · '),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: t.muted,
+                          height: 1.4,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      s.path,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: t.muted.withValues(alpha: 0.75),
+                      Text(
+                        s.path,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: t.muted.withValues(alpha: 0.75),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        if (isBest)
-                          const QBadge('建议保留')
-                        else if (checked)
-                          QBadge(
-                            '已选删除',
-                            bg: t.danger.withValues(alpha: 0.12),
-                            fg: t.danger,
+                      const SizedBox(height: 6),
+                      // 底部标签全显示自然换行（不收 +N），卡片随之长高
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (isBest)
+                            const QBadge('建议保留')
+                          else if (checked)
+                            QBadge(
+                              '已选删除',
+                              bg: t.danger.withValues(alpha: 0.12),
+                              fg: t.danger,
+                            ),
+                          if (s.isFakeLossless)
+                            QBadge('疑似假无损', icon: QIcons.warning),
+                          if (widget.hasCover[s.path] == true)
+                            QBadge('封面', icon: QIcons.image),
+                          if (widget.hasLyrics[s.path] == true)
+                            QBadge('歌词', icon: QIcons.lyrics),
+                          Text(
+                            s.formattedSize,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: t.text.withValues(alpha: 0.8),
+                            ),
                           ),
-                        if (s.isFakeLossless) ...[
-                          const SizedBox(width: 6),
-                          QBadge('疑似假无损', icon: QIcons.warning),
                         ],
-                        if (widget.hasCover[s.path] == true) ...[
-                          const SizedBox(width: 6),
-                          QBadge('封面', icon: QIcons.image),
-                        ],
-                        if (widget.hasLyrics[s.path] == true) ...[
-                          const SizedBox(width: 6),
-                          QBadge('歌词', icon: QIcons.lyrics),
-                        ],
-                        const Spacer(),
-                        Text(
-                          s.formattedSize,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: t.text.withValues(alpha: 0.8),
+                      ),
+                      if (playing)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: widget.playProgress,
+                            builder: (_, p, _) => QProgress(value: p),
                           ),
                         ),
-                        QIconButton(
-                          icon: playing ? QIcons.stop : QIcons.play,
-                          onTap: () => widget.onPreview(s),
-                          tooltip: playing ? '停止试听' : '试听 10 秒',
-                        ),
-                      ],
-                    ),
-                    if (playing)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: ValueListenableBuilder<double>(
-                          valueListenable: widget.playProgress,
-                          builder: (_, p, _) => QProgress(value: p),
-                        ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 8),
+                // 试听固定行右侧、垂直居中，不随标签换行移位
+                Center(
+                  child: QIconButton(
+                    icon: playing ? QIcons.stop : QIcons.play,
+                    color: t.primary,
+                    bg: t.accentSoft,
+                    onTap: () => widget.onPreview(s),
+                    tooltip: playing ? '停止试听' : '试听 10 秒',
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
