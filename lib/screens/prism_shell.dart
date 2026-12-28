@@ -283,9 +283,8 @@ class _LibraryPageState extends State<_LibraryPage>
   String _currentLetter = '';
   DateTime? _letterLockUntil;
 
-  /// 字母滑动气泡：跟手显示当前字母，松手消失。
+  /// 字母滑动气泡：固定在索引条垂直中间显示当前字母，松手消失。
   String? _scrubLetter;
-  double _scrubY = 0;
 
   /// 排序结果缓存：allSongs 对象换了或搜索词变了才重排。
   /// 切页/进度通知触发的 rebuild 直接复用，避免 3000 首反复排序堵帧。
@@ -739,7 +738,6 @@ class _LibraryPageState extends State<_LibraryPage>
                               final letter = _letters[i];
                               setState(() {
                                 _scrubLetter = letter;
-                                _scrubY = (i + 0.5) * itemH;
                               });
                               _jumpToLetter(letter, songs, animate: animate);
                             }
@@ -804,16 +802,11 @@ class _LibraryPageState extends State<_LibraryPage>
                                     ],
                                   ),
                                 ),
-                                // 圆形气泡在索引左侧跟手指示当前字母。
+                                // 圆形气泡固定在索引条垂直中间，
+                                // 只换字母不跟手，避免盖住底部定位按钮。
                                 Positioned(
                                   right: 52,
-                                  top: (_scrubY - 32).clamp(
-                                    0.0,
-                                    (constraints.maxHeight - 64).clamp(
-                                      0.0,
-                                      double.infinity,
-                                    ),
-                                  ),
+                                  top: (constraints.maxHeight - 64) / 2,
                                   child: IgnorePointer(
                                     child: AnimatedOpacity(
                                       opacity: _scrubLetter == null ? 0 : 1,
