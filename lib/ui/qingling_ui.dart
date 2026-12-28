@@ -297,9 +297,14 @@ class QTokens {
   /// 选项卡行高：图标加文字，选中滑动指示器在行内。
   static const dockTabHeight = 60.0;
 
-  /// 一体卡总高（不含底边距）：播放时含 1px 分隔线。
-  static const dockCardHeightPlaying = dockPlayHeight + 1 + dockTabHeight;
-  static const dockCardHeightIdle = dockTabHeight;
+  /// 播放行与选项卡之间的胶囊粗线分隔带总高（线粗 4，上下留白）。
+  static const dockDividerHeight = 9.0;
+
+  /// 一体卡总高（不含底边距）：播放行常驻，无播放时同高，
+  /// 只换占位封面与未播放文案，底栏高度不跳变。
+  static const dockCardHeightPlaying =
+      dockPlayHeight + dockDividerHeight + dockTabHeight;
+  static const dockCardHeightIdle = dockCardHeightPlaying;
 
   /// 页面标题与曲库标题一致：26 号 w900。
   TextStyle get pageTitle =>
@@ -1388,7 +1393,8 @@ class QFloatingNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onChanged;
 
-  /// 卡内上半部分（播放行，含贴卡顶的进度）；无播放时为 null。
+  /// 卡内上半部分（播放行，含贴卡顶的进度）；常驻显示，
+  /// 无播放时传占位播放行。
   final Widget? header;
   static const _items = [
     (QIcons.library, '曲库'),
@@ -1416,7 +1422,24 @@ class QFloatingNav extends StatelessWidget {
           children: [
             if (header != null) ...[
               header!,
-              Divider(height: 1, thickness: 1, color: t.divider),
+              // 两头半圆的胶囊粗线分隔：横贯内缩、浅灰，
+              // 不用 1px 直线（2026-12-28 定）。
+              SizedBox(
+                key: const ValueKey('q-dock-divider'),
+                height: QTokens.dockDividerHeight,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: Center(
+                    child: Container(
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: t.text.withValues(alpha: t.dark ? 0.16 : 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
             SizedBox(
               height: QTokens.dockTabHeight,

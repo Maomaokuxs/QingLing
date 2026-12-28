@@ -45,21 +45,14 @@ class _PrismShellState extends State<PrismShell> {
   final coordinator = ScanCoordinator();
   final _pageController = PageController();
   int _tab = 0;
-  bool _hasMini = PlayerService.instance.current != null;
 
   /// 开始整理扫描后自动进二级页的防重入标记（扫描中与跳转间隙都算）。
   bool _organizePending = false;
-
-  void _playerChanged() {
-    final has = PlayerService.instance.current != null;
-    if (has != _hasMini && mounted) setState(() => _hasMini = has);
-  }
 
   @override
   void initState() {
     super.initState();
     coordinator.addListener(_changed);
-    PlayerService.instance.addListener(_playerChanged);
     coordinator.onScanError = (e) {
       if (!mounted) return;
       qSnack(context, e is ServiceError ? serviceErrorText(e) : '扫描失败，详情见诊断导出');
@@ -142,7 +135,6 @@ class _PrismShellState extends State<PrismShell> {
   @override
   void dispose() {
     coordinator.removeListener(_changed);
-    PlayerService.instance.removeListener(_playerChanged);
     _pageController.dispose();
     coordinator.dispose();
     super.dispose();
@@ -193,7 +185,7 @@ class _PrismShellState extends State<PrismShell> {
           ),
         ),
         // 一体底栏：播放行与选项卡共用一张卡（Poweramp 式 A），
-        // 无播放时只剩选项卡行。
+        // 播放行常驻，无播放时占位显示不去除。
         bottomNavigationBar: SafeArea(
           top: false,
           child: Padding(
@@ -205,7 +197,7 @@ class _PrismShellState extends State<PrismShell> {
             ),
             child: QFloatingNav(
               index: _tab,
-              header: _hasMini ? QMiniPlayer(coordinator: coordinator) : null,
+              header: QMiniPlayer(coordinator: coordinator),
               onChanged: (i) {
                 if (i == _tab) return;
                 setState(() => _tab = i);
@@ -1431,20 +1423,20 @@ class QMiniPlayer extends StatelessWidget {
       listenable: player,
       builder: (context, _) {
         final song = player.current;
-        if (song == null) return const SizedBox.shrink();
         final dur = player.duration.inMilliseconds;
-        final frac = dur > 0
+        final frac = song != null && dur > 0
             ? (player.position.inMilliseconds / dur).clamp(0.0, 1.0)
             : 0.0;
+        // 无播放也常驻：占位封面 + 未播放文案，按钮保留但禁用。
         return QDockPlayRow(
           song: song,
-          playing: player.playing,
+          playing: song != null && player.playing,
           progress: frac,
-          onOpen: () => _pushPlayer(context, coordinator),
-          onPrevious: player.skipToPrevious,
-          onToggle: player.toggle,
-          onNext: player.skipToNext,
-          onQueue: () => showPlayQueueSheet(context),
+          onOpen: song == null ? null : () => _pushPlayer(context, coordinator),
+          onPrevious: song == null ? null : player.skipToPrevious,
+          onToggle: song == null ? null : player.toggle,
+          onNext: song == null ? null : player.skipToNext,
+          onQueue: song == null ? null : () => showPlayQueueSheet(context),
         );
       },
     );
@@ -1465,160 +1457,183 @@ class QDockPlayRow extends StatelessWidget {
     required this.onNext,
     required this.onQueue,
   });
-  final SongFile song;
+
+  /// 为 null 时是无播放占位行：占位封面 + 未播放文案，按钮禁用。
+  final SongFile? song;
   final bool playing;
 
   /// 播放进度 0~1。
   final double progress;
-  final VoidCallback onOpen;
-  final VoidCallback onPrevious;
-  final VoidCallback onToggle;
-  final VoidCallback onNext;
-  final VoidCallback onQueue;
+  final VoidCallback? onOpen;
+  final VoidCallback? onPrevious;
+  final VoidCallback? onToggle;
+  final VoidCallback? onNext;
+  final VoidCallback? onQueue;
 
   Widget _iconButton(
     BuildContext context, {
     required IconData icon,
     required String label,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
     final t = QTokens.of(context);
-    return prism.ElasticPress(
-      maxPull: 0,
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: Semantics(
-          button: true,
-          label: label,
-          child: SizedBox(
-            width: 36,
-            height: 46,
-            child: Icon(icon, color: t.text, size: 20),
+    final enabled = onTap != null;
+    final child = GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        label: label,
+        child: SizedBox(
+          width: 36,
+          height: 46,
+          child: Icon(
+            icon,
+            color: enabled ? t.text : t.muted.withValues(alpha: 0.45),
+            size: 20,
           ),
         ),
       ),
     );
+    return _pressable(enabled, child);
   }
+
+  /// 禁用态不给按压膨大，避免看起来能点。
+  Widget _pressable(bool enabled, Widget child) =>
+      enabled ? prism.ElasticPress(maxPull: 0, child: child) : child;
 
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final subtitle = [
-      if (song.artist.isNotEmpty) song.artist,
-      if (song.extension.isNotEmpty) song.extension.toUpperCase(),
-    ].join(' · ');
-    return prism.ElasticPress(
-      maxPull: 0,
-      child: GestureDetector(
-        onTap: onOpen,
-        behavior: HitTestBehavior.opaque,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 进度贴卡顶全宽：轨道分隔色，已播高亮色。
-            SizedBox(
-              key: const ValueKey('q-dock-progress'),
-              height: 3,
-              child: LayoutBuilder(
-                builder: (context, constraints) => Stack(
-                  children: [
-                    Container(color: t.divider),
-                    Container(
-                      key: const ValueKey('q-dock-progress-fill'),
-                      width: constraints.maxWidth * progress.clamp(0.0, 1.0),
-                      color: t.primary,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 11, 14, 8),
-              child: Row(
+    final s = song;
+    final subtitle = s == null
+        ? '选择一首歌曲开始播放'
+        : [
+            if (s.artist.isNotEmpty) s.artist,
+            if (s.extension.isNotEmpty) s.extension.toUpperCase(),
+          ].join(' · ');
+    final row = GestureDetector(
+      onTap: onOpen,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // 进度贴卡顶全宽：轨道分隔色，已播高亮色。
+          SizedBox(
+            key: const ValueKey('q-dock-progress'),
+            height: 3,
+            child: LayoutBuilder(
+              builder: (context, constraints) => Stack(
                 children: [
-                  QSongCover(song: song, size: 46),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          song.title.isEmpty ? song.displayName : song.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: t.text,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: t.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  _iconButton(
-                    context,
-                    icon: QIcons.previous,
-                    label: '上一首',
-                    onTap: onPrevious,
-                  ),
-                  prism.ElasticPress(
-                    maxPull: 0,
-                    child: GestureDetector(
-                      onTap: onToggle,
-                      behavior: HitTestBehavior.opaque,
-                      child: Semantics(
-                        button: true,
-                        label: playing ? '暂停' : '播放',
-                        child: Container(
-                          width: 46,
-                          height: 46,
-                          decoration: BoxDecoration(
-                            color: t.primary,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: t.primary.withValues(alpha: 0.34),
-                                blurRadius: 22,
-                                offset: const Offset(0, 10),
-                              ),
-                            ],
-                          ),
-                          child: Icon(
-                            playing ? QIcons.pause : QIcons.play,
-                            color: Colors.white,
-                            size: 20,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  _iconButton(
-                    context,
-                    icon: QIcons.next,
-                    label: '下一首',
-                    onTap: onNext,
-                  ),
-                  _iconButton(
-                    context,
-                    icon: QIcons.queue,
-                    label: '播放队列',
-                    onTap: onQueue,
+                  Container(color: t.divider),
+                  Container(
+                    key: const ValueKey('q-dock-progress-fill'),
+                    width: constraints.maxWidth * progress.clamp(0.0, 1.0),
+                    color: t.primary,
                   ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 11, 14, 8),
+            child: Row(
+              children: [
+                if (s != null)
+                  QSongCover(song: s, size: 46)
+                else
+                  const QCover(size: 46),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s == null
+                            ? '未在播放'
+                            : (s.title.isEmpty ? s.displayName : s.title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: s == null ? t.muted : t.text,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: t.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                _iconButton(
+                  context,
+                  icon: QIcons.previous,
+                  label: '上一首',
+                  onTap: onPrevious,
+                ),
+                _pressable(
+                  onToggle != null,
+                  GestureDetector(
+                    onTap: onToggle,
+                    behavior: HitTestBehavior.opaque,
+                    child: Semantics(
+                      button: true,
+                      enabled: onToggle != null,
+                      label: playing ? '暂停' : '播放',
+                      child: Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: onToggle == null
+                              ? t.neutralBadgeBg
+                              : t.primary,
+                          shape: BoxShape.circle,
+                          boxShadow: onToggle == null
+                              ? null
+                              : [
+                                  BoxShadow(
+                                    color: t.primary.withValues(alpha: 0.34),
+                                    blurRadius: 22,
+                                    offset: const Offset(0, 10),
+                                  ),
+                                ],
+                        ),
+                        child: Icon(
+                          playing ? QIcons.pause : QIcons.play,
+                          color: onToggle == null
+                              ? t.muted.withValues(alpha: 0.45)
+                              : Colors.white,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                _iconButton(
+                  context,
+                  icon: QIcons.next,
+                  label: '下一首',
+                  onTap: onNext,
+                ),
+                _iconButton(
+                  context,
+                  icon: QIcons.queue,
+                  label: '播放队列',
+                  onTap: onQueue,
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
+    return _pressable(onOpen != null, row);
   }
 }
 

@@ -42,16 +42,17 @@ SongFile _song() => SongFile(
 );
 
 void main() {
-  test('一体底栏高度常量：播放 129 / 无播放 60，底边距 12', () {
+  test('一体底栏高度常量：播放行常驻，播放/无播放同高 137，底边距 12', () {
     expect(QTokens.dockPlayHeight, 68);
+    expect(QTokens.dockDividerHeight, 9);
     expect(QTokens.dockTabHeight, 60);
-    expect(QTokens.dockCardHeightPlaying, 129);
-    expect(QTokens.dockCardHeightIdle, 60);
+    expect(QTokens.dockCardHeightPlaying, 137);
+    expect(QTokens.dockCardHeightIdle, 137);
     expect(QTokens.dockBottomMargin, 12);
     expect(QTokens.dockRadius, 26);
   });
 
-  testWidgets('无播放只剩选项卡行：图标加文字，选中态与点按保留', (tester) async {
+  testWidgets('无 header 时只有选项卡行：图标加文字，选中态与点按保留', (tester) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -62,7 +63,7 @@ void main() {
     await tester.pump();
 
     final nav = tester.getRect(find.byType(QFloatingNav));
-    expect(nav.height, QTokens.dockCardHeightIdle);
+    expect(nav.height, QTokens.dockTabHeight);
     for (final label in ['曲库', '整理', '我的']) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
@@ -116,8 +117,19 @@ void main() {
       find.byKey(const ValueKey('q-dock-progress-fill')),
     );
     expect(fill.width, closeTo(prog.width * 0.42, 1));
-    // 播放行在选项卡上方，中间有分隔线。
-    expect(find.byType(Divider), findsOneWidget);
+    // 播放行在选项卡上方，中间是两头半圆的胶囊粗线分隔。
+    expect(find.byType(Divider), findsNothing);
+    final divider = find.byKey(const ValueKey('q-dock-divider'));
+    expect(divider, findsOneWidget);
+    expect(tester.getSize(divider).height, QTokens.dockDividerHeight);
+    final capsule = tester.widget<Container>(
+      find.descendant(of: divider, matching: find.byType(Container)),
+    );
+    expect(
+      (capsule.decoration! as BoxDecoration).borderRadius,
+      BorderRadius.circular(999),
+    );
+    expect(capsule.constraints?.maxHeight ?? 4, 4);
     expect(tester.getRect(find.text('1376')).bottom, lessThan(nav.bottom));
     expect(
       tester.getRect(find.text('1376')).bottom,
@@ -145,5 +157,53 @@ void main() {
     // 点歌名区打开全屏（按钮外区域）。
     await tester.tap(find.text('1376'));
     expect(calls.last, 'open');
+  });
+
+  testWidgets('无播放播放行常驻：占位封面未播放文案，按钮保留禁用', (tester) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _wrap(
+        QFloatingNav(
+          index: 0,
+          onChanged: (_) {},
+          header: const QDockPlayRow(
+            song: null,
+            playing: false,
+            progress: 0,
+            onOpen: null,
+            onPrevious: null,
+            onToggle: null,
+            onNext: null,
+            onQueue: null,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 与播放时同高，底栏不跳变；胶囊分隔仍在。
+    expect(
+      tester.getRect(find.byType(QFloatingNav)).height,
+      QTokens.dockCardHeightIdle,
+    );
+    expect(find.byKey(const ValueKey('q-dock-divider')), findsOneWidget);
+    expect(find.text('未在播放'), findsOneWidget);
+    expect(find.text('选择一首歌曲开始播放'), findsOneWidget);
+    expect(find.byType(QCover), findsOneWidget);
+    for (final icon in [
+      QIcons.previous,
+      QIcons.play,
+      QIcons.next,
+      QIcons.queue,
+    ]) {
+      expect(find.byIcon(icon), findsOneWidget);
+    }
+    // 点禁用按钮与占位行不报错、不打开任何东西。
+    await tester.tap(find.byIcon(QIcons.play));
+    await tester.tap(find.text('未在播放'));
+    await tester.pump();
+    expect(find.text('未在播放'), findsOneWidget);
   });
 }
