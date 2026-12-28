@@ -294,6 +294,10 @@ class _LibraryPageState extends State<_LibraryPage>
   Set<String>? _cachedPresent;
 
   static const _rowHeight = 74.0;
+
+  /// 有正在播放歌曲时列表底部被迷你条+底栏遮住的高度，
+  /// 列表留白、索引条下界与定位落点共用。
+  static const _playingBottomInset = 170.0;
   static const _letters = nameInitialOrder;
 
   @override
@@ -406,8 +410,9 @@ class _LibraryPageState extends State<_LibraryPage>
     if (letter != _currentLetter) setState(() => _currentLetter = letter);
   }
 
-  /// 定位正在播放歌曲：滚到该行居中附近；被搜索过滤掉时
-  /// 先清搜索再定位。远距离直达不动画（防封面并发，见字母跳转）。
+  /// 定位正在播放歌曲：该行停在迷你播放条上方两首歌处，
+  /// 其下露出两首；被搜索过滤掉时先清搜索再定位。
+  /// 远距离直达不动画（防封面并发，见字母跳转）。
   void _locatePlaying(List<SongFile> songs) {
     final current = PlayerService.instance.current;
     if (current == null) return;
@@ -427,11 +432,13 @@ class _LibraryPageState extends State<_LibraryPage>
     _letterLockUntil = DateTime.now().add(const Duration(milliseconds: 800));
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    final target =
-        (i * _rowHeight - (pos.viewportDimension / 2 - _rowHeight / 2)).clamp(
-          0.0,
-          pos.maxScrollExtent,
-        );
+    // 行底距未被迷你条遮住的视口下沿两行高；头尾钳制。
+    final rowTopInViewport =
+        pos.viewportDimension - _playingBottomInset - _rowHeight * 3;
+    final target = (i * _rowHeight - rowTopInViewport).clamp(
+      0.0,
+      pos.maxScrollExtent,
+    );
     if ((target - _scroll.offset).abs() > pos.viewportDimension * 1.5) {
       _scroll.jumpTo(target);
     } else {
@@ -570,7 +577,9 @@ class _LibraryPageState extends State<_LibraryPage>
                               child: ListView.builder(
                                 controller: _scroll,
                                 padding: EdgeInsets.only(
-                                  bottom: player.current == null ? 92 : 170,
+                                  bottom: player.current == null
+                                      ? 92
+                                      : _playingBottomInset,
                                 ),
                                 itemCount: songs.length + 1,
                                 itemBuilder: (ctx, i) {
@@ -718,7 +727,9 @@ class _LibraryPageState extends State<_LibraryPage>
                       Positioned(
                         right: 0,
                         top: 0,
-                        bottom: player.current == null ? 92 : 170,
+                        bottom: player.current == null
+                            ? 92
+                            : _playingBottomInset,
                         width: 44,
                         child: LayoutBuilder(
                           builder: (context, constraints) {
@@ -860,7 +871,7 @@ class _LibraryPageState extends State<_LibraryPage>
                       if (player.current != null)
                         Positioned(
                           right: 56,
-                          bottom: 182,
+                          bottom: _playingBottomInset + 12,
                           child: Semantics(
                             button: true,
                             label: '定位正在播放歌曲',
