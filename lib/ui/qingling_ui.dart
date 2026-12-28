@@ -47,6 +47,7 @@ class QIcons {
   static const deleteSweep = MingCuteFilledConst.broom;
   static const restore = MingCuteFilledConst.restore;
   static const edit = MingCuteFilledConst.edit;
+  static const tag = MingCuteFilledConst.tag;
   static const more = MingCuteFilledConst.more_1;
   static const chevronRight = MingCuteFilledConst.right;
   static const arrowBack = MingCuteFilledConst.arrow_left;

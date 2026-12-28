@@ -8,6 +8,7 @@ import 'app_log.dart';
 import 'audio_scanner.dart';
 import 'ignore_service.dart';
 import 'media_tags_service.dart';
+import 'pending_fix_service.dart';
 import 'quality_service.dart';
 import 'scan_cache.dart';
 import 'scan_history_service.dart';
@@ -97,6 +98,47 @@ class ScanCoordinator extends ChangeNotifier {
   int totalSongs = 0;
   final Map<String, bool> hasCoverMap = {};
   final Map<String, bool> hasLyricsMap = {};
+
+  /// 封面/歌词检测结果的版本：maps 每批更新就加一，
+  /// 待完善分组缓存靠它判断要不要重算。
+  int _tagsVersion = 0;
+
+  /// 封面/歌词批量检测是否正在后台跑（待完善页显示检测中）。
+  bool mediaTagsChecking = false;
+
+  /// 检测结果持久缓存的内存实例：批量检测与失效共用同一份，
+  /// 避免各 load 一份互相覆盖落盘。
+  MediaTagsCache? _tagsCache;
+
+  // 待完善分组缓存：allSongs 对象、检测版本、假无损开关任一不变就不重算。
+  List<SongFile>? _pendingSource;
+  int _pendingTagsVersion = -1;
+  bool _pendingSpectral = false;
+  PendingFixResult? _pendingCache;
+
+  /// 待完善队列分组（无封面/无歌词/标签不全/假无损），
+  /// 数据口径见 [computePendingFix]。整理页一行与二级页共用。
+  PendingFixResult get pendingFix {
+    final spectral = SettingsService.spectralEnabledNotifier.value;
+    final cached = _pendingCache;
+    if (cached != null &&
+        identical(_pendingSource, allSongs) &&
+        _pendingTagsVersion == _tagsVersion &&
+        _pendingSpectral == spectral) {
+      return cached;
+    }
+    final result = computePendingFix(
+      songs: allSongs,
+      hasCover: hasCoverMap,
+      hasLyrics: hasLyricsMap,
+      spectralEnabled: spectral,
+    );
+    _pendingSource = allSongs;
+    _pendingTagsVersion = _tagsVersion;
+    _pendingSpectral = spectral;
+    _pendingCache = result;
+    return result;
+  }
 
   /// 扫描失败回调：界面挂上后弹提示，协调器本身不碰 UI。
   void Function(Object error)? onScanError;
@@ -215,6 +257,9 @@ class ScanCoordinator extends ChangeNotifier {
       unawaited(
         CoverArtService.prebuild(allSongs, delay: const Duration(seconds: 2)),
       );
+      // 封面/歌词检测结果从持久缓存水合：冷启动待完善数字就是真的，
+      // 不等重扫。只读缓存不调原生，未检测的仍显示待检测。
+      unawaited(_hydrateMediaTags());
     } catch (e) {
       AppLog.warn('scan_coordinator ignored error', e);
     }
@@ -473,6 +518,8 @@ class ScanCoordinator extends ChangeNotifier {
             : '发现 ${groups.length} 组重复';
         AppLog.info('[song_dedup] scan reuse: zero diff, $totalSongs songs');
         unawaited(CoverArtService.prebuild(allSongs));
+        // 复用也要补封面/歌词检测：上次没查完的这轮接着查。
+        ensureMediaTagsChecked();
         _recordScanTime();
         return ScanOutcome.reused;
       }
@@ -596,8 +643,8 @@ class ScanCoordinator extends ChangeNotifier {
       notifyListeners();
       // 扫描完成后台预建封面缩略图（低优先级，不卡 UI）。
       unawaited(CoverArtService.prebuild(allSongs));
-      // 扫描后后台批量检测封面/歌词
-      _batchMediaTagsCheck();
+      // 扫描后后台批量检测封面/歌词（全库，待完善队列用）
+      ensureMediaTagsChecked();
       AppLog.info(
         '[song_dedup] scan done: ${g.length} groups, total=$totalSongs',
       );
@@ -629,44 +676,118 @@ class ScanCoordinator extends ChangeNotifier {
     return ScanOutcome.cancelled;
   }
 
-  /// 扫描后批量检测封面/歌词：后台逐个查，结果打标签。结果进 MediaTagsCache 持久化。
-  Future<void> _batchMediaTagsCheck() async {
-    if (groups.isEmpty) return;
-    final targets = <SongFile>[];
-    for (final g in groups) {
-      for (final s in g.songs) {
-        if (!hasCoverMap.containsKey(s.path) ||
-            !hasLyricsMap.containsKey(s.path)) {
-          targets.add(s);
-        }
-      }
-    }
-    if (targets.isEmpty) return;
-    final cache = await MediaTagsCache.load();
-    var sinceFlush = 0;
+  Future<MediaTagsCache> _loadTagsCache() async =>
+      _tagsCache ??= await MediaTagsCache.load();
+
+  /// 冷启动水合：把持久缓存里已有的封面/歌词检测结果填进 maps。
+  /// 只认 path+size 对得上的条目（文件变过大小对不上，自然待检测）；
+  /// 不调原生检测，未查过的歌保持待检测。
+  Future<void> _hydrateMediaTags() async {
     try {
-      for (final s in targets) {
+      final cache = await _loadTagsCache();
+      var changed = false;
+      for (final song in allSongs) {
+        if (hasCoverMap.containsKey(song.path)) continue;
+        final r = cache.get(song.path, song.sizeBytes);
+        if (r == null) continue;
+        hasCoverMap[song.path] = r['hasCover']!;
+        hasLyricsMap[song.path] = r['hasLyrics']!;
+        changed = true;
+      }
+      if (changed && !_disposed) {
+        _tagsVersion++;
+        notifyListeners();
+      }
+    } catch (e) {
+      AppLog.warn('scan_coordinator ignored error', e);
+    }
+  }
+
+  /// 后台批量检测封面/歌词：全库逐个查，结果进 maps 并持久化。
+  ///
+  /// 待完善队列要全库口径，所以目标是 allSongs 里还没结果的歌，
+  /// 不再只查重复组内（组外歌曲的无封面/无歌词同样要进队列）。
+  /// 先查持久缓存（path+size 命中直接用，不调原生），未命中才调
+  /// 原生 mediaTags；攒批落盘+通知，不每首整树刷新。重复调用
+  /// （扫描完成、进待完善页）靠 [mediaTagsChecking] 防并发重入，
+  /// 查完后 maps 齐全，再调直接返回。
+  void ensureMediaTagsChecked() {
+    if (mediaTagsChecking || _disposed) return;
+    final targets = [
+      for (final song in allSongs)
+        if (!hasCoverMap.containsKey(song.path) ||
+            !hasLyricsMap.containsKey(song.path))
+          song,
+    ];
+    if (targets.isEmpty) return;
+    mediaTagsChecking = true;
+    unawaited(_runMediaTagsCheck(targets));
+  }
+
+  Future<void> _runMediaTagsCheck(List<SongFile> targets) async {
+    var filled = 0;
+    try {
+      final cache = await _loadTagsCache();
+      var sinceFlush = 0;
+      for (final song in targets) {
         if (_disposed) return;
-        var r = cache.get(s.path, s.sizeBytes);
-        r ??= await MediaTagsService.checkTags(s.id, s.path);
+        // 等待期间可能已被别的路径填上（如编辑后失效重查），跳过。
+        if (hasCoverMap.containsKey(song.path) &&
+            hasLyricsMap.containsKey(song.path)) {
+          continue;
+        }
+        var r = cache.get(song.path, song.sizeBytes);
+        final fromCache = r != null;
+        r ??= await MediaTagsService.checkTags(song.id, song.path);
         if (r != null) {
-          // 只写内存，攒批落盘+通知：此前每首全文件写一遍并整树通知。
-          cache.putMemory(s.path, s.sizeBytes, r['hasCover']!, r['hasLyrics']!);
-          hasCoverMap[s.path] = r['hasCover']!;
-          hasLyricsMap[s.path] = r['hasLyrics']!;
+          cache.putMemory(
+            song.path,
+            song.sizeBytes,
+            r['hasCover']!,
+            r['hasLyrics']!,
+          );
+          hasCoverMap[song.path] = r['hasCover']!;
+          hasLyricsMap[song.path] = r['hasLyrics']!;
+          _tagsVersion++;
+          filled++;
           if (++sinceFlush >= 25) {
             sinceFlush = 0;
             await cache.flush();
             notifyListeners();
           }
         }
-        await Future.delayed(const Duration(milliseconds: 30));
+        // 原生调用后稍歇，别和封面预建抢原生线程池；缓存命中不歇。
+        if (!fromCache) {
+          await Future.delayed(const Duration(milliseconds: 10));
+        }
       }
+      if (sinceFlush > 0) await cache.flush();
+    } catch (e) {
+      AppLog.warn('scan_coordinator ignored error', e);
     } finally {
-      if (sinceFlush > 0) {
-        await cache.flush();
-        notifyListeners();
-      }
+      mediaTagsChecking = false;
+      notifyListeners();
+      // 跑的过程中若新扫描换了曲库，新歌还没查：有进展就接着查一轮。
+      // 原生查不到的歌 filled 不涨，不会无限重试。
+      if (filled > 0 && !_disposed) ensureMediaTagsChecked();
     }
+  }
+
+  /// Lyrico 编辑保存后失效该歌的封面/歌词检测结果：文件可能已变
+  /// （加封面改大小），同名 .lrc 也可能刚生成（音频文件本身没变、
+  /// 缓存按 size 命中会给旧结果），所以内存与持久缓存一起清掉，
+  /// 随后重扫+重查，已修好的自动从待完善队列划掉。
+  Future<void> invalidateMediaTags(String path) async {
+    hasCoverMap.remove(path);
+    hasLyricsMap.remove(path);
+    _tagsVersion++;
+    try {
+      final cache = await _loadTagsCache();
+      cache.removeMemory(path);
+      await cache.flush();
+    } catch (e) {
+      AppLog.warn('scan_coordinator ignored error', e);
+    }
+    notifyListeners();
   }
 }

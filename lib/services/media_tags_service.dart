@@ -73,6 +73,10 @@ class MediaTagsCache {
     _map[path] = {'size': size, 'hasCover': hasCover, 'hasLyrics': hasLyrics};
   }
 
+  /// 只删内存条目，配合 [flush] 落盘：外部编辑（Lyrico）保存后
+  /// 失效旧结果，同名 .lrc 刚生成时音频 size 没变，不删会命中旧值。
+  void removeMemory(String path) => _map.remove(path);
+
   Future<void> flush() => _save();
 
   Future<void> _save() async {

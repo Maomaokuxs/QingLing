@@ -10,6 +10,7 @@ import '../services/app_version.dart';
 import '../services/ignore_service.dart';
 import '../services/lyrics_service.dart';
 import '../services/pinyin_initial.dart';
+import '../services/pending_fix_service.dart';
 import '../services/player_service.dart';
 import '../services/scan_coordinator.dart';
 import '../services/service_error.dart';
@@ -25,6 +26,7 @@ import 'dir_stats_screen.dart';
 import 'export_lists_screen.dart';
 import 'home_screen.dart';
 import 'lrc_dedup_screen.dart';
+import 'pending_fix_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 
@@ -1107,45 +1109,92 @@ class _OrganizePage extends StatelessWidget {
         ),
         // 空状态：四格统计保留显示 0（状态信息）；待处理队列无数据整段隐藏，
         // 不留空白占位；工具入口是功能入口，始终保留。
-        if (coordinator.groups.isEmpty && fakeCount == 0) ...[
-          const SizedBox(height: 14),
-          const Align(
-            alignment: Alignment.centerLeft,
-            child: QEmpty('曲库很干净，没有待处理项', icon: QIcons.check, compact: true),
-          ),
-        ] else ...[
-          const SizedBox(height: 14),
-          QCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const QSection('待处理'),
-                if (coordinator.groups.isNotEmpty)
-                  QRow(
-                    leading: const QIconTile(
-                      QIcons.copy,
-                      shape: QTileShape.circle,
-                    ),
-                    title: '重复歌曲',
-                    subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
-                    trailing: const QChevron(),
-                    onTap: coordinator.scanning ? null : onStartOrganize,
+        // 待完善数随假无损开关变（假无损类只在检测开启时列），
+        // 这一段单独监听开关，切换后不用等下次扫描刷新。
+        ValueListenableBuilder<bool>(
+          valueListenable: SettingsService.spectralEnabledNotifier,
+          builder: (context, _, _) {
+            final pending = coordinator.pendingFix;
+            if (coordinator.groups.isEmpty &&
+                fakeCount == 0 &&
+                pending.isEmpty &&
+                pending.uncheckedCount == 0) {
+              return const Padding(
+                padding: EdgeInsets.only(top: 14),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: QEmpty(
+                    '曲库很干净，没有待处理项',
+                    icon: QIcons.check,
+                    compact: true,
                   ),
-                if (fakeCount > 0)
-                  QRow(
-                    leading: const QIconTile(
-                      QIcons.waveform,
-                      shape: QTileShape.leaf,
-                    ),
-                    title: '假无损检测',
-                    subtitle: '$fakeCount 首疑似转制 FLAC',
-                    trailing: const QChevron(),
-                    onTap: coordinator.scanning ? null : onStartOrganize,
-                  ),
-              ],
-            ),
-          ),
-        ],
+                ),
+              );
+            }
+            final pendingParts = <String>[
+              if (pending.countOf(PendingFixKind.noCover) > 0)
+                '无封面 ${pending.countOf(PendingFixKind.noCover)}',
+              if (pending.countOf(PendingFixKind.noLyrics) > 0)
+                '无歌词 ${pending.countOf(PendingFixKind.noLyrics)}',
+              if (pending.countOf(PendingFixKind.incompleteTags) > 0)
+                '标签不全 ${pending.countOf(PendingFixKind.incompleteTags)}',
+              if (pending.countOf(PendingFixKind.fakeLossless) > 0)
+                '假无损 ${pending.countOf(PendingFixKind.fakeLossless)}',
+              if (pending.uncheckedCount > 0) '待检测 ${pending.uncheckedCount}',
+            ];
+            return Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: QCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const QSection('待处理'),
+                    if (coordinator.groups.isNotEmpty)
+                      QRow(
+                        leading: const QIconTile(
+                          QIcons.copy,
+                          shape: QTileShape.circle,
+                        ),
+                        title: '重复歌曲',
+                        subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
+                        trailing: const QChevron(),
+                        onTap: coordinator.scanning ? null : onStartOrganize,
+                      ),
+                    if (fakeCount > 0)
+                      QRow(
+                        leading: const QIconTile(
+                          QIcons.waveform,
+                          shape: QTileShape.leaf,
+                        ),
+                        title: '假无损检测',
+                        subtitle: '$fakeCount 首疑似转制 FLAC',
+                        trailing: const QChevron(),
+                        onTap: coordinator.scanning ? null : onStartOrganize,
+                      ),
+                    if (!pending.isEmpty || pending.uncheckedCount > 0)
+                      QRow(
+                        leading: const QIconTile(
+                          QIcons.edit,
+                          shape: QTileShape.arch,
+                        ),
+                        title: '待完善',
+                        subtitle: pending.isEmpty
+                            ? '封面歌词待检测 ${pending.uncheckedCount} 首'
+                            : '${pending.totalSongs} 首 · ${pendingParts.join(' · ')}',
+                        trailing: const QChevron(),
+                        onTap: coordinator.scanning
+                            ? null
+                            : () => _push(
+                                context,
+                                PendingFixScreen(coordinator: coordinator),
+                              ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
         const SizedBox(height: 14),
         QCard(
           child: Column(
