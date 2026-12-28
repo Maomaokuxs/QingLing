@@ -806,7 +806,8 @@ class _BackupTileState extends State<BackupTile> {
       await SettingsService.reload();
       _snack(
         '恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
-        '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
+        '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条、'
+        '歌单新增 ${r.playlistsAdded} 个、我喜欢并入 ${r.favoritesAdded} 首'
         '${r.dataDirNote == null ? '' : '。备份中的数据目录为 ${r.dataDirNote!.backupPath}，当前保持 ${r.dataDirNote!.currentPath} 不变'}',
       );
     } on BackupException catch (e) {

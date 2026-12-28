@@ -72,6 +72,8 @@ class QIcons {
   static const box = MingCuteFilledConst.box;
   static const locate = MingCuteFilledConst.aiming_2;
   static const queue = MingCuteFilledConst.playlist;
+  static const playlist = MingCuteFilledConst.playlist;
+  static const add = MingCuteFilledConst.add;
   static const dragHandle = MingCuteFilledConst.rows_3;
 }
 

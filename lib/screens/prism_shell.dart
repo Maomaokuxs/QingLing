@@ -12,6 +12,7 @@ import '../services/lyrics_service.dart';
 import '../services/pinyin_initial.dart';
 import '../services/pending_fix_service.dart';
 import '../services/player_service.dart';
+import '../services/playlist_service.dart';
 import '../services/scan_coordinator.dart';
 import '../services/service_error.dart';
 import '../services/settings_service.dart';
@@ -27,6 +28,7 @@ import 'export_lists_screen.dart';
 import 'home_screen.dart';
 import 'lrc_dedup_screen.dart';
 import 'pending_fix_screen.dart';
+import 'playlists_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 
@@ -494,6 +496,27 @@ class _LibraryPageState extends State<_LibraryPage>
                   ),
                 ),
                 const Spacer(),
+                // 歌单入口：我喜欢与自建歌单。
+                Semantics(
+                  button: true,
+                  label: '歌单',
+                  child: GestureDetector(
+                    onTap: () => _push(
+                      context,
+                      PlaylistsScreen(coordinator: widget.coordinator),
+                    ),
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: t.page,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(QIcons.playlist, size: 20, color: t.muted),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 // 刷新扫描：与整理理解耦的扫描入口，扫完停曲库，
                 // 曲库与整理数据一并更新；扫描中变取消扫描。
                 Semantics(
@@ -1886,6 +1909,30 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                               ),
                             ),
                           ),
+                          ValueListenableBuilder<List<Playlist>>(
+                            valueListenable: PlaylistService.playlists,
+                            builder: (context, _, _) {
+                              final fav = PlaylistService.isFavorite(song.path);
+                              return QIconButton(
+                                icon: QIcons.heart,
+                                tooltip: fav ? '取消收藏' : '收藏到我喜欢',
+                                color: fav ? t.danger : t.muted,
+                                onTap: () async {
+                                  final nowFav =
+                                      await PlaylistService.toggleFavorite(
+                                        song,
+                                      );
+                                  if (context.mounted) {
+                                    qSnack(
+                                      context,
+                                      nowFav ? '已收藏到「我喜欢」' : '已取消收藏',
+                                    );
+                                  }
+                                },
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 8),
                           QIconButton(
                             icon: QIcons.queue,
                             tooltip: '播放队列',
