@@ -15,6 +15,7 @@ import 'services/app_version.dart';
 import 'services/cache_service.dart';
 import 'services/data_dir.dart';
 import 'services/ignore_service.dart';
+import 'services/playlist_service.dart';
 import 'services/settings_service.dart';
 import 'services/trash_service.dart';
 
@@ -61,6 +62,7 @@ void main() async {
   AppLog.info('app start');
   await SettingsService.load();
   await IgnoreService.load();
+  await PlaylistService.load();
   _cleanOrphanCaches();
   // 统一存放：旧缓存清掉重建；旧回收站迁移到数据目录（失败保留旧位置）
   CacheService.cleanLegacyCaches();

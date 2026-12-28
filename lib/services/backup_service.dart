@@ -5,12 +5,14 @@ import 'app_version.dart';
 import 'data_dir.dart';
 import 'export_list_service.dart';
 import 'ignore_service.dart';
+import 'playlist_service.dart';
 import 'settings_service.dart';
 import 'trash_service.dart';
 import 'app_log.dart';
 import 'service_error.dart';
 
-/// 标准备份：单 JSON 文件，含设置、忽略分组、导出清单、回收站记录。
+/// 标准备份：单 JSON 文件，含设置、忽略分组、导出清单、回收站记录、
+/// 收藏与自建歌单（旧备份没有歌单字段，导入时按无歌单兼容）。
 /// 不含回收站音频、扫描缓存、扫描历史。
 /// 备份错误：只带错误码，文案由界面层映射。
 class BackupException extends ServiceError {
@@ -22,12 +24,16 @@ class BackupImportResult {
   final int ignoredCount;
   final int exportListsAdded;
   final int trashRecordsAdded;
+  final int playlistsAdded;
+  final int favoritesAdded;
   final ({String backupPath, String currentPath})? dataDirNote;
   BackupImportResult({
     required this.settingsApplied,
     required this.ignoredCount,
     required this.exportListsAdded,
     required this.trashRecordsAdded,
+    this.playlistsAdded = 0,
+    this.favoritesAdded = 0,
     this.dataDirNote,
   });
 }
@@ -47,6 +53,7 @@ class BackupService {
     await IgnoreService.load();
     await DataDir.load();
     final lists = await ExportListService.loadAll();
+    await PlaylistService.load();
     final trash = await TrashService.loadLog();
     String version = '';
     try {
@@ -69,6 +76,9 @@ class BackupService {
       },
       'exportLists': lists.map((e) => e.toJson()).toList(),
       'trashRecords': trash.map((e) => e.toJson()).toList(),
+      'playlists': PlaylistService.playlists.value
+          .map((e) => e.toJson())
+          .toList(),
     };
   }
 
@@ -131,7 +141,8 @@ class BackupService {
       throw const BackupException(ServiceErrorCode.backupVersionTooHigh);
     }
     final settings = map['settings'];
-    if (settings is! Map) throw const BackupException(ServiceErrorCode.backupMalformed);
+    if (settings is! Map)
+      throw const BackupException(ServiceErrorCode.backupMalformed);
     if (!SettingsService.validateSettings(settings)) {
       throw const BackupException(ServiceErrorCode.backupMalformed);
     }
@@ -148,7 +159,7 @@ class BackupService {
             ))) {
       throw const BackupException(ServiceErrorCode.backupMalformed);
     }
-    for (final key in ['exportLists', 'trashRecords']) {
+    for (final key in ['exportLists', 'trashRecords', 'playlists']) {
       final val = map[key];
       if (val != null && (val is! List || val.any((e) => e is! Map))) {
         throw const BackupException(ServiceErrorCode.backupMalformed);
@@ -161,6 +172,9 @@ class BackupService {
       }
       for (final e in (map['trashRecords'] as List? ?? [])) {
         TrashRecord.fromJson(Map<String, dynamic>.from(e as Map));
+      }
+      for (final e in (map['playlists'] as List? ?? [])) {
+        Playlist.fromJson(Map<String, dynamic>.from(e as Map));
       }
     } catch (e) { AppLog.warn('backup_service error', e);
       throw const BackupException(ServiceErrorCode.backupMalformed);
@@ -203,6 +217,15 @@ class BackupService {
         .toList();
     final trashAdded = await TrashService.mergeRecords(incomingTrash);
 
+    // 歌单合并：自建按 id 去重新增，我喜欢按路径并集；旧备份无此字段跳过。
+    await PlaylistService.load();
+    final incomingPlaylists = ((map['playlists'] as List?) ?? [])
+        .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    final playlistMerge = await PlaylistService.mergeImported(
+      incomingPlaylists,
+    );
+
     ({String backupPath, String currentPath})? dataDirNote;
     final dataDir = map['dataDir'];
     await DataDir.load();
@@ -217,6 +240,8 @@ class BackupService {
       ignoredCount: ignored.length,
       exportListsAdded: newLists.length,
       trashRecordsAdded: trashAdded,
+      playlistsAdded: playlistMerge.playlistsAdded,
+      favoritesAdded: playlistMerge.favoritesAdded,
       dataDirNote: dataDirNote,
     );
   }
