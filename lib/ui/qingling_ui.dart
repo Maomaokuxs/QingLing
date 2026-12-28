@@ -70,6 +70,8 @@ class QIcons {
   static const heart = MingCuteFilledConst.heart;
   static const box = MingCuteFilledConst.box;
   static const locate = MingCuteFilledConst.aiming_2;
+  static const queue = MingCuteFilledConst.playlist;
+  static const dragHandle = MingCuteFilledConst.rows_3;
 }
 
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock

@@ -16,6 +16,7 @@ import '../services/service_error.dart';
 import '../services/settings_service.dart';
 import '../services/update_service.dart';
 import '../ui/qingling_ui.dart';
+import '../widgets/play_queue_sheet.dart';
 import '../widgets/service_error_text.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
@@ -1460,6 +1461,26 @@ class QMiniPlayer extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            prism.ElasticPress(
+                              maxPull: 0,
+                              child: GestureDetector(
+                                onTap: () => showPlayQueueSheet(context),
+                                behavior: HitTestBehavior.opaque,
+                                child: Semantics(
+                                  button: true,
+                                  label: '播放队列',
+                                  child: SizedBox(
+                                    width: 38,
+                                    height: 46,
+                                    child: Icon(
+                                      QIcons.queue,
+                                      color: t.text,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -1816,6 +1837,12 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                               ),
                             ),
                           ),
+                          QIconButton(
+                            icon: QIcons.queue,
+                            tooltip: '播放队列',
+                            onTap: () => showPlayQueueSheet(context),
+                          ),
+                          const SizedBox(width: 8),
                           QIconButton(
                             icon: QIcons.more,
                             onTap: () => showSongDetailsSheet(

@@ -22,4 +22,46 @@ void main() {
       expect(PlayMode.repeatOne.label, '单曲循环');
     });
   });
+
+  group('播放队列索引', () {
+    test('移动：当前曲跟随、跨过当前曲反向挪一位、其余不变', () {
+      expect(PlayerService.indexAfterMove(current: 2, from: 2, to: 5), 5);
+      expect(PlayerService.indexAfterMove(current: 2, from: 0, to: 4), 1);
+      expect(PlayerService.indexAfterMove(current: 2, from: 4, to: 0), 3);
+      expect(PlayerService.indexAfterMove(current: 2, from: 3, to: 5), 2);
+      expect(PlayerService.indexAfterMove(current: 2, from: 0, to: 1), 2);
+    });
+
+    test('移除：当前曲指向下一首、末尾指向新末尾、空队列为 -1', () {
+      expect(
+        PlayerService.indexAfterRemove(current: 2, removed: 2, newLength: 4),
+        2,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 4, removed: 4, newLength: 4),
+        3,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 2, removed: 0, newLength: 4),
+        1,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 2, removed: 3, newLength: 4),
+        2,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 0, removed: 0, newLength: 0),
+        -1,
+      );
+    });
+
+    test('设为下一首：当前/已是下一首不动，其余落到当前之后一位', () {
+      expect(PlayerService.playNextTarget(current: 2, from: 2), isNull);
+      expect(PlayerService.playNextTarget(current: 2, from: 3), isNull);
+      expect(PlayerService.playNextTarget(current: 2, from: 5), 3);
+      expect(PlayerService.playNextTarget(current: 2, from: 0), 2);
+      // 当前是末尾时从前面挪：落点为末尾（当前之后一位）。
+      expect(PlayerService.playNextTarget(current: 4, from: 0), 4);
+    });
+  });
 }

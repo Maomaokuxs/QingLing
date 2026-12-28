@@ -335,6 +335,148 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- 播放队列操作（队列弹层）----
+  // 本地队列与当前索引先同步更新并通知（拖拽/左滑手势要求数据
+  // 立即变更），再把同一操作下发 just_audio 引擎，两边始终同序。
+
+  /// 队列内移动后当前索引落点：移动的正是当前曲跟随它，
+  /// 跨过当前曲时当前索引反向挪一位，其余不变。
+  static int indexAfterMove({
+    required int current,
+    required int from,
+    required int to,
+  }) {
+    if (from == current) return to;
+    if (from < current && to >= current) return current - 1;
+    if (from > current && to <= current) return current + 1;
+    return current;
+  }
+
+  /// 队列内移除后当前索引落点：队列空返回 -1；移除当前曲时
+  /// 指向顶上来的下一首（移除的是末尾则指向新的末尾），
+  /// 移除当前曲之前的曲目时索引前移一位。
+  static int indexAfterRemove({
+    required int current,
+    required int removed,
+    required int newLength,
+  }) {
+    if (newLength <= 0) return -1;
+    if (removed < current) return current - 1;
+    if (removed == current) return removed.clamp(0, newLength - 1);
+    return current;
+  }
+
+  /// 「设为下一首」的目标落点：当前曲与已是下一首返回 null
+  /// 表示无须移动；其余返回移动后的最终索引（当前曲之后一位）。
+  static int? playNextTarget({required int current, required int from}) {
+    if (current < 0 || from == current || from == current + 1) return null;
+    // 从当前曲之前挪走时当前索引先前移一位，落点随之少一。
+    return from < current ? current : current + 1;
+  }
+
+  /// 跳到队列第 [i] 首从头播放（点当前曲即重播）。
+  Future<void> jumpTo(int i) async {
+    if (i < 0 || i >= _queue.length) return;
+    _intendedPlaying = true;
+    _index = i;
+    _publishMediaItem(_queue[i]);
+    notifyListeners();
+    try {
+      await _player.seek(Duration.zero, index: i);
+      await _player.play();
+    } catch (e) {
+      AppLog.warn('player jumpTo failed', e);
+    }
+    notifyListeners();
+  }
+
+  /// 拖动排序：[to] 为移动后的最终索引。随机播放下队列顺序
+  /// 不决定实际播放次序，手动排序即切回顺序播放让新顺序生效；
+  /// 返回是否因此切换了模式。
+  Future<bool> moveInQueue(int from, int to) async {
+    if (from < 0 || from >= _queue.length) return false;
+    final target = to.clamp(0, _queue.length - 1);
+    if (target == from) return false;
+    final list = List<SongFile>.of(_queue);
+    list.insert(target, list.removeAt(from));
+    _queue = List.unmodifiable(list);
+    _index = indexAfterMove(current: _index, from: from, to: target);
+    final switched = _mode == PlayMode.shuffle;
+    if (switched) _mode = PlayMode.sequential;
+    notifyListeners();
+    try {
+      await _player.moveAudioSource(from, target);
+      if (switched) await _applyMode();
+    } catch (e) {
+      AppLog.warn('player moveInQueue failed', e);
+    }
+    notifyListeners();
+    return switched;
+  }
+
+  /// 长按设为下一首播放：把第 [i] 首挪到当前曲之后。
+  /// 随机/单曲循环下「下一首」都不会按队列走，手动指定即
+  /// 切回顺序播放；返回是否因此切换了模式。
+  Future<bool> playNextInQueue(int i) async {
+    if (i < 0 || i >= _queue.length) return false;
+    final target = playNextTarget(current: _index, from: i);
+    if (target == null) return false;
+    final switched = _mode != PlayMode.sequential;
+    // moveInQueue 只处理随机切换，这里先把单曲循环也归到顺序，
+    // 再走统一移动（其内部随机判断此时已是顺序，不重复切换）。
+    if (_mode == PlayMode.repeatOne) {
+      _mode = PlayMode.sequential;
+      try {
+        await _applyMode();
+      } catch (e) {
+        AppLog.warn('player playNextInQueue mode failed', e);
+      }
+    }
+    await moveInQueue(i, target);
+    return switched;
+  }
+
+  /// 左滑移除队列第 [i] 首。移除正在播的：有下一首则顶上来
+  /// 从头播（原本暂停则停在开头不自动播）；移除的是队列末尾
+  /// 正在播的则停播指向新末尾；队列移除空则停播清空当前曲。
+  Future<void> removeFromQueue(int i) async {
+    if (i < 0 || i >= _queue.length) return;
+    final wasCurrent = i == _index;
+    final wasIntendedPlaying = _intendedPlaying;
+    final list = List<SongFile>.of(_queue)..removeAt(i);
+    _queue = List.unmodifiable(list);
+    _index = indexAfterRemove(
+      current: _index,
+      removed: i,
+      newLength: _queue.length,
+    );
+    final hasSuccessor = wasCurrent && i < _queue.length;
+    if (_queue.isEmpty || (wasCurrent && !hasSuccessor)) {
+      _intendedPlaying = false;
+    }
+    if (wasCurrent && _queue.isNotEmpty) {
+      _publishMediaItem(_queue[_index]);
+    }
+    notifyListeners();
+    try {
+      await _player.removeAudioSourceAt(i);
+      if (_queue.isEmpty) {
+        await _player.stop();
+        mediaItem.add(null);
+      } else if (wasCurrent) {
+        await _player.seek(Duration.zero, index: _index);
+        if (hasSuccessor && wasIntendedPlaying) {
+          await _player.play();
+        } else {
+          await _player.pause();
+        }
+      }
+    } catch (e) {
+      AppLog.warn('player removeFromQueue failed', e);
+    }
+    notifyListeners();
+  }
+
   Future<void> toggle() async {
     if (current == null) return;
     if (_player.playing) {
