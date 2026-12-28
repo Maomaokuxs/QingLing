@@ -1,5 +1,19 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/services/lyrics_service.dart';
+import 'package:song_dedup/services/native_channels.dart';
+
+SongFile _song(String path) => SongFile(
+  id: 1,
+  path: path,
+  displayName: path.split('/').last,
+  title: 't',
+  artist: 'a',
+  album: '',
+  durationMs: 60000,
+  sizeBytes: 12345,
+  extension: 'flac',
+);
 
 void main() {
   test('LRC 时间戳解析与排序', () {
@@ -98,5 +112,45 @@ void main() {
     expect(LyricsService.currentIndex(lines, const Duration(seconds: 5)), -1);
     expect(LyricsService.currentIndex(lines, const Duration(seconds: 20)), 1);
     expect(LyricsService.currentIndex(lines, const Duration(seconds: 99)), 2);
+  });
+
+  test('歌词按歌缓存：同步命中与预取', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    var calls = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      calls++;
+      return '[00:01.000]第一行\n[00:02.000]第二行\n';
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    final song = _song('/music/cache-test.flac');
+    // 未加载过：同步缓存为空（UI 据此显示加载中而非暂无歌词）。
+    expect(LyricsService.cached(song), isNull);
+    final lines = await LyricsService.load(song);
+    expect(lines.length, 2);
+    // 加载后同步命中，切歌/切页首帧可直接用。
+    expect(LyricsService.cached(song)!.length, 2);
+    await LyricsService.load(song);
+    LyricsService.prefetch(song);
+    expect(calls, 1);
+  });
+
+  test('确认无歌词也缓存空列表', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ScanChannel.channel, (call) async {
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(ScanChannel.channel, null),
+    );
+    final song = _song('/music/no-lyrics.flac');
+    expect(await LyricsService.load(song), isEmpty);
+    // 空列表也是命中：与「还没加载」的 null 区分，不再闪加载/空状态。
+    expect(LyricsService.cached(song), isEmpty);
   });
 }

@@ -1333,14 +1333,29 @@ class NowPlayingPage extends StatefulWidget {
 class _NowPlayingPageState extends State<NowPlayingPage>
     with SingleTickerProviderStateMixin {
   final _pages = PageController();
-  final _lyricScroll = ScrollController();
-  final _coverLyricScroll = ScrollController();
+
+  // 歌词列表（重）挂载时首帧直接跳到当前行，不从顶部再定位。
+  late final _lyricScroll = ScrollController(
+    onAttach: (pos) => _jumpOnAttach(pos, _lyricRowHeight),
+  );
+  late final _coverLyricScroll = ScrollController(
+    onAttach: (pos) => _jumpOnAttach(pos, _coverLyricRowHeight),
+  );
   int _page = 0;
   bool _coverLyrics = false;
   String? _lyricsPath;
   List<LyricLine> _lyrics = const [];
+  bool _lyricsLoading = false;
+  int _curLyricIndex = -1;
   int _lastLyricIndex = -2;
   int _lastCoverLyricIndex = -2;
+  bool _lyricPageWasVisible = false;
+  bool _coverWasVisible = false;
+
+  void _jumpOnAttach(ScrollPosition pos, double rowHeight) {
+    if (_curLyricIndex > 0) pos.jumpTo(_curLyricIndex * rowHeight);
+  }
+
   double _dragDy = 0;
 
   /// 点封面切样式二歌词的过渡：封面缩小飞左上、标题跟随、
@@ -1387,42 +1402,86 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   void _ensureLyrics(SongFile song) {
     if (_lyricsPath == song.path) return;
     _lyricsPath = song.path;
-    _lyrics = const [];
     _lastLyricIndex = -2;
     _lastCoverLyricIndex = -2;
-    LyricsService.load(song).then((lines) {
-      if (mounted && _lyricsPath == song.path) {
-        setState(() => _lyrics = lines);
-      }
-    });
+    // 缓存命中（含确认无歌词）首帧直接到位；未命中才异步加载，
+    // 加载中显示加载态，不先误判「暂无歌词」。
+    final hit = LyricsService.cached(song);
+    if (hit != null) {
+      _lyrics = hit;
+      _lyricsLoading = false;
+    } else {
+      _lyrics = const [];
+      _lyricsLoading = true;
+      LyricsService.load(song).then((lines) {
+        if (mounted && _lyricsPath == song.path) {
+          setState(() {
+            _lyrics = lines;
+            _lyricsLoading = false;
+          });
+        }
+      });
+    }
+    // 预取队列下一首，切歌时歌词首帧命中缓存。
+    final player = PlayerService.instance;
+    if (player.index + 1 < player.songs.length) {
+      LyricsService.prefetch(player.songs[player.index + 1]);
+    }
   }
 
-  /// 当前行平滑滚到视口中央。列表上下 padding 已按
+  /// 当前行定位到视口中央。列表上下 padding 已按
   /// 「视口高/2 - 行高/2」留白，目标偏移即 index * 行高。
+  /// 可见且小步进（正常唱到下一行）平滑滚；隐藏时或大跳
+  /// （切歌/切页/拖进度）直接跳，切回可见首帧已在当前行，
+  /// 不再每次重新定位。
   void _syncLyricScroll(
     ScrollController controller,
     int index,
     double rowHeight,
     bool isCoverList,
+    bool visible,
+    bool becameVisible,
   ) {
+    if (index < 0) return;
     final last = isCoverList ? _lastCoverLyricIndex : _lastLyricIndex;
-    if (index == last || index < 0) return;
+    if (index == last) {
+      // 切回可见时若偏移漂移（列表重挂载归零）直接跳回当前行；
+      // 平时不纠正，保留用户手动翻看歌词的位置。
+      if (becameVisible && controller.hasClients) {
+        final target = index * rowHeight;
+        if ((controller.offset - target).abs() > rowHeight) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (controller.hasClients) {
+              controller.jumpTo(
+                target.clamp(0.0, controller.position.maxScrollExtent),
+              );
+            }
+          });
+        }
+      }
+      return;
+    }
     if (isCoverList) {
       _lastCoverLyricIndex = index;
     } else {
       _lastLyricIndex = index;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!controller.hasClients) return;
+      if (!controller.hasClients) return; // 挂载时 onAttach 会跳
       final target = (index * rowHeight).clamp(
         0.0,
         controller.position.maxScrollExtent,
       );
-      controller.animateTo(
-        target,
-        duration: const Duration(milliseconds: 420),
-        curve: Curves.easeOutCubic,
-      );
+      final gap = (controller.offset - target).abs();
+      if (!visible || gap > rowHeight * 1.5) {
+        controller.jumpTo(target);
+      } else {
+        controller.animateTo(
+          target,
+          duration: const Duration(milliseconds: 420),
+          curve: Curves.easeOutCubic,
+        );
+      }
     });
   }
 
@@ -1464,21 +1523,27 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             final lyricIndex = LyricsService.currentIndex(_lyrics, pos);
             final coverLyricsOn =
                 _coverLyrics && SettingsService.coverLyricsNotifier.value;
-            if (_page == 1) {
-              _syncLyricScroll(
-                _lyricScroll,
-                lyricIndex,
-                _lyricRowHeight,
-                false,
-              );
-            } else if (coverLyricsOn) {
-              _syncLyricScroll(
-                _coverLyricScroll,
-                lyricIndex,
-                _coverLyricRowHeight,
-                true,
-              );
-            }
+            _curLyricIndex = lyricIndex;
+            // 两份歌词列表都持续同步：隐藏时跳定位，切回首帧到位。
+            final lyricPageVisible = _page == 1;
+            _syncLyricScroll(
+              _lyricScroll,
+              lyricIndex,
+              _lyricRowHeight,
+              false,
+              lyricPageVisible,
+              lyricPageVisible && !_lyricPageWasVisible,
+            );
+            _lyricPageWasVisible = lyricPageVisible;
+            _syncLyricScroll(
+              _coverLyricScroll,
+              lyricIndex,
+              _coverLyricRowHeight,
+              true,
+              coverLyricsOn,
+              coverLyricsOn && !_coverWasVisible,
+            );
+            _coverWasVisible = coverLyricsOn;
             return Padding(
               // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
               // （方案 B），手指更容易够到进度条。
@@ -1545,7 +1610,10 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                       onPageChanged: (i) => setState(() => _page = i),
                       children: [
                         _coverPage(context, song, lyricIndex),
-                        _lyricsPage(context, song, lyricIndex),
+                        // 保活：切回歌词页列表偏移不丢，首帧在当前行。
+                        _KeepAlivePage(
+                          child: _lyricsPage(context, song, lyricIndex),
+                        ),
                       ],
                     ),
                   ),
@@ -1668,6 +1736,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   }) {
     final t = QTokens.of(context);
     if (_lyrics.isEmpty) {
+      // 加载中不显示空状态，确认无歌词后才显示。
+      if (_lyricsLoading) return const QLoading(text: '歌词加载中');
       return const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示', icon: QIcons.lyrics);
     }
     return _lyricFadeMask(

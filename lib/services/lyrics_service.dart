@@ -26,8 +26,19 @@ class LyricsService {
   static final _cache = <String, List<LyricLine>>{};
   static final _inflight = <String, Future<List<LyricLine>>>{};
 
+  static String _keyOf(SongFile song) => '${song.path}|${song.sizeBytes}';
+
+  /// 同步读缓存：命中直接返回（含「确认无歌词」的空列表），
+  /// 未加载过返回 null。切歌/切页首帧用它，避免先闪「暂无歌词」。
+  static List<LyricLine>? cached(SongFile song) => _cache[_keyOf(song)];
+
+  /// 预取下一首歌词进缓存，切歌时首帧即可命中。
+  static void prefetch(SongFile song) {
+    if (cached(song) == null) load(song);
+  }
+
   static Future<List<LyricLine>> load(SongFile song) {
-    final key = '${song.path}|${song.sizeBytes}';
+    final key = _keyOf(song);
     final hit = _cache[key];
     if (hit != null) return Future.value(hit);
     return _inflight.putIfAbsent(key, () async {
