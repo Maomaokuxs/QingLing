@@ -43,7 +43,7 @@ SongFile _song() => SongFile(
 
 void main() {
   test('一体底栏高度常量：播放行常驻，播放/无播放同高 137，底边距 12', () {
-    expect(QTokens.dockPlayHeight, 68);
+    expect(QTokens.dockPlayHeight, 77);
     expect(QTokens.dockDividerHeight, 9);
     expect(QTokens.dockTabHeight, 60);
     expect(QTokens.dockCardHeightPlaying, 137);
@@ -80,7 +80,7 @@ void main() {
     expect(tapped, 1);
   });
 
-  testWidgets('一体卡：播放行在上选项卡在下共用一张卡，进度贴卡顶', (tester) async {
+  testWidgets('一体卡：播放行在上选项卡在下，胶囊分割条即进度条', (tester) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -107,29 +107,39 @@ void main() {
 
     final nav = tester.getRect(find.byType(QFloatingNav));
     expect(nav.height, QTokens.dockCardHeightPlaying);
-    // 进度贴卡顶全宽，已播段按比例。
-    final prog = tester.getRect(find.byKey(const ValueKey('q-dock-progress')));
-    expect(prog.top, nav.top);
-    expect(prog.left, nav.left);
-    expect(prog.right, nav.right);
-    expect(prog.height, 3);
-    final fill = tester.getRect(
-      find.byKey(const ValueKey('q-dock-progress-fill')),
-    );
-    expect(fill.width, closeTo(prog.width * 0.42, 1));
-    // 播放行在选项卡上方，中间是两头半圆的胶囊粗线分隔。
+    // 卡顶无原进度条；胶囊分割条即进度条，填充按比例。
+    expect(find.byKey(const ValueKey('q-dock-progress')), findsNothing);
     expect(find.byType(Divider), findsNothing);
     final divider = find.byKey(const ValueKey('q-dock-divider'));
     expect(divider, findsOneWidget);
     expect(tester.getSize(divider).height, QTokens.dockDividerHeight);
+    final track = tester.getRect(
+      find.descendant(of: divider, matching: find.byType(Container)).first,
+    );
+    expect(track.height, 4);
+    expect(track.left, greaterThan(nav.left));
+    expect(track.right, lessThan(nav.right));
+    final fill = tester.getRect(
+      find.byKey(const ValueKey('q-dock-progress-fill')),
+    );
+    expect(fill.width, closeTo(track.width * 0.42, 1));
+    expect(fill.height, 4);
     final capsule = tester.widget<Container>(
-      find.descendant(of: divider, matching: find.byType(Container)),
+      find.byKey(const ValueKey('q-dock-progress-fill')),
     );
     expect(
       (capsule.decoration! as BoxDecoration).borderRadius,
       BorderRadius.circular(999),
     );
-    expect(capsule.constraints?.maxHeight ?? 4, 4);
+    // 分割条在歌名下方、选项卡上方。
+    expect(
+      tester.getRect(divider).top,
+      greaterThan(tester.getRect(find.text('1376')).bottom),
+    );
+    expect(
+      tester.getRect(divider).bottom,
+      lessThan(tester.getRect(find.text('曲库')).top),
+    );
     expect(tester.getRect(find.text('1376')).bottom, lessThan(nav.bottom));
     expect(
       tester.getRect(find.text('1376')).bottom,
@@ -189,6 +199,11 @@ void main() {
       QTokens.dockCardHeightIdle,
     );
     expect(find.byKey(const ValueKey('q-dock-divider')), findsOneWidget);
+    // 无播放胶囊为空槽：填充宽 0。
+    expect(
+      tester.getRect(find.byKey(const ValueKey('q-dock-progress-fill'))).width,
+      0,
+    );
     expect(find.text('未在播放'), findsOneWidget);
     expect(find.text('选择一首歌曲开始播放'), findsOneWidget);
     expect(find.byType(QCover), findsOneWidget);

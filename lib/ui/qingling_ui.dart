@@ -286,24 +286,24 @@ class QTokens {
   static const albumRadius = 38.0;
 
   /// 一体底栏（Poweramp 式 A）：播放行与选项卡共用一张卡，
-  /// 进度贴卡顶。高度常量单源，列表留白/索引下界/定位落点
-  /// 的遮挡量都由这里推导，改高度只改这一处。
+  /// 播放行与选项卡之间的胶囊分割条本身就是歌曲进度条。
+  /// 高度常量单源，列表留白/索引下界/定位落点的遮挡量都由
+  /// 这里推导，改高度只改这一处。
   static const dockRadius = 26.0;
   static const dockBottomMargin = 12.0;
 
-  /// 播放行高：进度 3 + 上下内边距 11/8 + 封面/按钮 46。
-  static const dockPlayHeight = 68.0;
+  /// 胶囊进度分割带总高（线粗 4，上下留白），在播放行底部。
+  static const dockDividerHeight = 9.0;
+
+  /// 播放行高：上下内边距 14/8 + 封面/按钮 46 + 胶囊进度带 9。
+  static const dockPlayHeight = 77.0;
 
   /// 选项卡行高：图标加文字，选中滑动指示器在行内。
   static const dockTabHeight = 60.0;
 
-  /// 播放行与选项卡之间的胶囊粗线分隔带总高（线粗 4，上下留白）。
-  static const dockDividerHeight = 9.0;
-
   /// 一体卡总高（不含底边距）：播放行常驻，无播放时同高，
   /// 只换占位封面与未播放文案，底栏高度不跳变。
-  static const dockCardHeightPlaying =
-      dockPlayHeight + dockDividerHeight + dockTabHeight;
+  static const dockCardHeightPlaying = dockPlayHeight + dockTabHeight;
   static const dockCardHeightIdle = dockCardHeightPlaying;
 
   /// 页面标题与曲库标题一致：26 号 w900。
@@ -1380,9 +1380,10 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
 }
 
 /// 一体底栏（Poweramp 式 A）：播放行（[header]）与曲库/整理/我的
-/// 选项卡共用一张玻璃卡，播放行在上、选项卡在下、中间细分隔线；
-/// 无播放时不传 [header]，只剩选项卡行。选中态弹性滑动指示器保留，
-/// 图标 MingCute 实心，未选中中性灰、选中高亮色。
+/// 选项卡共用一张玻璃卡，播放行在上、选项卡在下；播放行底部的
+/// 胶囊分割条即歌曲进度条（见 QDockPlayRow）。无播放时播放行
+/// 常驻占位。选中态弹性滑动指示器保留，图标 MingCute 实心，
+/// 未选中中性灰、选中高亮色。
 class QFloatingNav extends StatelessWidget {
   const QFloatingNav({
     super.key,
@@ -1393,7 +1394,7 @@ class QFloatingNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onChanged;
 
-  /// 卡内上半部分（播放行，含贴卡顶的进度）；常驻显示，
+  /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
   /// 无播放时传占位播放行。
   final Widget? header;
   static const _items = [
@@ -1420,27 +1421,7 @@ class QFloatingNav extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (header != null) ...[
-              header!,
-              // 两头半圆的胶囊粗线分隔：横贯内缩、浅灰，
-              // 不用 1px 直线（2026-12-28 定）。
-              SizedBox(
-                key: const ValueKey('q-dock-divider'),
-                height: QTokens.dockDividerHeight,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  child: Center(
-                    child: Container(
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: t.text.withValues(alpha: t.dark ? 0.16 : 0.12),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ?header,
             SizedBox(
               height: QTokens.dockTabHeight,
               child: Padding(

@@ -1405,9 +1405,10 @@ class _MinePage extends StatelessWidget {
 
 // ---------------- 一体底栏播放行与全屏播放 ----------------
 
-/// 一体底栏播放行：贴卡顶的进度线 + 封面/歌名/歌手·格式 +
-/// 上一首/播放暂停/下一首/队列。点行（按钮外）打开全屏播放，
-/// 队列按钮开队列弹层。无播放时不占位，底栏只剩选项卡行。
+/// 一体底栏播放行：封面/歌名/歌手·格式 + 上一首/播放暂停/
+/// 下一首/队列，底部胶囊分割条即歌曲进度条。点行（按钮外）
+/// 打开全屏播放，队列按钮开队列弹层。无播放时常驻占位行，
+/// 胶囊为空槽。
 class QMiniPlayer extends StatelessWidget {
   const QMiniPlayer({super.key, this.coordinator});
   final ScanCoordinator? coordinator;
@@ -1439,7 +1440,7 @@ class QMiniPlayer extends StatelessWidget {
 }
 
 /// 播放行本体（与播放服务解耦，便于单独测布局与按钮）：
-/// 总高 QTokens.dockPlayHeight，进度贴顶全宽，圆角靠底栏卡裁切。
+/// 总高 QTokens.dockPlayHeight（含底部胶囊进度分割带）。
 class QDockPlayRow extends StatelessWidget {
   const QDockPlayRow({
     super.key,
@@ -1514,25 +1515,8 @@ class QDockPlayRow extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 进度贴卡顶全宽：轨道分隔色，已播高亮色。
-          SizedBox(
-            key: const ValueKey('q-dock-progress'),
-            height: 3,
-            child: LayoutBuilder(
-              builder: (context, constraints) => Stack(
-                children: [
-                  Container(color: t.divider),
-                  Container(
-                    key: const ValueKey('q-dock-progress-fill'),
-                    width: constraints.maxWidth * progress.clamp(0.0, 1.0),
-                    color: t.primary,
-                  ),
-                ],
-              ),
-            ),
-          ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 11, 14, 8),
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
             child: Row(
               children: [
                 if (s != null)
@@ -1623,6 +1607,39 @@ class QDockPlayRow extends StatelessWidget {
                   onTap: onQueue,
                 ),
               ],
+            ),
+          ),
+          // 胶囊分割条即进度条：两头半圆粗线，浅灰轨道 +
+          // 高亮填充按播放比例；无播放时 progress=0 为空槽。
+          SizedBox(
+            key: const ValueKey('q-dock-divider'),
+            height: QTokens.dockDividerHeight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Center(
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Stack(
+                    children: [
+                      Container(
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: t.text.withValues(alpha: t.dark ? 0.16 : 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                      Container(
+                        key: const ValueKey('q-dock-progress-fill'),
+                        height: 4,
+                        width: constraints.maxWidth * progress.clamp(0.0, 1.0),
+                        decoration: BoxDecoration(
+                          color: t.primary,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
         ],
