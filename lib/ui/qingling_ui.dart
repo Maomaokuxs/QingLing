@@ -280,10 +280,26 @@ class QTokens {
   static const cardRadius = 30.0;
   static const rowRadius = 22.0;
   static const coverRadius = 19.0;
-  static const miniRadius = 28.0;
+
   static const heroRadius = 34.0;
   static const statRadius = 24.0;
   static const albumRadius = 38.0;
+
+  /// 一体底栏（Poweramp 式 A）：播放行与选项卡共用一张卡，
+  /// 进度贴卡顶。高度常量单源，列表留白/索引下界/定位落点
+  /// 的遮挡量都由这里推导，改高度只改这一处。
+  static const dockRadius = 26.0;
+  static const dockBottomMargin = 12.0;
+
+  /// 播放行高：进度 3 + 上下内边距 11/8 + 封面/按钮 46。
+  static const dockPlayHeight = 68.0;
+
+  /// 选项卡行高：图标加文字，选中滑动指示器在行内。
+  static const dockTabHeight = 60.0;
+
+  /// 一体卡总高（不含底边距）：播放时含 1px 分隔线。
+  static const dockCardHeightPlaying = dockPlayHeight + 1 + dockTabHeight;
+  static const dockCardHeightIdle = dockTabHeight;
 
   /// 页面标题与曲库标题一致：26 号 w900。
   TextStyle get pageTitle =>
@@ -699,7 +715,7 @@ class QIconTile extends StatelessWidget {
   }
 }
 
-/// 封面：只用大圆角方形 squircle（列表/迷你条/全屏统一）；
+/// 封面：只用大圆角方形 squircle（列表/底栏播放行/全屏统一）；
 /// 无封面占位 A 浅灰底深灰音符。
 class QCover extends StatelessWidget {
   const QCover({
@@ -713,7 +729,7 @@ class QCover extends StatelessWidget {
   final double size;
   final Uint8List? bytes;
 
-  /// 圆角半径；不传按尺寸比例（列表/迷你条），大封面传小圆角固定值。
+  /// 圆角半径；不传按尺寸比例（列表/底栏播放行），大封面传小圆角固定值。
   final double? radius;
   @override
   Widget build(BuildContext context) {
@@ -1358,12 +1374,22 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
   }
 }
 
-/// 悬浮底栏：prism 液态玻璃胶囊 + 弹性滑动指示器（mock .nav）。
+/// 一体底栏（Poweramp 式 A）：播放行（[header]）与曲库/整理/我的
+/// 选项卡共用一张玻璃卡，播放行在上、选项卡在下、中间细分隔线；
+/// 无播放时不传 [header]，只剩选项卡行。选中态弹性滑动指示器保留，
 /// 图标 MingCute 实心，未选中中性灰、选中高亮色。
 class QFloatingNav extends StatelessWidget {
-  const QFloatingNav({super.key, required this.index, required this.onChanged});
+  const QFloatingNav({
+    super.key,
+    required this.index,
+    required this.onChanged,
+    this.header,
+  });
   final int index;
   final ValueChanged<int> onChanged;
+
+  /// 卡内上半部分（播放行，含贴卡顶的进度）；无播放时为 null。
+  final Widget? header;
   static const _items = [
     (QIcons.library, '曲库'),
     (QIcons.organize, '整理'),
@@ -1374,7 +1400,8 @@ class QFloatingNav extends StatelessWidget {
     final t = QTokens.of(context);
     final scheme = prism.Theme.of(context).colorScheme;
     return prism.LiquidGlass(
-      style: prism.LiquidGlassStyle.pill(scheme),
+      style: prism.LiquidGlassStyle.regular(scheme),
+      borderRadius: BorderRadius.circular(QTokens.dockRadius),
       shadows: [
         BoxShadow(
           color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
@@ -1382,66 +1409,84 @@ class QFloatingNav extends StatelessWidget {
           offset: const Offset(0, 8),
         ),
       ],
-      child: SizedBox(
-        height: 68,
-        child: Padding(
-          padding: const EdgeInsets.all(7),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final itemW = constraints.maxWidth / _items.length;
-              return Stack(
-                children: [
-                  AnimatedPositioned(
-                    duration: const Duration(milliseconds: 580),
-                    curve: qSpring,
-                    left: itemW * index,
-                    top: 0,
-                    bottom: 0,
-                    width: itemW,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: t.accentSoft,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      for (var i = 0; i < _items.length; i++)
-                        Expanded(
-                          child: prism.ElasticPress(
-                            maxPull: 0,
-                            child: GestureDetector(
-                              onTap: () => onChanged(i),
-                              behavior: HitTestBehavior.opaque,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    _items[i].$1,
-                                    size: 23,
-                                    color: i == index ? t.primary : t.muted,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    _items[i].$2,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: i == index ? t.primary : t.muted,
-                                    ),
-                                  ),
-                                ],
-                              ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(QTokens.dockRadius),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (header != null) ...[
+              header!,
+              Divider(height: 1, thickness: 1, color: t.divider),
+            ],
+            SizedBox(
+              height: QTokens.dockTabHeight,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final itemW = constraints.maxWidth / _items.length;
+                    return Stack(
+                      children: [
+                        AnimatedPositioned(
+                          duration: const Duration(milliseconds: 580),
+                          curve: qSpring,
+                          left: itemW * index,
+                          top: 0,
+                          bottom: 0,
+                          width: itemW,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: t.accentSoft,
+                              borderRadius: BorderRadius.circular(999),
                             ),
                           ),
                         ),
-                    ],
-                  ),
-                ],
-              );
-            },
-          ),
+                        Row(
+                          children: [
+                            for (var i = 0; i < _items.length; i++)
+                              Expanded(
+                                child: prism.ElasticPress(
+                                  maxPull: 0,
+                                  child: GestureDetector(
+                                    onTap: () => onChanged(i),
+                                    behavior: HitTestBehavior.opaque,
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          _items[i].$1,
+                                          size: 23,
+                                          color: i == index
+                                              ? t.primary
+                                              : t.muted,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          _items[i].$2,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            height: 1.15,
+                                            fontWeight: FontWeight.w800,
+                                            color: i == index
+                                                ? t.primary
+                                                : t.muted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
