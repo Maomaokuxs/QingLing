@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -1327,22 +1330,54 @@ class NowPlayingPage extends StatefulWidget {
   State<NowPlayingPage> createState() => _NowPlayingPageState();
 }
 
-class _NowPlayingPageState extends State<NowPlayingPage> {
+class _NowPlayingPageState extends State<NowPlayingPage>
+    with SingleTickerProviderStateMixin {
   final _pages = PageController();
   final _lyricScroll = ScrollController();
+  final _coverLyricScroll = ScrollController();
   int _page = 0;
   bool _coverLyrics = false;
   String? _lyricsPath;
   List<LyricLine> _lyrics = const [];
   int _lastLyricIndex = -2;
+  int _lastCoverLyricIndex = -2;
   double _dragDy = 0;
 
+  /// 点封面切样式二歌词的过渡：封面缩小飞左上、标题跟随、
+  /// 歌词自下淡入（mock player-raised-lyrics.html）。
+  late final _coverAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 460),
+  );
+
+  /// 逐字高亮扫过需要细粒度位置：单独订阅位置流（50ms 节流），
+  /// 只重建当前行，不拖整页跟着高频重建。
+  final _pos = ValueNotifier<Duration>(Duration.zero);
+  StreamSubscription<Duration>? _posSub;
+
   static const _lyricRowHeight = 54.0;
+  static const _coverLyricRowHeight = 46.0;
+
+  @override
+  void initState() {
+    super.initState();
+    final player = PlayerService.instance;
+    _pos.value = player.position;
+    _posSub = player.positionStream.listen((pos) {
+      if ((pos - _pos.value).abs() >= const Duration(milliseconds: 50)) {
+        _pos.value = pos;
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _posSub?.cancel();
+    _pos.dispose();
+    _coverAnim.dispose();
     _pages.dispose();
     _lyricScroll.dispose();
+    _coverLyricScroll.dispose();
     super.dispose();
   }
 
@@ -1354,6 +1389,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     _lyricsPath = song.path;
     _lyrics = const [];
     _lastLyricIndex = -2;
+    _lastCoverLyricIndex = -2;
     LyricsService.load(song).then((lines) {
       if (mounted && _lyricsPath == song.path) {
         setState(() => _lyrics = lines);
@@ -1361,20 +1397,30 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     });
   }
 
-  void _syncLyricScroll(int index) {
-    if (index == _lastLyricIndex || index < 0) return;
-    _lastLyricIndex = index;
+  /// 当前行平滑滚到视口中央。列表上下 padding 已按
+  /// 「视口高/2 - 行高/2」留白，目标偏移即 index * 行高。
+  void _syncLyricScroll(
+    ScrollController controller,
+    int index,
+    double rowHeight,
+    bool isCoverList,
+  ) {
+    final last = isCoverList ? _lastCoverLyricIndex : _lastLyricIndex;
+    if (index == last || index < 0) return;
+    if (isCoverList) {
+      _lastCoverLyricIndex = index;
+    } else {
+      _lastLyricIndex = index;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_lyricScroll.hasClients) return;
-      final viewport = _lyricScroll.position.viewportDimension;
-      final target =
-          (index * _lyricRowHeight - viewport / 2 + _lyricRowHeight / 2).clamp(
-            0.0,
-            _lyricScroll.position.maxScrollExtent,
-          );
-      _lyricScroll.animateTo(
+      if (!controller.hasClients) return;
+      final target = (index * rowHeight).clamp(
+        0.0,
+        controller.position.maxScrollExtent,
+      );
+      controller.animateTo(
         target,
-        duration: const Duration(milliseconds: 350),
+        duration: const Duration(milliseconds: 420),
         curve: Curves.easeOutCubic,
       );
     });
@@ -1383,6 +1429,11 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   void _onCoverTap() {
     if (SettingsService.coverLyricsNotifier.value) {
       setState(() => _coverLyrics = !_coverLyrics);
+      if (_coverLyrics) {
+        _coverAnim.forward();
+      } else {
+        _coverAnim.reverse();
+      }
     } else {
       _pages.animateToPage(
         1,
@@ -1411,9 +1462,27 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 ? pos.inMilliseconds / dur.inMilliseconds
                 : 0.0;
             final lyricIndex = LyricsService.currentIndex(_lyrics, pos);
-            if (_page == 1) _syncLyricScroll(lyricIndex);
+            final coverLyricsOn =
+                _coverLyrics && SettingsService.coverLyricsNotifier.value;
+            if (_page == 1) {
+              _syncLyricScroll(
+                _lyricScroll,
+                lyricIndex,
+                _lyricRowHeight,
+                false,
+              );
+            } else if (coverLyricsOn) {
+              _syncLyricScroll(
+                _coverLyricScroll,
+                lyricIndex,
+                _coverLyricRowHeight,
+                true,
+              );
+            }
             return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
+              // （方案 B），手指更容易够到进度条。
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 80),
               child: Column(
                 children: [
                   GestureDetector(
@@ -1448,7 +1517,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                           ),
                           Expanded(
                             child: Text(
-                              _page == 1 ? '歌词' : '正在播放',
+                              (_page == 1 || coverLyricsOn) ? '歌词' : '正在播放',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 15,
@@ -1480,12 +1549,45 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  prism.Slider(
-                    value: frac.clamp(0.0, 1.0),
-                    onChanged: (v) => player.seekTo(
-                      Duration(milliseconds: (v * dur.inMilliseconds).round()),
-                    ),
+                  const SizedBox(height: 2),
+                  // 进度条触摸热区加高到 56dp（视觉不变）：prism Slider
+                  // 本体高 44 居中，上下各 6dp 的条带由外层手势接管
+                  // 点按/横拖 seek，中间仍走 Slider 自己的手势。
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      void seekAt(double dx) {
+                        if (dur.inMilliseconds <= 0) return;
+                        final f = (dx / constraints.maxWidth).clamp(0.0, 1.0);
+                        player.seekTo(
+                          Duration(
+                            milliseconds: (f * dur.inMilliseconds).round(),
+                          ),
+                        );
+                      }
+
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (d) => seekAt(d.localPosition.dx),
+                        onHorizontalDragStart: (d) =>
+                            seekAt(d.localPosition.dx),
+                        onHorizontalDragUpdate: (d) =>
+                            seekAt(d.localPosition.dx),
+                        child: SizedBox(
+                          height: 56,
+                          child: Center(
+                            child: prism.Slider(
+                              value: frac.clamp(0.0, 1.0),
+                              onChanged: (v) => player.seekTo(
+                                Duration(
+                                  milliseconds: (v * dur.inMilliseconds)
+                                      .round(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1494,7 +1596,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                       Text(_fmt(dur), style: t.caption),
                     ],
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 8),
                   _controls(context, player),
                 ],
               ),
@@ -1534,144 +1636,318 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  /// 封面页：A 大封面，或样式二中封面+歌词卡。
-  Widget _coverPage(BuildContext context, SongFile song, int lyricIndex) {
-    final t = QTokens.of(context);
-    if (_coverLyrics && SettingsService.coverLyricsNotifier.value) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SizedBox(height: 24),
-          Row(
-            children: [
-              GestureDetector(
-                onTap: _onCoverTap,
-                child: QSongCover(song: song, size: 150, radius: 14),
-              ),
-              const SizedBox(width: 16),
-              Expanded(child: _titleBlock(context, song, size: 22)),
-            ],
-          ),
-          const SizedBox(height: 20),
-          // 歌词区填满标题以下、控制条以上的整块中间区域。
-          Expanded(
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: t.card,
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: _lyrics.isEmpty
-                  ? const QEmpty('暂无歌词', icon: QIcons.lyrics, compact: true)
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        for (final i in [
-                          lyricIndex - 2,
-                          lyricIndex - 1,
-                          lyricIndex,
-                          lyricIndex + 1,
-                          lyricIndex + 2,
-                          lyricIndex + 3,
-                        ])
-                          if (i >= 0 && i < _lyrics.length)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Text(
-                                _lyrics[i].text,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: i == lyricIndex
-                                    ? TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w900,
-                                        color: t.text,
-                                      )
-                                    : TextStyle(color: t.muted, fontSize: 15),
-                              ),
-                            ),
-                      ],
-                    ),
-            ),
-          ),
+  static double _lerp(double a, double b, double t) => a + (b - a) * t;
+
+  /// 歌词上下淡出遮罩：与页面背景无缝，不再有背景框/卡片。
+  Widget _lyricFadeMask(Widget child) {
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (rect) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Colors.transparent,
+          Colors.black,
+          Colors.black,
+          Colors.transparent,
         ],
-      );
-    }
-    final width = MediaQuery.sizeOf(context).width - 40;
-    final coverSize = width.clamp(0.0, 320.0);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Spacer(),
-        Center(
-          child: GestureDetector(
-            onTap: _onCoverTap,
-            onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
-            onVerticalDragEnd: (d) {
-              if (_dragDy > 60 || (d.primaryVelocity ?? 0) > 350) {
-                Navigator.pop(context);
-              }
-              _dragDy = 0;
-            },
-            child: QSongCover(song: song, size: coverSize, radius: 14),
-          ),
-        ),
-        const SizedBox(height: 26),
-        _titleBlock(context, song),
-        const Spacer(),
-      ],
+        stops: [0, 0.14, 0.86, 1],
+      ).createShader(rect),
+      child: child,
     );
   }
 
-  /// 样式一全屏歌词：小封面在顶，当前行放大居中同步滚动。
-  Widget _lyricsPage(BuildContext context, SongFile song, int lyricIndex) {
+  /// 无框歌词列表：当前行放大变深、平滑滚动居中、上下行渐淡；
+  /// 有逐字时间戳时当前行高亮从左向右扫过，无逐字自动整行版。
+  Widget _lyricsList({
+    required ScrollController controller,
+    required int lyricIndex,
+    required double rowHeight,
+    required double currentSize,
+    required double normalSize,
+  }) {
     final t = QTokens.of(context);
+    if (_lyrics.isEmpty) {
+      return const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示', icon: QIcons.lyrics);
+    }
+    return _lyricFadeMask(
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final pad = math.max(0.0, constraints.maxHeight / 2 - rowHeight / 2);
+          return ListView.builder(
+            controller: controller,
+            physics: const ClampingScrollPhysics(),
+            padding: EdgeInsets.symmetric(vertical: pad),
+            itemCount: _lyrics.length,
+            itemBuilder: (context, i) {
+              final line = _lyrics[i];
+              final isCurrent = i == lyricIndex;
+              final distance = lyricIndex < 0 ? 2 : (i - lyricIndex).abs();
+              final alpha = isCurrent
+                  ? 1.0
+                  : distance == 1
+                  ? 0.72
+                  : distance == 2
+                  ? 0.48
+                  : 0.32;
+              return SizedBox(
+                height: rowHeight,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: AnimatedScale(
+                    scale: isCurrent ? 1.0 : 0.97,
+                    alignment: Alignment.centerLeft,
+                    duration: const Duration(milliseconds: 380),
+                    curve: Curves.easeOutCubic,
+                    child: AnimatedOpacity(
+                      opacity: alpha,
+                      duration: const Duration(milliseconds: 380),
+                      child: isCurrent && line.hasWords
+                          ? _karaokeText(line, i, currentSize, t)
+                          : AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 380),
+                              curve: Curves.easeOutCubic,
+                              style: TextStyle(
+                                fontSize: isCurrent ? currentSize : normalSize,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w900
+                                    : FontWeight.w500,
+                                color: isCurrent ? t.text : t.muted,
+                                height: 1.3,
+                              ),
+                              child: Text(
+                                line.text,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  /// 逐字当前行：已唱部分高亮色、未唱部分淡色，分界随播放
+  /// 位置从左向右扫过；位置流步进用短 Tween 抹平。
+  Widget _karaokeText(LyricLine line, int index, double fontSize, QTokens t) {
+    final nextTime = index + 1 < _lyrics.length
+        ? _lyrics[index + 1].time
+        : null;
+    return ValueListenableBuilder<Duration>(
+      valueListenable: _pos,
+      builder: (context, pos, _) {
+        final progress = LyricsService.wordProgress(
+          line,
+          pos,
+          nextTime: nextTime,
+        );
+        return TweenAnimationBuilder<double>(
+          key: ValueKey('karaoke-$index'),
+          tween: Tween(end: progress),
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.linear,
+          builder: (context, value, _) {
+            final words = line.words;
+            final totalChars = words.fold<int>(
+              0,
+              (sum, w) => sum + w.text.length,
+            );
+            var sungLeft = value * totalChars;
+            final spans = <TextSpan>[];
+            for (var i = 0; i < words.length; i++) {
+              var text = words[i].text;
+              if (i == 0) text = text.trimLeft();
+              if (i == words.length - 1) text = text.trimRight();
+              if (text.isEmpty) continue;
+              if (sungLeft >= text.length) {
+                spans.add(
+                  TextSpan(
+                    text: text,
+                    style: TextStyle(color: t.primary),
+                  ),
+                );
+                sungLeft -= text.length;
+              } else if (sungLeft <= 0) {
+                spans.add(
+                  TextSpan(
+                    text: text,
+                    style: TextStyle(color: t.muted),
+                  ),
+                );
+              } else {
+                final cut = sungLeft.round().clamp(0, text.length);
+                spans.add(
+                  TextSpan(
+                    text: text.substring(0, cut),
+                    style: TextStyle(color: t.primary),
+                  ),
+                );
+                spans.add(
+                  TextSpan(
+                    text: text.substring(cut),
+                    style: TextStyle(color: t.muted),
+                  ),
+                );
+                sungLeft = 0;
+              }
+            }
+            return Text.rich(
+              TextSpan(children: spans),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w900,
+                height: 1.3,
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 封面页：大封面，或点封面动画切到样式二「中封面+标题+无框歌词」
+  /// （开关控制，关掉点封面直接进全屏歌词）；再点封面反向切回。
+  /// 封面缩小飞左上、标题跟随、歌词自下淡入，与 mock 一致。
+  Widget _coverPage(BuildContext context, SongFile song, int lyricIndex) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final height = constraints.maxHeight;
+        final bigSize = math.min(
+          math.min(width, 320.0),
+          math.max(140.0, height - 190),
+        );
+        const smallSize = 150.0;
+        const titleHeight = 66.0;
+        // 大封面态：封面居中偏上（上下留白 1:2，整体抬高后不贴底），
+        // 标题在封面下方；歌词态：封面 150 在左上，标题在其右侧。
+        final free = math.max(0.0, height - bigSize - 26 - titleHeight);
+        final bigCoverX = (width - bigSize) / 2;
+        final bigCoverY = free / 3;
+        const smallCoverY = 24.0;
+        final lyricsTop = smallCoverY + smallSize + 20;
+        return AnimatedBuilder(
+          animation: _coverAnim,
+          builder: (context, _) {
+            final raw = _coverAnim.value;
+            final v = Curves.easeInOutCubic.transform(raw);
+            final coverSize = _lerp(bigSize, smallSize, v);
+            final coverX = _lerp(bigCoverX, 0, v);
+            final coverY = _lerp(bigCoverY, smallCoverY, v);
+            final titleX = _lerp(0, smallSize + 16, v);
+            final titleY = _lerp(
+              bigCoverY + bigSize + 26,
+              smallCoverY + (smallSize - titleHeight) / 2,
+              v,
+            );
+            final titleWidth = _lerp(width, width - smallSize - 16, v);
+            final lyricsOpacity = ((v - 0.25) / 0.75).clamp(0.0, 1.0);
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // 无框歌词：自下淡入上移，位置在小封面+标题下方。
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: lyricsTop,
+                  bottom: 0,
+                  child: IgnorePointer(
+                    ignoring: raw < 0.5,
+                    child: Opacity(
+                      opacity: lyricsOpacity,
+                      child: Transform.translate(
+                        offset: Offset(0, 34 * (1 - lyricsOpacity)),
+                        child: _lyricsList(
+                          controller: _coverLyricScroll,
+                          lyricIndex: lyricIndex,
+                          rowHeight: _coverLyricRowHeight,
+                          currentSize: 20,
+                          normalSize: 16,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: titleX,
+                  top: titleY,
+                  width: titleWidth,
+                  child: _titleBlock(context, song, size: _lerp(25, 22, v)),
+                ),
+                Positioned(
+                  left: coverX,
+                  top: coverY,
+                  width: coverSize,
+                  height: coverSize,
+                  child: GestureDetector(
+                    onTap: _onCoverTap,
+                    onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
+                    onVerticalDragEnd: (d) {
+                      if (_dragDy > 60 || (d.primaryVelocity ?? 0) > 350) {
+                        Navigator.pop(context);
+                      }
+                      _dragDy = 0;
+                    },
+                    // 封面图按大尺寸固定渲染、FittedBox 缩放，避免
+                    // 动画中尺寸逐帧变化触发封面重读闪烁。
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: FittedBox(
+                        fit: BoxFit.cover,
+                        child: QSongCover(
+                          song: song,
+                          size: bigSize,
+                          radius: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 样式一全屏歌词：小封面在顶（点按回封面页），无框歌词
+  /// 当前行放大居中同步滚动、上下淡出。
+  Widget _lyricsPage(BuildContext context, SongFile song, int lyricIndex) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 20),
         Row(
           children: [
-            QSongCover(song: song, size: 64, radius: 10),
+            GestureDetector(
+              onTap: () => _pages.animateToPage(
+                0,
+                duration: const Duration(milliseconds: 380),
+                curve: Curves.easeOutCubic,
+              ),
+              child: QSongCover(song: song, size: 64, radius: 10),
+            ),
             const SizedBox(width: 14),
             Expanded(child: _titleBlock(context, song, size: 20)),
           ],
         ),
         const SizedBox(height: 12),
         Expanded(
-          child: _lyrics.isEmpty
-              ? const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示', icon: QIcons.lyrics)
-              : ListView.builder(
-                  controller: _lyricScroll,
-                  physics: const ClampingScrollPhysics(),
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  itemCount: _lyrics.length,
-                  itemBuilder: (context, i) => SizedBox(
-                    height: _lyricRowHeight,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        _lyrics[i].text,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: i == lyricIndex
-                            ? TextStyle(
-                                fontSize: 23,
-                                fontWeight: FontWeight.w900,
-                                color: t.text,
-                                height: 1.3,
-                              )
-                            : TextStyle(
-                                fontSize: 17,
-                                color: t.muted.withValues(alpha: 0.75),
-                                height: 1.3,
-                              ),
-                      ),
-                    ),
-                  ),
-                ),
+          child: _lyricsList(
+            controller: _lyricScroll,
+            lyricIndex: lyricIndex,
+            rowHeight: _lyricRowHeight,
+            currentSize: 23,
+            normalSize: 17,
+          ),
         ),
       ],
     );

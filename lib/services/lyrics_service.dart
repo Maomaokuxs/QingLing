@@ -2,11 +2,22 @@ import '../models/song_file.dart';
 import 'app_log.dart';
 import 'native_channels.dart';
 
+/// 逐字歌词的一个词（或字）：[time] 为该词开始唱的时间。
+class LyricWord {
+  const LyricWord(this.time, this.text);
+  final Duration time;
+  final String text;
+}
+
 /// 一行歌词：[time] 为 null 表示无时间戳的纯文本行。
+/// 有逐字时间戳时 [words] 非空，[text] 为各词拼接。
 class LyricLine {
-  const LyricLine(this.time, this.text);
+  const LyricLine(this.time, this.text, {this.words = const []});
   final Duration? time;
   final String text;
+  final List<LyricWord> words;
+
+  bool get hasWords => words.length > 1;
 }
 
 /// 歌词获取与 LRC 解析：同目录同名 .lrc 优先，其次内嵌歌词
@@ -42,10 +53,23 @@ class LyricsService {
     });
   }
 
-  /// 解析 LRC：支持一行多时间戳、[offset:±ms]、无时间戳纯文本。
-  /// 有时间戳的行按时间排序；纯文本保持原序。
+  static Duration _stampTime(RegExpMatch m, int offsetMs) {
+    final min = int.parse(m.group(1)!);
+    final sec = int.parse(m.group(2)!);
+    final frac = m.group(3) ?? '0';
+    final ms = int.parse(frac.padRight(3, '0').substring(0, 3));
+    final total = ((min * 60 + sec) * 1000 + ms - offsetMs).clamp(0, 1 << 62);
+    return Duration(milliseconds: total);
+  }
+
+  /// 解析 LRC：支持一行多时间戳、[offset:±ms]、无时间戳纯文本，
+  /// 以及逐字时间戳两种写法：
+  /// `[00:01.000]词[00:01.200]词…` 与增强型
+  /// `[00:01.000]<00:01.000>词<00:01.200>词…`，逐字信息保留在
+  /// [LyricLine.words]。有时间戳的行按时间排序；纯文本保持原序。
   static List<LyricLine> parseLrc(String text) {
     final stamp = RegExp(r'\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]');
+    final angleStamp = RegExp(r'<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>');
     final offsetRe = RegExp(
       r'\[offset:\s*([+-]?\d+)\s*\]',
       caseSensitive: false,
@@ -68,39 +92,54 @@ class LyricsService {
         plain.add(LyricLine(null, line));
         continue;
       }
-      // 逐字时间戳：[00:01.000]词[00:01.200]词… 一行内多个戳且
-      // 戳间有文字，整行只取首戳、文字拼接，避免同行重复多遍。
+      // 逐字时间戳（方括号）：[00:01.000]词[00:01.200]词… 一行内
+      // 多个戳且戳间有文字，整行取首戳为行时间，逐字保留。
       if (matches.length > 1) {
         final segments = line.split(stamp);
         final between = segments.sublist(1, segments.length - 1);
         if (between.any((e) => e.trim().isNotEmpty)) {
-          final text = segments.skip(1).join().trim();
+          final words = <LyricWord>[
+            for (var i = 0; i < matches.length; i++)
+              if (segments[i + 1].isNotEmpty)
+                LyricWord(_stampTime(matches[i], offsetMs), segments[i + 1]),
+          ];
+          final text = words.map((w) => w.text).join().trim();
           if (text.isEmpty) continue;
-          final m = matches.first;
-          final min = int.parse(m.group(1)!);
-          final sec = int.parse(m.group(2)!);
-          final frac = m.group(3) ?? '0';
-          final ms = int.parse(frac.padRight(3, '0').substring(0, 3));
-          final total = ((min * 60 + sec) * 1000 + ms - offsetMs).clamp(
-            0,
-            1 << 62,
+          timed.add(
+            LyricLine(
+              _stampTime(matches.first, offsetMs),
+              text,
+              words: words.length > 1 ? words : const [],
+            ),
           );
-          timed.add(LyricLine(Duration(milliseconds: total), text));
           continue;
         }
       }
-      final content = line.replaceAll(stamp, '').trim();
+      var content = line.replaceAll(stamp, '').trim();
+      // 逐字时间戳（尖括号，增强型 LRC）。
+      final angleMatches = angleStamp.allMatches(content).toList();
+      if (angleMatches.length > 1) {
+        final segments = content.split(angleStamp);
+        final words = <LyricWord>[
+          for (var i = 0; i < angleMatches.length; i++)
+            if (segments[i + 1].isNotEmpty)
+              LyricWord(_stampTime(angleMatches[i], offsetMs), segments[i + 1]),
+        ];
+        final text = words.map((w) => w.text).join().trim();
+        if (text.isEmpty) continue;
+        timed.add(
+          LyricLine(
+            _stampTime(matches.first, offsetMs),
+            text,
+            words: words.length > 1 ? words : const [],
+          ),
+        );
+        continue;
+      }
+      content = content.replaceAll(angleStamp, '').trim();
       if (content.isEmpty) continue;
       for (final m in matches) {
-        final min = int.parse(m.group(1)!);
-        final sec = int.parse(m.group(2)!);
-        final frac = m.group(3) ?? '0';
-        final ms = int.parse(frac.padRight(3, '0').substring(0, 3));
-        final total = ((min * 60 + sec) * 1000 + ms - offsetMs).clamp(
-          0,
-          1 << 62,
-        );
-        timed.add(LyricLine(Duration(milliseconds: total), content));
+        timed.add(LyricLine(_stampTime(m, offsetMs), content));
       }
     }
     if (timed.isNotEmpty) {
@@ -123,5 +162,38 @@ class LyricsService {
       }
     }
     return idx;
+  }
+
+  /// 逐字行在 [pos] 时已唱到的字符比例（0~1），供高亮左→右扫过。
+  /// 词内按时间线性插值；末词结束时间取下一行 [nextTime]，
+  /// 无下一行时按末词开始后 2 秒估。无逐字信息返回 0。
+  static double wordProgress(
+    LyricLine line,
+    Duration pos, {
+    Duration? nextTime,
+  }) {
+    final words = line.words;
+    if (words.length < 2) return 0;
+    final totalChars = words.fold<int>(0, (sum, w) => sum + w.text.length);
+    if (totalChars == 0) return 0;
+    var sung = 0.0;
+    for (var i = 0; i < words.length; i++) {
+      final start = words[i].time;
+      if (pos < start) break;
+      var end = i + 1 < words.length
+          ? words[i + 1].time
+          : (nextTime ?? start + const Duration(seconds: 2));
+      if (end <= start) end = start + const Duration(milliseconds: 200);
+      if (pos >= end) {
+        sung += words[i].text.length;
+      } else {
+        sung +=
+            words[i].text.length *
+            (pos - start).inMilliseconds /
+            (end - start).inMilliseconds;
+        break;
+      }
+    }
+    return (sung / totalChars).clamp(0.0, 1.0);
   }
 }
