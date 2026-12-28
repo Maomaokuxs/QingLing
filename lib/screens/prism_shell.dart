@@ -1706,22 +1706,37 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 
   static double _lerp(double a, double b, double t) => a + (b - a) * t;
 
-  /// 歌词上下淡出遮罩：与页面背景无缝，不再有背景框/卡片。
+  /// 歌词上下淡出：不用 ShaderMask（真机上会把渐变画成整块灰
+  /// 盖住文字），改上下两条页面背景色渐隐带叠在列表上，
+  /// 与背景无缝，不再有背景框/卡片。
   Widget _lyricFadeMask(Widget child) {
-    return ShaderMask(
-      blendMode: BlendMode.dstIn,
-      shaderCallback: (rect) => const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          Colors.transparent,
-          Colors.black,
-          Colors.black,
-          Colors.transparent,
-        ],
-        stops: [0, 0.14, 0.86, 1],
-      ).createShader(rect),
-      child: child,
+    final t = QTokens.of(context);
+    Widget fadeStrip({required bool top}) {
+      return IgnorePointer(
+        child: Container(
+          height: 44,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: top ? Alignment.topCenter : Alignment.bottomCenter,
+              end: top ? Alignment.bottomCenter : Alignment.topCenter,
+              colors: [t.page, t.page.withValues(alpha: 0)],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Stack(
+      children: [
+        Positioned.fill(child: child),
+        Positioned(left: 0, right: 0, top: 0, child: fadeStrip(top: true)),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: fadeStrip(top: false),
+        ),
+      ],
     );
   }
 
