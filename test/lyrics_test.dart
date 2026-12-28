@@ -153,4 +153,24 @@ void main() {
     // 空列表也是命中：与「还没加载」的 null 区分，不再闪加载/空状态。
     expect(LyricsService.cached(song), isEmpty);
   });
+
+  test('同时间戳原文译文成组', () {
+    final lines = LyricsService.parseLrc(
+      '[00:10]原文\n[00:10]译文\n[00:10]注音\n[00:20]下一行\n',
+    );
+    expect(lines.length, 2);
+    expect(lines.first.text, '原文');
+    expect(lines.first.subs, ['译文', '注音']);
+    expect(LyricsService.currentIndex(lines, const Duration(seconds: 15)), 0);
+  });
+
+  test('同时间戳逐字行作原文译文进 subs', () {
+    final lines = LyricsService.parseLrc(
+      '[00:10]译文\n[00:10]夜[00:10.500]色\n[00:20]下一行\n',
+    );
+    expect(lines.length, 2);
+    expect(lines.first.text, '夜色');
+    expect(lines.first.hasWords, isTrue);
+    expect(lines.first.subs, ['译文']);
+  });
 }

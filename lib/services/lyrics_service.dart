@@ -11,11 +11,19 @@ class LyricWord {
 
 /// 一行歌词：[time] 为 null 表示无时间戳的纯文本行。
 /// 有逐字时间戳时 [words] 非空，[text] 为各词拼接。
+/// 同时间戳的译文/注音合并进 [subs]，与原文成组高亮居中；
+/// 逐字只扫原文 [text]。
 class LyricLine {
-  const LyricLine(this.time, this.text, {this.words = const []});
+  const LyricLine(
+    this.time,
+    this.text, {
+    this.words = const [],
+    this.subs = const [],
+  });
   final Duration? time;
   final String text;
   final List<LyricWord> words;
+  final List<String> subs;
 
   bool get hasWords => words.length > 1;
 }
@@ -154,8 +162,42 @@ class LyricsService {
       }
     }
     if (timed.isNotEmpty) {
-      timed.sort((a, b) => a.time!.compareTo(b.time!));
-      return timed;
+      // 稳定排序保同时间戳原文/译文原序（Dart sort 不稳定）。
+      final order = List.generate(timed.length, (i) => i)
+        ..sort((a, b) {
+          final c = timed[a].time!.compareTo(timed[b].time!);
+          return c != 0 ? c : a.compareTo(b);
+        });
+      final sorted = [for (final i in order) timed[i]];
+      // 同时间戳成组：有逐字的作原文，其余按原序进 subs。
+      final grouped = <LyricLine>[];
+      for (final line in sorted) {
+        if (grouped.isNotEmpty && grouped.last.time == line.time) {
+          final prev = grouped.removeLast();
+          if (!prev.hasWords && line.hasWords) {
+            grouped.add(
+              LyricLine(
+                line.time,
+                line.text,
+                words: line.words,
+                subs: [prev.text, ...prev.subs],
+              ),
+            );
+          } else {
+            grouped.add(
+              LyricLine(
+                prev.time,
+                prev.text,
+                words: prev.words,
+                subs: [...prev.subs, line.text],
+              ),
+            );
+          }
+        } else {
+          grouped.add(line);
+        }
+      }
+      return grouped;
     }
     return plain;
   }

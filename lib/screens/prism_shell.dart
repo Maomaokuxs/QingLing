@@ -1488,10 +1488,10 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 
   // 歌词列表（重）挂载时首帧直接跳到当前行，不从顶部再定位。
   late final _lyricScroll = ScrollController(
-    onAttach: (pos) => _jumpOnAttach(pos, _lyricRowHeight),
+    onAttach: (pos) => _jumpOnAttach(pos, false),
   );
   late final _coverLyricScroll = ScrollController(
-    onAttach: (pos) => _jumpOnAttach(pos, _coverLyricRowHeight),
+    onAttach: (pos) => _jumpOnAttach(pos, true),
   );
   int _page = 0;
   bool _coverLyrics = false;
@@ -1504,14 +1504,77 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   bool _lyricPageWasVisible = false;
   bool _coverWasVisible = false;
 
-  void _jumpOnAttach(ScrollPosition pos, double rowHeight) {
+  void _jumpOnAttach(ScrollPosition pos, bool cover) {
     // 不能在 attach 当下 jumpTo：内容尺寸还没建立，
     // minScrollExtent 为空会抛空指针，整页变灰。延到帧后跳。
     if (_curLyricIndex <= 0) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!pos.hasContentDimensions) return;
-      pos.jumpTo((_curLyricIndex * rowHeight).clamp(0.0, pos.maxScrollExtent));
+      if (!pos.hasContentDimensions || _curLyricIndex < 0) return;
+      final heights = _heightsFor(cover: cover);
+      if (_curLyricIndex >= heights.length) return;
+      pos.jumpTo(
+        _targetFor(heights, _curLyricIndex).clamp(0.0, pos.maxScrollExtent),
+      );
     });
+  }
+
+  /// 每行实测高度（长行换行增高、译文注音占行），定位按
+  /// 前缀和算，不再定高截断第二行。按当前行字号测，行高不随
+  /// 高亮切换跳变；两份列表各缓存一份。
+  final _heightsCache = <bool, (String, List<double>)>{};
+
+  List<double> _heightsFor({required bool cover}) {
+    final width = MediaQuery.sizeOf(context).width - 40;
+    final key = '${identityHashCode(_lyrics)}|$width';
+    final hit = _heightsCache[cover];
+    if (hit != null && hit.$1 == key) return hit.$2;
+    final rowHeight = cover ? _coverLyricRowHeight : _lyricRowHeight;
+    final currentSize = cover ? 20.0 : 23.0;
+    final normalSize = cover ? 16.0 : 17.0;
+    final family = DefaultTextStyle.of(context).style.fontFamily;
+    final scaler = MediaQuery.textScalerOf(context);
+    double measure(String text, double size, FontWeight weight, double h) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: text,
+          style: TextStyle(
+            fontSize: size,
+            fontWeight: weight,
+            height: h,
+            fontFamily: family,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+      )..layout(maxWidth: width);
+      return tp.height;
+    }
+
+    final heights = <double>[
+      for (final line in _lyrics)
+        math.max(
+          rowHeight,
+          measure(line.text, currentSize, FontWeight.w900, 1.3) +
+              line.subs.fold<double>(
+                0,
+                (sum, sub) =>
+                    sum + 4 + measure(sub, normalSize, FontWeight.w600, 1.35),
+              ) +
+              16,
+        ),
+    ];
+    _heightsCache[cover] = (key, heights);
+    return heights;
+  }
+
+  /// 当前行居中的滚动偏移：列表上下 padding 各为视口高/2，
+  /// 目标即行中心距内容顶的距离。
+  double _targetFor(List<double> heights, int index) {
+    var top = 0.0;
+    for (var i = 0; i < index && i < heights.length; i++) {
+      top += heights[i];
+    }
+    return top + (index < heights.length ? heights[index] / 2 : 0);
   }
 
   double _dragDy = 0;
@@ -1587,37 +1650,36 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     }
   }
 
-  /// 当前行定位到视口中央。列表上下 padding 已按
-  /// 「视口高/2 - 行高/2」留白，目标偏移即 index * 行高。
+  /// 当前行定位到视口中央。列表上下 padding 各为视口高/2，
+  /// 目标偏移为行中心距内容顶距离（自适应行高前缀和）。
   /// 可见且小步进（正常唱到下一行）平滑滚；隐藏时或大跳
   /// （切歌/切页/拖进度）直接跳，切回可见首帧已在当前行，
   /// 不再每次重新定位。
   void _syncLyricScroll(
     ScrollController controller,
     int index,
-    double rowHeight,
+    List<double> heights,
     bool isCoverList,
     bool visible,
     bool becameVisible,
   ) {
-    if (index < 0) return;
+    if (index < 0 || index >= heights.length) return;
+    final target = _targetFor(heights, index);
     final last = isCoverList ? _lastCoverLyricIndex : _lastLyricIndex;
     if (index == last) {
       // 切回可见时若偏移漂移（列表重挂载归零）直接跳回当前行；
       // 平时不纠正，保留用户手动翻看歌词的位置。
       if (becameVisible &&
           controller.hasClients &&
-          controller.position.hasContentDimensions) {
-        final target = index * rowHeight;
-        if ((controller.offset - target).abs() > rowHeight) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (controller.hasClients) {
-              controller.jumpTo(
-                target.clamp(0.0, controller.position.maxScrollExtent),
-              );
-            }
-          });
-        }
+          controller.position.hasContentDimensions &&
+          (controller.offset - target).abs() > heights[index]) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (controller.hasClients) {
+            controller.jumpTo(
+              target.clamp(0.0, controller.position.maxScrollExtent),
+            );
+          }
+        });
       }
       return;
     }
@@ -1630,16 +1692,13 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       if (!controller.hasClients || !controller.position.hasContentDimensions) {
         return; // 挂载时 onAttach 帧后会跳
       }
-      final target = (index * rowHeight).clamp(
-        0.0,
-        controller.position.maxScrollExtent,
-      );
-      final gap = (controller.offset - target).abs();
-      if (!visible || gap > rowHeight * 1.5) {
-        controller.jumpTo(target);
+      final clamped = target.clamp(0.0, controller.position.maxScrollExtent);
+      final gap = (controller.offset - clamped).abs();
+      if (!visible || gap > heights[index] * 1.5) {
+        controller.jumpTo(clamped);
       } else {
         controller.animateTo(
-          target,
+          clamped,
           duration: const Duration(milliseconds: 420),
           curve: Curves.easeOutCubic,
         );
@@ -1691,7 +1750,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             _syncLyricScroll(
               _lyricScroll,
               lyricIndex,
-              _lyricRowHeight,
+              _heightsFor(cover: false),
               false,
               lyricPageVisible,
               lyricPageVisible && !_lyricPageWasVisible,
@@ -1700,7 +1759,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             _syncLyricScroll(
               _coverLyricScroll,
               lyricIndex,
-              _coverLyricRowHeight,
+              _heightsFor(cover: true),
               true,
               coverLyricsOn,
               coverLyricsOn && !_coverWasVisible,
@@ -1873,7 +1932,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   Widget _lyricsList({
     required ScrollController controller,
     required int lyricIndex,
-    required double rowHeight,
+    required bool cover,
     required double currentSize,
     required double normalSize,
   }) {
@@ -1883,9 +1942,10 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       if (_lyricsLoading) return const QLoading(text: '歌词加载中');
       return const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示', icon: QIcons.lyrics);
     }
+    final heights = _heightsFor(cover: cover);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final pad = math.max(0.0, constraints.maxHeight / 2 - rowHeight / 2);
+        final pad = constraints.maxHeight / 2;
         return ListView.builder(
           controller: controller,
           physics: const ClampingScrollPhysics(),
@@ -1903,7 +1963,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                 ? 0.48
                 : 0.32;
             return SizedBox(
-              height: rowHeight,
+              height: heights[i],
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: AnimatedScale(
@@ -1914,25 +1974,46 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   child: AnimatedOpacity(
                     opacity: alpha,
                     duration: const Duration(milliseconds: 380),
-                    child: isCurrent && line.hasWords
-                        ? _karaokeText(line, i, currentSize, t)
-                        : AnimatedDefaultTextStyle(
-                            duration: const Duration(milliseconds: 380),
-                            curve: Curves.easeOutCubic,
-                            style: TextStyle(
-                              fontSize: isCurrent ? currentSize : normalSize,
-                              fontWeight: isCurrent
-                                  ? FontWeight.w900
-                                  : FontWeight.w500,
-                              color: isCurrent ? t.text : t.muted,
-                              height: 1.3,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (isCurrent && line.hasWords)
+                            _karaokeText(line, i, currentSize, t)
+                          else
+                            AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 380),
+                              curve: Curves.easeOutCubic,
+                              style: TextStyle(
+                                fontSize: isCurrent ? currentSize : normalSize,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w900
+                                    : FontWeight.w500,
+                                color: isCurrent ? t.text : t.muted,
+                                height: 1.3,
+                              ),
+                              child: Text(line.text),
                             ),
-                            child: Text(
-                              line.text,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                          for (final sub in line.subs)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                sub,
+                                style: TextStyle(
+                                  fontSize: normalSize,
+                                  fontWeight: isCurrent
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: isCurrent ? t.primary : t.muted,
+                                  height: 1.35,
+                                ),
+                              ),
                             ),
-                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2009,8 +2090,6 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             }
             return Text.rich(
               TextSpan(children: spans),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: fontSize,
                 fontWeight: FontWeight.w900,
@@ -2078,7 +2157,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                         child: _lyricsList(
                           controller: _coverLyricScroll,
                           lyricIndex: lyricIndex,
-                          rowHeight: _coverLyricRowHeight,
+                          cover: true,
                           currentSize: 20,
                           normalSize: 16,
                         ),
@@ -2155,7 +2234,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
           child: _lyricsList(
             controller: _lyricScroll,
             lyricIndex: lyricIndex,
-            rowHeight: _lyricRowHeight,
+            cover: false,
             currentSize: 23,
             normalSize: 17,
           ),
