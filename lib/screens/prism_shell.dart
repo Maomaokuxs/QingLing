@@ -283,6 +283,10 @@ class _LibraryPageState extends State<_LibraryPage>
   String _currentLetter = '';
   DateTime? _letterLockUntil;
 
+  /// 字母滑动气泡：跟手显示当前字母，松手消失。
+  String? _scrubLetter;
+  double _scrubY = 0;
+
   /// 排序结果缓存：allSongs 对象换了或搜索词变了才重排。
   /// 切页/进度通知触发的 rebuild 直接复用，避免 3000 首反复排序堵帧。
   List<SongFile>? _cachedSongs;
@@ -401,6 +405,43 @@ class _LibraryPageState extends State<_LibraryPage>
     final i = (_scroll.offset / _rowHeight).floor().clamp(0, songs.length - 1);
     final letter = nameInitial(_nameOf(songs[i]));
     if (letter != _currentLetter) setState(() => _currentLetter = letter);
+  }
+
+  /// 定位正在播放歌曲：滚到该行居中附近；被搜索过滤掉时
+  /// 先清搜索再定位。远距离直达不动画（防封面并发，见字母跳转）。
+  void _locatePlaying(List<SongFile> songs) {
+    final current = PlayerService.instance.current;
+    if (current == null) return;
+    final i = songs.indexWhere((s) => s.path == current.path);
+    if (i < 0) {
+      setState(() {
+        _query = '';
+        _searchOpen = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _locatePlaying(_filtered());
+      });
+      return;
+    }
+    final letter = nameInitial(_nameOf(songs[i]));
+    if (_currentLetter != letter) setState(() => _currentLetter = letter);
+    _letterLockUntil = DateTime.now().add(const Duration(milliseconds: 800));
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final target =
+        (i * _rowHeight - (pos.viewportDimension / 2 - _rowHeight / 2)).clamp(
+          0.0,
+          pos.maxScrollExtent,
+        );
+    if ((target - _scroll.offset).abs() > pos.viewportDimension * 1.5) {
+      _scroll.jumpTo(target);
+    } else {
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   @override
@@ -696,58 +737,169 @@ class _LibraryPageState extends State<_LibraryPage>
                                 _letters.length - 1,
                               );
                               final letter = _letters[i];
+                              setState(() {
+                                _scrubLetter = letter;
+                                _scrubY = (i + 0.5) * itemH;
+                              });
                               _jumpToLetter(letter, songs, animate: animate);
                             }
 
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTapDown: (e) =>
-                                  scrub(e.localPosition.dy, animate: true),
-                              onVerticalDragStart: (e) =>
-                                  scrub(e.localPosition.dy, animate: false),
-                              onVerticalDragUpdate: (e) =>
-                                  scrub(e.localPosition.dy, animate: false),
-                              child: Column(
-                                children: [
-                                  for (final letter in _letters.split(''))
-                                    SizedBox(
-                                      width: 44,
-                                      height: itemH,
-                                      child: Center(
+                            void endScrub() {
+                              if (_scrubLetter != null) {
+                                setState(() => _scrubLetter = null);
+                              }
+                            }
+
+                            return Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTapDown: (e) =>
+                                      scrub(e.localPosition.dy, animate: true),
+                                  onTapUp: (_) => endScrub(),
+                                  onTapCancel: endScrub,
+                                  onVerticalDragStart: (e) =>
+                                      scrub(e.localPosition.dy, animate: false),
+                                  onVerticalDragUpdate: (e) =>
+                                      scrub(e.localPosition.dy, animate: false),
+                                  onVerticalDragEnd: (_) => endScrub(),
+                                  onVerticalDragCancel: endScrub,
+                                  child: Column(
+                                    children: [
+                                      for (final letter in _letters.split(''))
+                                        SizedBox(
+                                          width: 44,
+                                          height: itemH,
+                                          child: Center(
+                                            child: Container(
+                                              width: d,
+                                              height: d,
+                                              alignment: Alignment.center,
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                color: letter == _currentLetter
+                                                    ? t.primary
+                                                    : Colors.transparent,
+                                              ),
+                                              child: Text(
+                                                letter,
+                                                style: TextStyle(
+                                                  fontSize: fontSize,
+                                                  fontWeight: FontWeight.w800,
+                                                  height: 1,
+                                                  color:
+                                                      letter == _currentLetter
+                                                      ? Colors.white
+                                                      : present.contains(letter)
+                                                      ? t.muted
+                                                      : t.muted.withValues(
+                                                          alpha: 0.3,
+                                                        ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                // 圆形气泡在索引左侧跟手指示当前字母。
+                                Positioned(
+                                  right: 52,
+                                  top: (_scrubY - 32).clamp(
+                                    0.0,
+                                    (constraints.maxHeight - 64).clamp(
+                                      0.0,
+                                      double.infinity,
+                                    ),
+                                  ),
+                                  child: IgnorePointer(
+                                    child: AnimatedOpacity(
+                                      opacity: _scrubLetter == null ? 0 : 1,
+                                      duration: const Duration(
+                                        milliseconds: 120,
+                                      ),
+                                      child: AnimatedScale(
+                                        scale: _scrubLetter == null ? 0.7 : 1,
+                                        duration: const Duration(
+                                          milliseconds: 140,
+                                        ),
+                                        curve: Curves.easeOutCubic,
                                         child: Container(
-                                          width: d,
-                                          height: d,
+                                          width: 64,
+                                          height: 64,
                                           alignment: Alignment.center,
                                           decoration: BoxDecoration(
+                                            color: t.primary,
                                             shape: BoxShape.circle,
-                                            color: letter == _currentLetter
-                                                ? t.primary
-                                                : Colors.transparent,
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: t.primary.withValues(
+                                                  alpha: 0.35,
+                                                ),
+                                                blurRadius: 20,
+                                                offset: const Offset(0, 8),
+                                              ),
+                                            ],
                                           ),
                                           child: Text(
-                                            letter,
-                                            style: TextStyle(
-                                              fontSize: fontSize,
-                                              fontWeight: FontWeight.w800,
+                                            _scrubLetter ?? '',
+                                            style: const TextStyle(
+                                              fontSize: 30,
+                                              fontWeight: FontWeight.w900,
                                               height: 1,
-                                              color: letter == _currentLetter
-                                                  ? Colors.white
-                                                  : present.contains(letter)
-                                                  ? t.muted
-                                                  : t.muted.withValues(
-                                                      alpha: 0.3,
-                                                    ),
+                                              color: Colors.white,
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                ],
-                              ),
+                                  ),
+                                ),
+                              ],
                             );
                           },
                         ),
                       ),
+                      // 定位正在播放：迷你条上方右侧圆形按钮，
+                      // 在索引栏左侧不挡字母滑动。
+                      if (player.current != null)
+                        Positioned(
+                          right: 56,
+                          bottom: 182,
+                          child: Semantics(
+                            button: true,
+                            label: '定位正在播放歌曲',
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _locatePlaying(songs),
+                              child: Container(
+                                width: 52,
+                                height: 52,
+                                decoration: BoxDecoration(
+                                  color: t.card,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: t.divider),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      blurRadius: 18,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: Icon(
+                                  QIcons.locate,
+                                  size: 26,
+                                  color: t.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
           ),

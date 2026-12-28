@@ -69,6 +69,7 @@ class QIcons {
   static const newFolder = MingCuteFilledConst.folder;
   static const heart = MingCuteFilledConst.heart;
   static const box = MingCuteFilledConst.box;
+  static const locate = MingCuteFilledConst.aiming;
 }
 
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
