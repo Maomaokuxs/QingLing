@@ -20,3 +20,11 @@ mtime 与日志里的 `Built` 行；出包即核对 SHA-256 与包内构建号
 
 只打 arm64 单包（`--target-platform android-arm64`），
 禁止 `--split-per-abi`（曾吃光内存）。装机前先确认手机解锁。
+
+经 SSH 远程构建时不要前台等脚本：隧道通道在构建结束后可能
+不关闭，SSH 会挂到超时。分离启动后另开连接轮询：
+
+```sh
+nohup tools/build_apk.sh >/tmp/qingling-build-run.log 2>&1 </dev/null &
+# 轮询 /tmp/qingling-build-run.log 与 APK mtime，出包核对后装机
+```
