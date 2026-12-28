@@ -1032,7 +1032,7 @@ internal class ScanChannel(private val activity: Activity) {
                 ?: emptyList()
             for (f in exact + fuzzy) {
                 if (f.isFile && f.length() in 1..2_000_000) {
-                    val text = try { decodeText(f.readBytes()) } catch (_: Exception) { null }
+                    val text = try { decodeLyricsText(f.readBytes()) } catch (_: Exception) { null }
                     if (!text.isNullOrBlank()) return text
                 }
             }
@@ -1042,26 +1042,6 @@ internal class ScanChannel(private val activity: Activity) {
             val bytes = readHeadBytes(id, path, 8 * 1024 * 1024) ?: return null
             embeddedLyrics(bytes)
         } catch (_: Exception) { null }
-    }
-
-    private fun decodeText(bytes: ByteArray): String? {
-        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
-            bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
-        }
-        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-            return String(bytes, Charsets.UTF_16LE)
-        }
-        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            return String(bytes, Charsets.UTF_16BE)
-        }
-        return try {
-            val dec = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-        } catch (_: Exception) {
-            try { String(bytes, charset("GBK")) } catch (_: Exception) { null }
-        }
     }
 
     private fun readHeadBytes(id: Long, path: String, max: Int): ByteArray? {
@@ -1512,5 +1492,29 @@ internal class ScanChannel(private val activity: Activity) {
         norm = kotlin.math.sqrt(norm)
         if (norm > 0.0) for (i in chroma.indices) chroma[i] /= norm
         return chroma
+    }
+}
+
+/// 歌词文本解码：BOM 判 UTF-8/UTF-16，严格 UTF-8 失败回退 GB18030。
+/// 回退不能用 GBK：藏文等字符在 GB18030 里是四字节序列（如 ANU
+/// 《1376》《FLY》的 .lrc），GBK 解不了会整段变替换符；GB18030
+/// 是 GBK 超集，旧 GBK 歌词照常解。
+internal fun decodeLyricsText(bytes: ByteArray): String? {
+    if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+        return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+    }
+    return try {
+        val dec = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    } catch (_: Exception) {
+        try { String(bytes, charset("GB18030")) } catch (_: Exception) { null }
     }
 }
