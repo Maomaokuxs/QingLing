@@ -160,23 +160,9 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
                 if (glow > 0.01)
                   Positioned.fill(
                     child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(
-                            QTokens.rowRadius,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(
-                                0xFF444444,
-                              ).withValues(alpha: 0.18 * glow),
-                              blurRadius: 18 * glow,
-                              spreadRadius: -2,
-                              offset: Offset(0, 6 * glow),
-                            ),
-                          ],
-                        ),
-                      ),
+                      // 按键本身透明，BoxShadow 的模糊会透进内部成一层
+                      // 灰底；改自绘阴影并挖掉内部，只留边缘外一圈。
+                      child: CustomPaint(painter: _QPressShadowPainter(glow)),
                     ),
                   ),
                 child!,
@@ -188,6 +174,34 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
       ),
     );
   }
+}
+
+/// 按压阴影：模糊圆角矩形挖掉按键内部，阴影只露在边缘外，
+/// 不透过透明按键在内部形成灰底。
+class _QPressShadowPainter extends CustomPainter {
+  const _QPressShadowPainter(this.glow);
+  final double glow;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(
+      rect,
+      const Radius.circular(QTokens.rowRadius),
+    );
+    canvas.saveLayer(rect.inflate(48), Paint());
+    canvas.drawRRect(
+      rrect.shift(Offset(0, 6 * glow)).inflate(-2),
+      Paint()
+        ..color = const Color(0xFF444444).withValues(alpha: 0.18 * glow)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 18 * glow),
+    );
+    canvas.drawRRect(rrect, Paint()..blendMode = BlendMode.clear);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_QPressShadowPainter old) => old.glow != glow;
 }
 
 class QTokens {
