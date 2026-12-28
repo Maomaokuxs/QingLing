@@ -22,9 +22,12 @@ FLUTTER="$HOME/sdk/flutter-3.50.4/flutter/bin/flutter"
 start=$(date +%s)
 : >"$LOG"
 echo "构建 BUILD_ID=$BUILD_ID 日志 $LOG"
-setsid timeout --signal=TERM --kill-after=30 900 \
+# 不用 setsid：其父进程会先退出，轮询误判命令已结束，且子进程
+# 继承 SSH 管道导致通道不关闭（挂住约 20 分钟的根因之一）。
+# stdin 必须重定向，timeout 的 pid 即构建进程树根。
+timeout --signal=TERM --kill-after=30 900 \
   "$FLUTTER" build apk --release --target-platform android-arm64 \
-  --dart-define="BUILD_ID=$BUILD_ID" >"$LOG" 2>&1 &
+  --dart-define="BUILD_ID=$BUILD_ID" >"$LOG" 2>&1 </dev/null &
 pid=$!
 
 built=0
@@ -49,10 +52,15 @@ while :; do
   sleep 5
 done
 
-# 出包或超时都杀残留进程组，不等命令自己退出。
-kill -TERM -- "-$pid" 2>/dev/null
+# 出包或超时都杀残留进程树，不等命令自己退出。
+kill_tree() {
+  local sig="$1" p="$2" c
+  for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$sig" "$c"; done
+  kill -"$sig" "$p" 2>/dev/null
+}
+kill_tree TERM "$pid"
 sleep 2
-kill -KILL -- "-$pid" 2>/dev/null
+kill_tree KILL "$pid"
 
 if [ "$built" != 1 ]; then
   echo "构建失败，日志尾部：" >&2
