@@ -19,6 +19,7 @@ import '../services/settings_service.dart';
 import '../services/update_service.dart';
 import '../ui/qingling_ui.dart';
 import '../widgets/play_queue_sheet.dart';
+import '../widgets/rolling_count.dart';
 import '../widgets/service_error_text.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
@@ -995,42 +996,64 @@ class _OrganizePage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // 进度数字走独立 notifier，只重建这一行，
-                          // 不整树 rebuild（3000 首时每首通知一次必卡）。
+                          // 进度数字走独立 notifier（120ms 节流），只重建
+                          // 这两行，不整树 rebuild（3000 首时每首通知一次
+                          // 必卡）。计数里程表式滚动：真实计数每报一次，
+                          // 显示值约 200ms 内逐个滚到新数、不超报；扫描
+                          // 结束/取消直接对齐终值，不残留滚动。曲库刷新
+                          // 扫描与开始整理共用同一协调器与这两行显示，
+                          // 同口径（曲库页本身无计数显示）。
                           ValueListenableBuilder<int>(
                             valueListenable: coordinator.scanFoundNotifier,
-                            builder: (context, found, _) => Text(
-                              coordinator.scanning
-                                  ? '正在扫描 · 已找到 $found 首'
-                                  : '曲库状态 · ${coordinator.status}',
-                              style: TextStyle(fontSize: 13, color: heroMuted),
-                            ),
+                            builder: (context, found, _) => coordinator.scanning
+                                ? RollingCount(
+                                    value: found,
+                                    builder: (context, displayed) => Text(
+                                      '正在扫描 · 已找到 $displayed 首',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: heroMuted,
+                                      ),
+                                    ),
+                                  )
+                                : Text(
+                                    '曲库状态 · ${coordinator.status}',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: heroMuted,
+                                    ),
+                                  ),
                           ),
                           const SizedBox(height: 6),
                           ValueListenableBuilder<int>(
                             valueListenable: coordinator.scanFoundNotifier,
-                            builder: (context, found, _) => RichText(
-                              text: TextSpan(
-                                style: TextStyle(color: heroText),
-                                children: [
-                                  TextSpan(
-                                    text:
-                                        '${coordinator.scanning ? found : coordinator.totalSongs}',
-                                    style: const TextStyle(
-                                      fontSize: 44,
-                                      fontWeight: FontWeight.w800,
-                                      height: 1.04,
-                                      letterSpacing: -2,
+                            builder: (context, found, _) => RollingCount(
+                              value: coordinator.scanning
+                                  ? found
+                                  : coordinator.totalSongs,
+                              animate: coordinator.scanning,
+                              builder: (context, displayed) => RichText(
+                                text: TextSpan(
+                                  style: TextStyle(color: heroText),
+                                  children: [
+                                    TextSpan(
+                                      text: '$displayed',
+                                      style: const TextStyle(
+                                        fontSize: 44,
+                                        fontWeight: FontWeight.w800,
+                                        height: 1.04,
+                                        letterSpacing: -2,
+                                      ),
                                     ),
-                                  ),
-                                  const TextSpan(
-                                    text: ' 首歌曲',
-                                    style: TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.w600,
+                                    const TextSpan(
+                                      text: ' 首歌曲',
+                                      style: TextStyle(
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
