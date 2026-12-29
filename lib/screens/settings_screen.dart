@@ -883,7 +883,7 @@ class _BackupTileState extends State<BackupTile> {
           ? null
           : () => Navigator.push(
               context,
-              MaterialPageRoute(
+              QSlidePageRoute(
                 builder: (_) => BackupScreen(
                   onExport: _export,
                   onImportList: _importFromList,
@@ -958,7 +958,7 @@ class AppearanceTile extends StatelessWidget {
     subtitle: '高亮色、昼夜、字体、仪表盘样式与返回',
     onTap: () => Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const AppearanceScreen()),
+      QSlidePageRoute(builder: (_) => const AppearanceScreen()),
     ),
   );
 }

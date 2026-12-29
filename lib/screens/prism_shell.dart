@@ -395,8 +395,10 @@ double _pageBottomInset(BuildContext context) =>
     ? _idleDockInset(context) + 12
     : _playingDockInset(context) + 12;
 
+/// 整页右侧堆叠滑入（我的页设置项与二级页统一走这里，
+/// 不直接弹出；播放页自下而上另走 _pushPlayer）。
 void _push(BuildContext context, Widget page) =>
-    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    Navigator.push(context, QSlidePageRoute(builder: (_) => page));
 
 /// 播放页进入自下而上滑入，收回向下退出。
 void _pushPlayer(BuildContext context, [ScanCoordinator? coordinator]) {

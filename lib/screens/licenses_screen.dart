@@ -70,7 +70,7 @@ class LicensesScreen extends StatelessWidget {
                         if (!context.mounted) return;
                         Navigator.push(
                           context,
-                          MaterialPageRoute(
+                          QSlidePageRoute(
                             builder: (_) => QPage(
                               title: item.name,
                               child: ListView(

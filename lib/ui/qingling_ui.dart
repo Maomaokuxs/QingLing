@@ -433,6 +433,69 @@ class QTokens {
 const qSpring = Cubic(0.2, 1.35, 0.28, 1);
 
 /// 页面壳：mock 页面底色 + 16 边距；子页带返回与标题。
+/// 右侧整页堆叠滑入路由（参考 RuleSearch）：新页从右侧
+/// 整页滑入盖住旧页，旧页同步左移约三成并变暗，形成堆叠
+/// 层次；返回时反向滑出。不走默认 Zoom 直接弹出。
+class QSlidePageRoute<T> extends PageRouteBuilder<T> {
+  QSlidePageRoute({required WidgetBuilder builder, super.settings})
+    : super(
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            builder(context),
+        transitionDuration: const Duration(milliseconds: 340),
+        reverseTransitionDuration: const Duration(milliseconds: 300),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final enter = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          final stack = CurvedAnimation(
+            parent: secondaryAnimation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return AnimatedBuilder(
+            animation: Listenable.merge([enter, stack]),
+            builder: (context, child) {
+              final dx = (1 - enter.value) - 0.28 * stack.value;
+              return FractionalTranslation(
+                translation: Offset(dx, 0),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    child!,
+                    // 被新页盖住时变暗，堆叠层次分明。
+                    if (stack.value > 0)
+                      ColoredBox(
+                        color: Colors.black.withValues(
+                          alpha: 0.18 * stack.value,
+                        ),
+                      ),
+                    // 滑入页左缘投影，与下层分开。
+                    if (enter.value < 1)
+                      const Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 24,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [Colors.black26, Colors.transparent],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+            child: child,
+          );
+        },
+      );
+}
+
 class QPage extends StatelessWidget {
   const QPage({
     super.key,

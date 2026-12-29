@@ -360,7 +360,13 @@ class _SongDedupAppState extends State<SongDedupApp>
               ),
             );
           },
-          home: const PrismShell(),
+          // 根页也走堆叠滑入路由：进设置二级页时曲库/我的页
+          // 同步左移变暗，新页从右侧整页滑入盖住。
+          initialRoute: '/',
+          onGenerateRoute: (settings) => QSlidePageRoute(
+            settings: settings,
+            builder: (_) => const PrismShell(),
+          ),
         );
       },
     );

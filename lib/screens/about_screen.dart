@@ -109,7 +109,7 @@ class _AboutScreenState extends State<AboutScreen> {
   void _showChangelog() {
     Navigator.push(
       context,
-      MaterialPageRoute(
+      QSlidePageRoute(
         builder: (_) => ChangelogScreen(currentVersion: _version),
       ),
     );
@@ -180,7 +180,7 @@ class _AboutScreenState extends State<AboutScreen> {
                   trailing: const QChevron(),
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const LicensesScreen()),
+                    QSlidePageRoute(builder: (_) => const LicensesScreen()),
                   ),
                 ),
                 QRow(

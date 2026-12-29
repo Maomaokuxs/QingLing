@@ -269,7 +269,7 @@ class _TrashScreenState extends State<TrashScreen> {
                             ),
                             onTap: () => Navigator.push(
                               context,
-                              MaterialPageRoute(
+                              QSlidePageRoute(
                                 builder: (_) =>
                                     ExportListDetailScreen(list: list),
                               ),
