@@ -221,4 +221,47 @@ void main() {
     await tester.pump();
     expect(find.text('未在播放'), findsOneWidget);
   });
+
+  testWidgets('底栏胶囊跨项阻力形变且撞边缘压扁恢复', (tester) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var index = 0;
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => QFloatingNav(
+            index: index,
+            onChanged: (i) => setState(() => index = i),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    double capsuleWidth() => tester
+        .widget<Positioned>(
+          find
+              .descendant(
+                of: find.byType(QFloatingNav),
+                matching: find.byType(Positioned),
+              )
+              .first,
+        )
+        .width!;
+    const itemW = (390 - 20) / 3;
+    expect(capsuleWidth(), closeTo(itemW, 0.01));
+    await tester.tap(find.text('我的'));
+    // 经过中间「整理」时受阻拉伸，宽度超过一格。
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(capsuleWidth(), greaterThan(itemW));
+    // 抵达右边缘时撞边压扁，宽度小于一格。
+    for (var i = 0; i < 25; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(capsuleWidth(), lessThan(itemW));
+    await tester.pumpAndSettle();
+    expect(capsuleWidth(), closeTo(itemW, 0.01));
+  });
 }
