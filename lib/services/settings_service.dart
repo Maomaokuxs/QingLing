@@ -59,9 +59,10 @@ class SettingsService {
     true,
   );
 
-  /// 跨语言版本匹配开关：默认关闭（chroma 计算重，扫描慢），需要时手动开。
+  /// 跨语言版本匹配开关：默认开启，防同名不同版本/语言被当重复误删；
+  /// chroma 计算重、扫描变慢，介意速度可手动关。用户显式关过则保持关。
   static final ValueNotifier<bool> crossLingualEnabledNotifier = ValueNotifier(
-    false,
+    true,
   );
 
   /// 扫描范围：true=扫描全部目录（默认）；false=仅扫描 scanDirs 中的目录（前缀匹配）。
@@ -144,7 +145,7 @@ class SettingsService {
   /// 否则恢复时无值可覆盖、开关变不回去。
   static const defaultSettings = <String, dynamic>{
     'fingerprint_enabled': true,
-    'crosslingual_enabled': false,
+    'crosslingual_enabled': true,
     'include_short_songs': false,
     'spectral_enabled': false,
     'scan_all_dirs': true,
@@ -254,7 +255,7 @@ class SettingsService {
     fingerprintEnabledNotifier.value =
         prefs.getBool('fingerprint_enabled') ?? true;
     crossLingualEnabledNotifier.value =
-        prefs.getBool('crosslingual_enabled') ?? false;
+        prefs.getBool('crosslingual_enabled') ?? true;
     includeShortSongsNotifier.value =
         prefs.getBool('include_short_songs') ?? false;
     spectralEnabledNotifier.value = prefs.getBool('spectral_enabled') ?? false;
@@ -299,7 +300,8 @@ class SettingsService {
     keepDirNotifier.value = prefs.getString('keep_dir') ?? '';
     autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
     final asd = prefs.getInt('auto_scan_days');
-    autoScanDaysNotifier.value = (asd == 7 || asd == 14 || asd == 30)
+    autoScanDaysNotifier.value =
+        (asd == 1 || asd == 3 || asd == 7 || asd == 14 || asd == 30 || asd == 60 || asd == 90)
         ? asd!
         : 7;
     final tr = prefs.getInt('trash_retention_days');

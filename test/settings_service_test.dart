@@ -14,7 +14,7 @@ void main() {
     await SettingsService.load();
     expect(SettingsService.themeModeNotifier.value, ThemeMode.system);
     expect(SettingsService.fingerprintEnabledNotifier.value, isTrue);
-    expect(SettingsService.crossLingualEnabledNotifier.value, isFalse);
+    expect(SettingsService.crossLingualEnabledNotifier.value, isTrue);
     expect(SettingsService.scanAllDirsNotifier.value, isTrue);
     expect(SettingsService.scanDirsNotifier.value, isEmpty);
     expect(SettingsService.includeShortSongsNotifier.value, isFalse);
@@ -63,7 +63,7 @@ void main() {
       'theme_mode': 'sepia',
       'keep_best': 9,
       'keep_rule': 'newest',
-      'auto_scan_days': 3,
+      'auto_scan_days': 5,
       'trash_retention_days': -5,
       'accent_color': 'not-a-color',
       'font_family': 'serif',

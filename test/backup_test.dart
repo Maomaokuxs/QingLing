@@ -205,7 +205,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     // 逐键改成与默认值不同的值
     await prefs.setBool('fingerprint_enabled', false);
-    await prefs.setBool('crosslingual_enabled', true);
+    await prefs.setBool('crosslingual_enabled', false);
     await prefs.setBool('include_short_songs', true);
     await prefs.setBool('spectral_enabled', true);
     await prefs.setBool('scan_all_dirs', false);
@@ -223,7 +223,7 @@ void main() {
     );
     expect(r.settingsApplied, 22);
     expect(prefs.getBool('fingerprint_enabled'), true);
-    expect(prefs.getBool('crosslingual_enabled'), false);
+    expect(prefs.getBool('crosslingual_enabled'), true);
     expect(prefs.getBool('include_short_songs'), false);
     expect(prefs.getBool('spectral_enabled'), false);
     expect(prefs.getBool('scan_all_dirs'), true);

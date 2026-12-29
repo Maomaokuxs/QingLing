@@ -782,6 +782,7 @@ class QRow extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.onTap,
+    this.onLongPress,
     this.selected = false,
     this.titleColor,
     this.pressable = false,
@@ -791,6 +792,9 @@ class QRow extends StatelessWidget {
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
+
+  /// 长按回调（设置页晦涩选项长按看用途说明）。
+  final VoidCallback? onLongPress;
   final bool selected;
   final Color? titleColor;
 
@@ -839,12 +843,13 @@ class QRow extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null && !pressable) return row;
+    if (onTap == null && onLongPress == null && !pressable) return row;
     return QPress(
-      child: onTap == null
+      child: onTap == null && onLongPress == null
           ? row
           : GestureDetector(
               onTap: onTap,
+              onLongPress: onLongPress,
               behavior: HitTestBehavior.opaque,
               child: row,
             ),
