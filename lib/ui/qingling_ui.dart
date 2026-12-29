@@ -1560,68 +1560,53 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
 }
 
 /// 胶囊阻力运动（参考 Flutter 原生标签/底栏指示器）：
-/// 跨项经过中间项时不是真停顿，而是受阻慢速挤过——
-/// 接近中间项减速、胶囊被拉伸变薄，挤过后释放加速
-/// 并轻微过冲抵达。相邻切换直接滑，途中轻微拉伸。
+/// 速度不被阻挡影响——单段曲线匀速滑向目标，距离越远
+/// 运动越快（时长只随距离小幅增加）；中途每经过一个
+/// 阻挡标签，胶囊拉伸变薄形变一次，挤过即恢复。
 class _CapsuleMotion {
   _CapsuleMotion(this.from, this.to);
   final double from;
   final double to;
-  bool get cross => (to - from).abs() >= 1.5;
-  double get mid => ((from + to) / 2).roundToDouble();
   double get dir => (to - from).sign;
 
-  Animatable<double> animatable(AnimationController controller) {
-    if (!cross) {
-      controller.duration = const Duration(milliseconds: 520);
-      return Tween<double>(
-        begin: from,
-        end: to,
-      ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
-    }
-    controller.duration = const Duration(milliseconds: 760);
-    final squeezeIn = mid - dir * 0.14;
-    final squeezeOut = mid + dir * 0.14;
-    return TweenSequence<double>([
-      // 接近中间项：减速受阻。
-      TweenSequenceItem(
-        tween: Tween<double>(
-          begin: from,
-          end: squeezeIn,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 40,
-      ),
-      // 挤过中间项：慢速蠕动不真停，胶囊拉伸形变。
-      TweenSequenceItem(
-        tween: Tween<double>(
-          begin: squeezeIn,
-          end: squeezeOut,
-        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
-        weight: 20,
-      ),
-      // 释放：加速冲向目标，抵达轻微过冲。
-      TweenSequenceItem(
-        tween: Tween<double>(
-          begin: squeezeOut,
-          end: to,
-        ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1))),
-        weight: 40,
-      ),
-    ]);
+  /// 中途阻挡标签位置：起终点之间的每个整数项。
+  List<double> get blockers {
+    final lo = math.min(from, to).ceil();
+    final hi = math.max(from, to).floor();
+    return [
+      for (var i = lo; i <= hi; i++)
+        if (i != from.round() && i != to.round()) i.toDouble(),
+    ];
   }
 
-  /// 当前拉伸量 0~0.22：跨项在中间项附近最大（受阻形变），
-  /// 相邻途中轻微拉伸；静止为 0。
+  Animatable<double> animatable(AnimationController controller) {
+    // 距离越远速度越快：1 格约 530ms、2 格 640ms、3 格 750ms，
+    // 单位速度随距离上升，不按距离等比拉长。
+    final dist = (to - from).abs();
+    controller.duration = Duration(milliseconds: (420 + 110 * dist).round());
+    return Tween<double>(
+      begin: from,
+      end: to,
+    ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
+  }
+
+  /// 当前拉伸量：每靠近一个阻挡标签形变一次（峰值 0.22），
+  /// 离开即恢复；相邻无阻挡只轻微拉伸；静止为 0。
   double stretch(double pos, double progress) {
     if (progress <= 0 || progress >= 1 || from == to) return 0;
-    if (!cross) return 0.10 * math.sin(math.pi * progress);
-    final d = (pos - mid) / 0.38;
-    return 0.22 * math.exp(-d * d);
+    final bs = blockers;
+    if (bs.isEmpty) return 0.06 * math.sin(math.pi * progress);
+    var peak = 0.0;
+    for (final b in bs) {
+      final d = (pos - b) / 0.30;
+      peak = math.max(peak, math.exp(-d * d));
+    }
+    return 0.22 * peak;
   }
 }
 
 /// 顶部标签胶囊：与底栏 QFloatingNav 同款 Q 弹滑动——
-/// 相邻切换 520ms 轻微过冲，跨项受阻拉伸形变后释放，
+/// 相邻切换 520ms 轻微过冲，跨项每遇阻挡标签形变一次，
 /// 抵达边缘按轮廓变形不穿透；点按走 ElasticPress 膨大。
 /// 曲库顶部（歌曲/专辑/艺术家/歌单）与搜索顶部共用。
 class QElasticTabs extends StatefulWidget {
@@ -1869,8 +1854,8 @@ class _QFloatingNavState extends State<QFloatingNav>
   void didUpdateWidget(QFloatingNav oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index == widget.index) return;
-    // 跨项（曲库↔我的）经过整理时受阻拉伸形变后释放，
-    // 不是真停顿；相邻直接滑。整体放慢，抵达轻微过冲。
+    // 跨项（曲库↔我的）经过整理时形变一次，不减速；
+    // 距离越远速度越快，抵达轻微过冲。
     _motion = _CapsuleMotion(_pos.value, widget.index.toDouble());
     _pos = _motion.animatable(_capsule).animate(_capsule);
     _capsule.forward(from: 0);
@@ -1916,8 +1901,8 @@ class _QFloatingNavState extends State<QFloatingNav>
                         final itemW = constraints.maxWidth / _items.length;
                         return Stack(
                           children: [
-                            // 高亮胶囊弹性滑动：整体放慢，跨项经过
-                            // 中间项受阻拉伸形变后释放，不真停顿，
+                            // 高亮胶囊弹性滑动：跨项每遇阻挡标签
+                            // 形变一次，不影响速度，距离越远越快，
                             // 只在抵达时轻微过冲；
                             // 过冲抵达底栏边缘时按边缘轮廓变形
                             // （横向压扁、纵向微胀、贴边侧圆角收平），
