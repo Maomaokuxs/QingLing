@@ -1830,8 +1830,35 @@ class _LibraryPageState extends State<_LibraryPage>
         },
         child: Stack(
           children: [
+            // 左侧歌单栏开合动画：跟手拖动时内容层视差滑入
+            // （左移 28→0）+ 淡入 + 微缩放，松手吸附与点选
+            // 收回走 280ms easeOutCubic，与曲库层同步。
             Positioned.fill(
-              child: Align(alignment: Alignment.centerLeft, child: _drawer(t)),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: AnimatedContainer(
+                  duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
+                  curve: Curves.easeOutCubic,
+                  transformAlignment: Alignment.centerLeft,
+                  transform:
+                      Matrix4.translationValues(
+                        -28 * (1 - _drawerOffset / _drawerWidth),
+                        0,
+                        0,
+                      )..scaleByDouble(
+                        0.97 + 0.03 * (_drawerOffset / _drawerWidth),
+                        0.97 + 0.03 * (_drawerOffset / _drawerWidth),
+                        1,
+                        1,
+                      ),
+                  child: AnimatedOpacity(
+                    duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
+                    curve: Curves.easeOutCubic,
+                    opacity: 0.35 + 0.65 * (_drawerOffset / _drawerWidth),
+                    child: _drawer(t),
+                  ),
+                ),
+              ),
             ),
             AnimatedContainer(
               duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
@@ -1842,7 +1869,9 @@ class _LibraryPageState extends State<_LibraryPage>
                 boxShadow: _drawerOffset > 0
                     ? [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.22),
+                          color: Colors.black.withValues(
+                            alpha: 0.22 * (_drawerOffset / _drawerWidth),
+                          ),
                           blurRadius: 28,
                           offset: const Offset(-14, 0),
                         ),
@@ -2332,9 +2361,12 @@ class _LibraryPageState extends State<_LibraryPage>
                 ],
               ),
             ),
-            // 抽屉开着时点曲库层收回（横滑收回走整页判定）。
+            // 抽屉开着时点曲库层收回（横滑收回走整页判定），
+            // 点按区随开合动画同步移动。
             if (_drawerOffset > 0)
-              Positioned(
+              AnimatedPositioned(
+                duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
+                curve: Curves.easeOutCubic,
                 left: _drawerOffset,
                 top: 0,
                 bottom: 0,
