@@ -616,19 +616,24 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
                 borderRadius: BorderRadius.circular(
                   QTokens.dockRadius * (1 - v),
                 ),
-                child: OverflowBox(
-                  alignment: Alignment.bottomCenter,
-                  minWidth: size.width,
-                  maxWidth: size.width,
-                  minHeight: size.height,
-                  maxHeight: size.height,
-                  child: SizedBox(
-                    width: size.width,
-                    height: size.height,
-                    child: Transform.scale(
-                      scale: 0.92 + 0.08 * v,
-                      alignment: Alignment.bottomCenter,
-                      child: Opacity(opacity: 1, child: child),
+                // 底色填满裁切矩形：页内缩放留下的边角空隙
+                // 不再透出底栏的蓝色选中胶囊残留。
+                child: ColoredBox(
+                  color: QTokens.of(context).page,
+                  child: OverflowBox(
+                    alignment: Alignment.bottomCenter,
+                    minWidth: size.width,
+                    maxWidth: size.width,
+                    minHeight: size.height,
+                    maxHeight: size.height,
+                    child: SizedBox(
+                      width: size.width,
+                      height: size.height,
+                      child: Transform.scale(
+                        scale: 0.92 + 0.08 * v,
+                        alignment: Alignment.bottomCenter,
+                        child: child,
+                      ),
                     ),
                   ),
                 ),
