@@ -36,7 +36,7 @@ void main() {
     expect(SearchService.search(songs, '不存在').isEmpty, isTrue);
   });
 
-  test('歌手专辑聚合在歌曲之后', () {
+  test('歌手专辑聚合供标签页切换', () {
     final r = SearchService.search(songs, '林小满');
     expect(r.songs.length, 2);
     expect(r.artists.single.name, '林小满');
@@ -44,6 +44,15 @@ void main() {
     final a = SearchService.search(songs, '微光集');
     expect(a.albums.single.name, '微光集');
     expect(a.albums.single.songs.length, 2);
+  });
+
+  test('空输入标签页全部歌手专辑聚合', () {
+    final artists = SearchService.allGroups(songs, isAlbum: false);
+    expect(artists.first.name, '林小满');
+    expect(artists.first.songs.length, 2);
+    final albums = SearchService.allGroups(songs, isAlbum: true);
+    expect(albums.first.name, '微光集');
+    expect(albums.first.songs.length, 2);
   });
 
   test('命中高亮区间原文与首字母', () {

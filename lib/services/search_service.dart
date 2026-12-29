@@ -26,7 +26,7 @@ class SearchResults {
 }
 
 /// 曲库搜索：歌名/歌手/专辑直搜 + 拼音首字母搜，
-/// 歌曲在前、歌手与专辑聚合在后。纯逻辑，可单测。
+/// 结果按歌曲/歌手/专辑/歌单标签页切换。纯逻辑，可单测。
 class SearchService {
   static String normalizeQuery(String q) =>
       q.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
@@ -103,6 +103,29 @@ class SearchService {
       artists: groups((s) => s.artist, false),
       albums: groups((s) => s.album, true),
     );
+  }
+
+  /// 全部歌手/专辑聚合（空输入时标签页浏览用），
+  /// 按首数降序、同数按名称序，与搜索聚合同口径。
+  static List<SearchGroup> allGroups(
+    List<SongFile> source, {
+    required bool isAlbum,
+  }) {
+    final map = <String, List<SongFile>>{};
+    for (final song in source) {
+      final name = (isAlbum ? song.album : song.artist).trim();
+      if (name.isEmpty) continue;
+      map.putIfAbsent(name, () => []).add(song);
+    }
+    return [
+      for (final e in map.entries)
+        SearchGroup(name: e.key, songs: e.value, isAlbum: isAlbum),
+    ]..sort((a, b) {
+      final byCount = b.songs.length.compareTo(a.songs.length);
+      return byCount != 0
+          ? byCount
+          : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
   }
 
   /// 高亮区间（字符下标，左闭右开）：原文命中标原文，
