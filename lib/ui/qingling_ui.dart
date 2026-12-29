@@ -1602,15 +1602,16 @@ class QFloatingNav extends StatelessWidget {
                         final itemW = constraints.maxWidth / _items.length;
                         return Stack(
                           children: [
-                            // 高亮胶囊弹性滑动：保留弹簧过冲效果，
-                            // 时长缩短免得跨项时在中间项停顿太久；
+                            // 高亮胶囊弹性滑动：整体放慢但连续滑过，
+                            // 平滑弹簧曲线中间不停顿、不卡两次，
+                            // 只在抵达时轻微过冲；
                             // 过冲抵达底栏边缘时按边缘轮廓变形
                             // （横向压扁、纵向微胀、贴边侧圆角收平），
                             // 不直接穿透悬浮底栏边缘。
                             TweenAnimationBuilder<double>(
                               tween: Tween<double>(end: index.toDouble()),
-                              duration: const Duration(milliseconds: 360),
-                              curve: qSpring,
+                              duration: const Duration(milliseconds: 560),
+                              curve: const Cubic(0.22, 1.08, 0.36, 1),
                               builder: (context, pos, _) {
                                 final maxLeft = itemW * (_items.length - 1);
                                 var left = itemW * pos;
