@@ -16,96 +16,103 @@ int _shown(WidgetTester tester) =>
     int.parse(tester.widget<Text>(find.byType(Text)).data!);
 
 void main() {
-  testWidgets('新值到达后约200ms内逐个滚到新数且不超报', (tester) async {
+  testWidgets('匀速追赶保留尾差不提前追平结束才对齐', (tester) async {
     await tester.pumpWidget(_app(0));
     expect(_shown(tester), 0);
 
+    // 真实 10 是上限，尾差 1：扫描中最多追到 9。
     await tester.pumpWidget(_app(10));
-    // 刚报告时显示还没动，不瞬间跳、不超报。
     expect(_shown(tester), 0);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_shown(tester), 5);
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(_shown(tester), 7);
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(_shown(tester), 10);
-    // 到时精确停住，不继续涨。
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 4);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 9);
+    // 报告暂停也不补齐最后一首、不超报。
+    await tester.pump(const Duration(seconds: 2));
+    expect(_shown(tester), 9);
+
+    // 结束信号后才精确对齐真实值。
+    await tester.pumpWidget(_app(10, animate: false));
     expect(_shown(tester), 10);
   });
 
-  testWidgets('大差值多步推进、单调且永不越过真实值', (tester) async {
+  testWidgets('大差值匀速多步推进且永不越过保留尾差上限', (tester) async {
     await tester.pumpWidget(_app(0));
     await tester.pumpWidget(_app(1000));
     var prev = 0;
     final seen = <int>[];
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
+    for (var i = 0; i < 9; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
       final now = _shown(tester);
       expect(now, greaterThanOrEqualTo(prev));
-      expect(now, lessThanOrEqualTo(1000));
+      expect(now, lessThanOrEqualTo(980));
       seen.add(now);
       prev = now;
     }
-    // 不是一跳到位：中途有多个中间值，最终精确对齐。
+    // 尾差 20：追到 980 停住，不提前卡在真实值 1000。
     expect(seen.toSet().length, greaterThan(5));
+    expect(_shown(tester), 980);
+    await tester.pump(const Duration(seconds: 1));
+    expect(_shown(tester), 980);
+
+    await tester.pumpWidget(_app(1000, animate: false));
     expect(_shown(tester), 1000);
   });
 
-  testWidgets('连续新值打断时从当前显示继续滚', (tester) async {
+  testWidgets('连续新值到达从当前显示继续匀速追赶', (tester) async {
     await tester.pumpWidget(_app(0));
     await tester.pumpWidget(_app(100));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_shown(tester), 50);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 49);
 
-    // 120ms 节流下新报告打断上一段：不回退、不跳变，
-    // 从当前显示 50 继续滚向 150。
+    // 新报告不回退、不跳变，从 49 继续追向 150 的上限 147。
     await tester.pumpWidget(_app(150));
-    expect(_shown(tester), 50);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_shown(tester), 100);
-    await tester.pump(const Duration(milliseconds: 100));
+    expect(_shown(tester), 49);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 98);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 147);
+
+    await tester.pumpWidget(_app(150, animate: false));
     expect(_shown(tester), 150);
   });
 
-  testWidgets('值不变的重建不打断正在进行的滚动', (tester) async {
+  testWidgets('值不变的重建不打断正在进行的追赶', (tester) async {
     await tester.pumpWidget(_app(0));
     await tester.pumpWidget(_app(100));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_shown(tester), 50);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 49);
     await tester.pumpWidget(_app(100));
-    await tester.pump(const Duration(milliseconds: 100));
-    // 若被重启这里只会到 75；不打断则按原节奏精确到 100。
-    expect(_shown(tester), 100);
+    await tester.pump(const Duration(milliseconds: 450));
+    // 若被重启这里只会到 73；不打断则按原速度追到上限 98。
+    expect(_shown(tester), 98);
   });
 
-  testWidgets('扫描结束对齐终值且不残留滚动', (tester) async {
+  testWidgets('扫描结束对齐终值且不残留追赶', (tester) async {
     await tester.pumpWidget(_app(0));
     await tester.pumpWidget(_app(100));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_shown(tester), 50);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 49);
 
-    // 结束：animate 关 + 终值，立即对齐，不等滚动走完。
     await tester.pumpWidget(_app(80, animate: false));
     expect(_shown(tester), 80);
     await tester.pump(const Duration(milliseconds: 500));
     expect(_shown(tester), 80);
   });
 
-  testWidgets('扫描取消对齐原总数且不残留滚动', (tester) async {
+  testWidgets('扫描取消对齐原总数且不残留追赶', (tester) async {
     await tester.pumpWidget(_app(0));
     await tester.pumpWidget(_app(2000));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_shown(tester), 1000);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 990);
 
-    // 取消：切回扫描前总数，立即对齐、不朝旧目标继续滚。
     await tester.pumpWidget(_app(3039, animate: false));
     expect(_shown(tester), 3039);
     await tester.pump(const Duration(milliseconds: 500));
     expect(_shown(tester), 3039);
   });
 
-  testWidgets('扫描开始重置直接对齐0不倒滚、之后才滚', (tester) async {
+  testWidgets('扫描开始重置直接对齐0不倒滚之后保留尾差', (tester) async {
     await tester.pumpWidget(_app(3039, animate: false));
     expect(_shown(tester), 3039);
 
@@ -115,14 +122,24 @@ void main() {
     expect(_shown(tester), 0);
 
     await tester.pumpWidget(_app(10));
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(_shown(tester), 9);
+    await tester.pumpWidget(_app(10, animate: false));
     expect(_shown(tester), 10);
   });
 
-  testWidgets('扫描中途挂载首帧就是当前真实值不补滚', (tester) async {
+  testWidgets('扫描中途挂载保留尾差继续追赶不首帧卡上限', (tester) async {
+    // 真实 1234，尾差 20，上限 1214；挂载从 1194 起步追赶。
     await tester.pumpWidget(_app(1234));
-    expect(_shown(tester), 1234);
-    await tester.pump(const Duration(milliseconds: 500));
+    expect(_shown(tester), 1194);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 1204);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(_shown(tester), 1214);
+    await tester.pump(const Duration(seconds: 1));
+    expect(_shown(tester), 1214);
+
+    await tester.pumpWidget(_app(1234, animate: false));
     expect(_shown(tester), 1234);
   });
 }
