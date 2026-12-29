@@ -900,52 +900,34 @@ class _LibraryPageState extends State<_LibraryPage>
                     12,
                     12,
                   ),
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          _currentPlaylist?.name ?? '曲库',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w900,
-                            color: t.text,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${songs.length} 首',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: t.muted,
-                        ),
-                      ),
-                      const Spacer(),
-                      if (widget.coordinator.scanning)
-                        Semantics(
-                          button: true,
-                          label: '取消扫描',
-                          child: GestureDetector(
-                            onTap: widget.coordinator.cancelScan,
-                            child: Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: t.page,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                QIcons.stop,
-                                size: 20,
-                                color: t.primary,
-                              ),
+                  child: SizedBox(
+                    height: 44,
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _currentPlaylist?.name ?? '曲库',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w900,
+                              color: t.text,
                             ),
                           ),
                         ),
-                    ],
+                        const SizedBox(width: 8),
+                        Text(
+                          '${songs.length} 首',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: t.muted,
+                          ),
+                        ),
+                        const Spacer(),
+                      ],
+                    ),
                   ),
                 ),
                 if (_searchOpen)
@@ -960,6 +942,9 @@ class _LibraryPageState extends State<_LibraryPage>
                   child: songs.isEmpty
                       ? RefreshIndicator(
                           color: t.primary,
+                          displacement: 18,
+                          strokeWidth: 4.5,
+                          backgroundColor: t.card,
                           onRefresh: () async {
                             if (!widget.coordinator.scanning) {
                               await widget.coordinator.scan();
@@ -1001,6 +986,9 @@ class _LibraryPageState extends State<_LibraryPage>
                                     // 扫完停曲库，数据一并更新。
                                     child: RefreshIndicator(
                                       color: t.primary,
+                                      displacement: 18,
+                                      strokeWidth: 4.5,
+                                      backgroundColor: t.card,
                                       onRefresh: () async {
                                         if (!widget.coordinator.scanning) {
                                           await widget.coordinator.scan();
