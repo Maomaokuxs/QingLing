@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
@@ -95,6 +96,52 @@ class QScrollPhysics extends ClampingScrollPhysics {
   @override
   bool shouldAcceptUserOffset(ScrollMetrics position) =>
       position.maxScrollExtent > 0.5;
+}
+
+/// 方向锁定的横向拖拽识别器：横向净位移超过 [threshold] 且
+/// 超过纵向净位移的 [dominance] 倍才锁定横向；斜滑时纵向
+/// 列表先过自身阈值赢得手势，下滑歌曲不会横移页面。
+/// 一旦锁定，后续纵向漂移不再带偏（手势竞技场已判横向胜）。
+/// [acceptDirection] 为 1 只认右滑、-1 只认左滑、null 双向；
+/// [enabled] 为 false 时永不锁定。两者可在 RawGestureDetector
+/// 的 initializer 里随 build 更新。
+class DirectionLockedHorizontalDragGestureRecognizer
+    extends HorizontalDragGestureRecognizer {
+  DirectionLockedHorizontalDragGestureRecognizer({super.debugOwner});
+
+  static const threshold = 24.0;
+  static const dominance = 2.0;
+
+  int? acceptDirection;
+  bool enabled = true;
+  Offset _total = Offset.zero;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _total = Offset.zero;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) _total += event.delta;
+    super.handleEvent(event);
+  }
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    if (!enabled) return false;
+    final dx = _total.dx.abs();
+    final dy = _total.dy.abs();
+    if (dx <= threshold || dx <= dy * dominance) return false;
+    if (acceptDirection != null && _total.dx.sign != acceptDirection) {
+      return false;
+    }
+    return true;
+  }
 }
 
 /// 选项行统一按压：膨大到约 1.04 增触感，弹簧稍快带过冲，
