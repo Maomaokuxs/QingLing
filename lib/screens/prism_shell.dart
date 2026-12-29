@@ -719,6 +719,7 @@ class _LibraryPageState extends State<_LibraryPage>
       required bool selected,
       required VoidCallback onTap,
       VoidCallback? onLongPress,
+      Widget? icon,
     }) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -756,11 +757,12 @@ class _LibraryPageState extends State<_LibraryPage>
               ),
               child: Column(
                 children: [
-                  _DrawerCover(
-                    candidates: candidates,
-                    coverKey: coverKey,
-                    active: _drawerOffset > 0,
-                  ),
+                  icon ??
+                      _DrawerCover(
+                        candidates: candidates,
+                        coverKey: coverKey,
+                        active: _drawerOffset > 0,
+                      ),
                   const SizedBox(height: 7),
                   Text(
                     name,
@@ -798,6 +800,7 @@ class _LibraryPageState extends State<_LibraryPage>
                   coverKey: 'all|${identityHashCode(all)}|${all.length}',
                   selected: _playlistId == null,
                   onTap: () => _selectPlaylist(null),
+                  icon: _DrawerGlyph(t: t, kind: 'disc'),
                 ),
                 for (final playlist in playlists)
                   item(
@@ -810,25 +813,20 @@ class _LibraryPageState extends State<_LibraryPage>
                     selected: _playlistId == playlist.id,
                     onTap: () => _selectPlaylist(playlist.id),
                     onLongPress: () => _playlistMenu(playlist),
+                    icon: playlist.isFavorites
+                        ? _DrawerGlyph(t: t, kind: 'heart')
+                        : null,
                   ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(10, 8, 10, _playingDockInset + 12),
-            child: QPress(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _createPlaylist,
-                child: Container(
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: t.primary,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(QIcons.add, size: 24, color: t.primaryText),
+                item(
+                  name: '新建歌单',
+                  candidates: const [],
+                  coverKey: 'add',
+                  selected: false,
+                  onTap: _createPlaylist,
+                  icon: _DrawerGlyph(t: t, kind: 'add'),
                 ),
-              ),
+                SizedBox(height: _playingDockInset),
+              ],
             ),
           ),
         ],
@@ -3072,6 +3070,76 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 /// 灰音符占位。抽屉首次露出才解析，避免冷启动抢封面限流；
 /// 顺序逐首查（同步命中优先，未命中才异步读），最多查 60 首
 /// 防全无封面大库逐首读盘，预建完成后基本全是同步命中。
+
+/// 边栏柔白组图标：72 同尺寸，全部歌曲自绘唱片、我喜欢粉红
+/// 实心心、新建粗加号；整块随 item 一起弹性膨大。
+class _DrawerGlyph extends StatelessWidget {
+  const _DrawerGlyph({required this.t, required this.kind});
+  final QTokens t;
+  final String kind;
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 72,
+      height: 72,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [t.card, t.accentSofter],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: t.primary.withValues(alpha: 0.14),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Center(
+        child: switch (kind) {
+          'heart' => const Icon(
+            QIcons.heart,
+            size: 38,
+            color: Color(0xFFFF4D6D),
+          ),
+          'add' => Icon(QIcons.add, size: 36, color: t.primary),
+          _ => CustomPaint(size: const Size(42, 42), painter: _DiscPainter(t)),
+        },
+      ),
+    );
+  }
+}
+
+class _DiscPainter extends CustomPainter {
+  const _DiscPainter(this.t);
+  final QTokens t;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = size.width / 2;
+    final disc = Paint()
+      ..shader = SweepGradient(
+        colors: [t.primary, t.accentSoft, t.primary],
+      ).createShader(Rect.fromCircle(center: c, radius: r));
+    canvas.drawCircle(c, r, disc);
+    canvas.drawCircle(
+      c,
+      r * 0.62,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = Colors.white.withValues(alpha: 0.35),
+    );
+    canvas.drawCircle(c, r * 0.30, Paint()..color = Colors.white);
+    canvas.drawCircle(c, r * 0.12, Paint()..color = t.primary);
+  }
+
+  @override
+  bool shouldRepaint(_DiscPainter old) => old.t != t;
+}
+
 class _DrawerCover extends StatefulWidget {
   const _DrawerCover({
     required this.candidates,
@@ -3086,7 +3154,7 @@ class _DrawerCover extends StatefulWidget {
 }
 
 class _DrawerCoverState extends State<_DrawerCover> {
-  static const _size = 62.0;
+  static const _size = 72.0;
   SongFile? _song;
   bool _resolved = false;
   bool _resolving = false;
@@ -3154,8 +3222,8 @@ class _DrawerCoverState extends State<_DrawerCover> {
     final song = _song;
     if (song == null) {
       // 未解析完与确认无封面都显示灰音符占位，不闪透明空位。
-      return const QCover(size: _size, radius: 16);
+      return const QCover(size: _size, radius: 18);
     }
-    return QSongCover(song: song, size: _size, radius: 16);
+    return QSongCover(song: song, size: _size, radius: 18);
   }
 }
