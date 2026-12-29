@@ -114,7 +114,7 @@ class _PrismShellState extends State<PrismShell>
   /// 开始整理扫描后自动进二级页的防重入标记（扫描中与跳转间隙都算）。
   bool _organizePending = false;
 
-  /// 彩蛋：来回拉扯简约播放器蓄力后拉到顶，把它发射出去再恢复。
+  /// 彩蛋：简约播放器拉到底保持 3 秒，把它发射出去再恢复。
   /// 发射副本走外壳层绘制（底栏卡会裁切），原行飞行期间隐藏占位。
   late final AnimationController _launch = AnimationController(
     vsync: this,
@@ -3813,7 +3813,7 @@ class QMiniPlayer extends StatelessWidget {
   const QMiniPlayer({super.key, this.coordinator, this.onLaunch});
   final ScanCoordinator? coordinator;
 
-  /// 彩蛋发射回调（来回拉扯蓄力后拉到顶触发）。
+  /// 彩蛋发射回调（拉到底保持 3 秒触发）。
   final VoidCallback? onLaunch;
   @override
   Widget build(BuildContext context) {
@@ -3871,7 +3871,7 @@ class QDockPlayRow extends StatefulWidget {
   final VoidCallback? onNext;
   final VoidCallback? onQueue;
 
-  /// 彩蛋：来回纵向拉扯蓄力，最后一下拉到顶触发发射。
+  /// 彩蛋：纵向拉到底保持 3 秒触发发射，没按住重新计数。
   final VoidCallback? onLaunch;
 
   @override
@@ -3880,44 +3880,43 @@ class QDockPlayRow extends StatefulWidget {
 
 class _QDockPlayRowState extends State<QDockPlayRow> {
   double _dx = 0;
+  @override
+  void dispose() {
+    _cancelLaunchHold();
+    super.dispose();
+  }
+
   double _dy = 0;
   bool _settling = false;
 
-  /// 彩蛋蓄力：纵向来回拉扯的方向反转次数（每段行程够长才计），
-  /// 停手超过 4 秒清零；攒够后拉到顶发射。
-  int _pullReversals = 0;
-  int _pullDir = 0;
-  double _pullTravel = 0;
-  DateTime? _lastPullAt;
-  static const _launchReversals = 6;
-  static const _launchTop = -118.0;
+  /// 彩蛋：拉到底（_dy 到下限附近）保持 3 秒发射；
+  /// 松手或离开底部就取消计时，下次重新计数。
+  Timer? _launchHoldTimer;
+  static const _launchBottom = 64.0;
+  static const _launchHold = Duration(seconds: 3);
+
+  void _cancelLaunchHold() {
+    _launchHoldTimer?.cancel();
+    _launchHoldTimer = null;
+  }
 
   void _verticalDragUpdate(DragUpdateDetails d) {
-    final now = DateTime.now();
-    if (_lastPullAt != null &&
-        now.difference(_lastPullAt!) > const Duration(seconds: 4)) {
-      _pullReversals = 0;
-      _pullDir = 0;
-      _pullTravel = 0;
-    }
-    _lastPullAt = now;
-    final dir = d.delta.dy.sign.toInt();
-    if (dir != 0) {
-      if (_pullDir != 0 && dir != _pullDir && _pullTravel >= 36) {
-        _pullReversals++;
-        _pullTravel = 0;
-      }
-      _pullDir = dir;
-      _pullTravel += d.delta.dy.abs();
-    }
     setState(() => _dy = (_dy + d.delta.dy).clamp(-150.0, 70.0));
-    if (_pullReversals >= _launchReversals && _dy <= _launchTop) {
-      _pullReversals = 0;
-      _pullDir = 0;
-      _pullTravel = 0;
-      setState(() => _dy = 0);
-      widget.onLaunch?.call();
+    if (_dy >= _launchBottom) {
+      _launchHoldTimer ??= Timer(_launchHold, () {
+        _launchHoldTimer = null;
+        if (!mounted) return;
+        setState(() => _dy = 0);
+        widget.onLaunch?.call();
+      });
+    } else {
+      _cancelLaunchHold();
     }
+  }
+
+  void _verticalDragEnd() {
+    _cancelLaunchHold();
+    setState(() => _dy = 0);
   }
 
   SongFile? get song => widget.song;
@@ -4010,10 +4009,8 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
           : _verticalDragUpdate,
       onVerticalDragEnd: widget.onLaunch == null
           ? null
-          : (_) => setState(() => _dy = 0),
-      onVerticalDragCancel: widget.onLaunch == null
-          ? null
-          : () => setState(() => _dy = 0),
+          : (_) => _verticalDragEnd(),
+      onVerticalDragCancel: widget.onLaunch == null ? null : _verticalDragEnd,
       behavior: HitTestBehavior.opaque,
       child: Column(
         mainAxisSize: MainAxisSize.min,

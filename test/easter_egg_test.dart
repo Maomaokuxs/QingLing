@@ -30,7 +30,7 @@ Widget _wrap(Widget child) => MaterialApp(
 );
 
 void main() {
-  testWidgets('来回拉扯蓄力后拉到顶发射简约播放器', (tester) async {
+  testWidgets('拉到底保持3秒发射，没按住重新计数', (tester) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -63,28 +63,30 @@ void main() {
     await tester.pump();
     final center = tester.getCenter(find.text('1376'));
 
-    // 单拉到顶不蓄力不发射。
+    // 拉到底保持不到 3 秒松手：不发射，计数清零。
     var g = await tester.startGesture(center);
-    for (var i = 0; i < 14; i++) {
-      await g.moveBy(const Offset(0, -10));
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(0, 10));
     }
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2900));
     expect(launched, 0);
     await g.up();
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(launched, 0);
 
-    // 来回拉扯攒反转，最后一下拉到顶发射。
-    g = await tester.startGesture(center);
-    for (var i = 0; i < 7; i++) {
-      for (var j = 0; j < 6; j++) {
-        await g.moveBy(Offset(0, i.isEven ? -10 : 10));
-      }
+    // 重新拉到底，这次保持满 3 秒才发射（重新计数）。
+    await tester.pumpAndSettle();
+    g = await tester.startGesture(tester.getCenter(find.text('1376')));
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(0, 10));
+    }
+    for (var i = 0; i < 180; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    for (var j = 0; j < 16; j++) {
-      await g.moveBy(const Offset(0, -10));
+    expect(launched, 0);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
     }
-    await tester.pump();
     expect(launched, 1);
     await g.up();
     await tester.pumpAndSettle();
