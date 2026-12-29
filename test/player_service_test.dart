@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:song_dedup/models/song_file.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:song_dedup/services/player_service.dart';
 
@@ -6,20 +9,117 @@ void main() {
   group('PlayMode', () {
     test('点按循环：顺序→随机→单曲循环→顺序', () {
       expect(PlayMode.sequential.next, PlayMode.shuffle);
-      expect(PlayMode.shuffle.next, PlayMode.repeatOne);
+      expect(PlayMode.shuffle.next, PlayMode.repeatAll);
+      expect(PlayMode.repeatAll.next, PlayMode.repeatOne);
       expect(PlayMode.repeatOne.next, PlayMode.sequential);
     });
 
     test('队列末尾完成：顺序/随机停住不整队循环，单曲循环才循环', () {
       expect(PlayerService.loopModeFor(PlayMode.sequential), LoopMode.off);
       expect(PlayerService.loopModeFor(PlayMode.shuffle), LoopMode.off);
+      expect(PlayerService.loopModeFor(PlayMode.repeatAll), LoopMode.all);
       expect(PlayerService.loopModeFor(PlayMode.repeatOne), LoopMode.one);
     });
 
     test('标签齐全', () {
       expect(PlayMode.sequential.label, '顺序播放');
       expect(PlayMode.shuffle.label, '随机播放');
+      expect(PlayMode.repeatAll.label, '列表循环');
       expect(PlayMode.repeatOne.label, '单曲循环');
+      expect(PlayMode.sequential.shortLabel, '顺序');
+      expect(PlayMode.repeatAll.shortLabel, '列表循环');
+    });
+  });
+
+  group('播放队列索引', () {
+    test('移动：当前曲跟随、跨过当前曲反向挪一位、其余不变', () {
+      expect(PlayerService.indexAfterMove(current: 2, from: 2, to: 5), 5);
+      expect(PlayerService.indexAfterMove(current: 2, from: 0, to: 4), 1);
+      expect(PlayerService.indexAfterMove(current: 2, from: 4, to: 0), 3);
+      expect(PlayerService.indexAfterMove(current: 2, from: 3, to: 5), 2);
+      expect(PlayerService.indexAfterMove(current: 2, from: 0, to: 1), 2);
+    });
+
+    test('移除：当前曲指向下一首、末尾指向新末尾、空队列为 -1', () {
+      expect(
+        PlayerService.indexAfterRemove(current: 2, removed: 2, newLength: 4),
+        2,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 4, removed: 4, newLength: 4),
+        3,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 2, removed: 0, newLength: 4),
+        1,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 2, removed: 3, newLength: 4),
+        2,
+      );
+      expect(
+        PlayerService.indexAfterRemove(current: 0, removed: 0, newLength: 0),
+        -1,
+      );
+    });
+
+    test('设为下一首：当前/已是下一首不动，其余落到当前之后一位', () {
+      expect(PlayerService.playNextTarget(current: 2, from: 2), isNull);
+      expect(PlayerService.playNextTarget(current: 2, from: 3), isNull);
+      expect(PlayerService.playNextTarget(current: 2, from: 5), 3);
+      expect(PlayerService.playNextTarget(current: 2, from: 0), 2);
+      // 当前是末尾时从前面挪：落点为末尾（当前之后一位）。
+      expect(PlayerService.playNextTarget(current: 4, from: 0), 4);
+    });
+  });
+
+  group('播放状态持久化', () {
+    SongFile song(String path, int durMs) => SongFile(
+      id: 1,
+      path: path,
+      displayName: path,
+      title: path,
+      artist: '歌手',
+      album: '专辑',
+      durationMs: durMs,
+      sizeBytes: 1000,
+      extension: 'flac',
+    );
+
+    test('队列/当前歌/进度/模式往返一致', () {
+      final raw = jsonEncode(
+        PlayerService.encodePlaybackState(
+          queue: [song('/a.flac', 200000), song('/b.flac', 180000)],
+          index: 1,
+          position: const Duration(seconds: 42),
+          mode: PlayMode.repeatAll,
+        ),
+      );
+      final saved = PlayerService.decodePlaybackState(raw)!;
+      expect(saved.queue.map((e) => e.path), ['/a.flac', '/b.flac']);
+      expect(saved.index, 1);
+      expect(saved.position, const Duration(seconds: 42));
+      expect(saved.mode, PlayMode.repeatAll);
+    });
+
+    test('损坏/空状态返回 null，未知模式回退顺序，贴近结尾从头', () {
+      expect(PlayerService.decodePlaybackState(null), isNull);
+      expect(PlayerService.decodePlaybackState(''), isNull);
+      expect(PlayerService.decodePlaybackState('not json'), isNull);
+      expect(
+        PlayerService.decodePlaybackState('{"queue":[],"index":0}'),
+        isNull,
+      );
+      final raw = jsonEncode({
+        'queue': [song('/a.flac', 100000).toJson()],
+        'index': 9,
+        'positionMs': 99900,
+        'mode': 'unknown',
+      });
+      final saved = PlayerService.decodePlaybackState(raw)!;
+      expect(saved.index, 0);
+      expect(saved.position, Duration.zero);
+      expect(saved.mode, PlayMode.sequential);
     });
   });
 }

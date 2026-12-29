@@ -1,28 +1,43 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/song_file.dart';
 import 'app_log.dart';
 import 'cache_service.dart';
 import 'media_tags_service.dart';
 
-/// 播放模式：顺序 / 随机 / 单曲循环，点按循环切换。
-enum PlayMode { sequential, shuffle, repeatOne }
+/// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
+enum PlayMode { sequential, shuffle, repeatAll, repeatOne }
 
 extension PlayModeLabel on PlayMode {
   String get label => switch (this) {
     PlayMode.sequential => '顺序播放',
     PlayMode.shuffle => '随机播放',
+    PlayMode.repeatAll => '列表循环',
+    PlayMode.repeatOne => '单曲循环',
+  };
+
+  /// 合一按钮图标下小字。
+  String get shortLabel => switch (this) {
+    PlayMode.sequential => '顺序',
+    PlayMode.shuffle => '随机',
+    PlayMode.repeatAll => '列表循环',
     PlayMode.repeatOne => '单曲循环',
   };
 
   PlayMode get next => switch (this) {
     PlayMode.sequential => PlayMode.shuffle,
-    PlayMode.shuffle => PlayMode.repeatOne,
+    PlayMode.shuffle => PlayMode.repeatAll,
+    PlayMode.repeatAll => PlayMode.repeatOne,
     PlayMode.repeatOne => PlayMode.sequential,
   };
 }
@@ -43,9 +58,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       ),
     );
     _player.currentIndexStream.listen((i) {
-      if (i != null && i >= 0 && i < _queue.length) {
+      if (i != null && i >= 0 && i < _queue.length && i != _index) {
         _index = i;
         _publishMediaItem(_queue[i]);
+        _persistSoon();
       }
       notifyListeners();
     });
@@ -57,6 +73,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           const Duration(milliseconds: 400)) {
         _lastNotifiedPosition = pos;
         notifyListeners();
+      }
+      // 进度落盘节流：播放中最多每 5 秒写一次，暂停/切歌另有即时落盘。
+      if (_player.playing &&
+          DateTime.now().difference(_lastPersistAt) >=
+              const Duration(seconds: 5)) {
+        _persistSoon();
       }
     });
   }
@@ -78,6 +100,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         androidStopForegroundOnPause: false,
       ),
     );
+    await _instance!._restore();
   }
 
   final AudioPlayer _player = AudioPlayer();
@@ -98,6 +121,140 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
   Stream<Duration> get positionStream => _player.positionStream;
 
+  static const _stateKey = 'playback_state_v1';
+  DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _restoring = false;
+
+  /// 播放状态编码：队列全量（歌曲 JSON）、当前索引、进度、模式。
+  static Map<String, dynamic> encodePlaybackState({
+    required List<SongFile> queue,
+    required int index,
+    required Duration position,
+    required PlayMode mode,
+  }) => {
+    'queue': [for (final s in queue) s.toJson()],
+    'index': index,
+    'positionMs': position.inMilliseconds,
+    'mode': mode.name,
+  };
+
+  /// 解码落盘状态；损坏/空队列返回 null，模式未知回退顺序，
+  /// 索引与进度钳制到合法范围（贴近结尾视为已播完、从头恢复）。
+  static ({List<SongFile> queue, int index, Duration position, PlayMode mode})?
+  decodePlaybackState(Object? raw) {
+    try {
+      if (raw is! String || raw.isEmpty) return null;
+      final j = jsonDecode(raw);
+      if (j is! Map<String, dynamic>) return null;
+      final queue = <SongFile>[
+        for (final e in (j['queue'] as List? ?? const []))
+          if (e is Map<String, dynamic>) SongFile.fromJson(e),
+      ];
+      if (queue.isEmpty) return null;
+      final index = ((j['index'] as num?)?.toInt() ?? 0).clamp(
+        0,
+        queue.length - 1,
+      );
+      var positionMs = ((j['positionMs'] as num?)?.toInt() ?? 0).clamp(
+        0,
+        1 << 62,
+      );
+      final durMs = queue[index].durationMs;
+      if (durMs > 0 && positionMs >= durMs - 500) positionMs = 0;
+      final mode = PlayMode.values.firstWhere(
+        (m) => m.name == j['mode'],
+        orElse: () => PlayMode.sequential,
+      );
+      return (
+        queue: queue,
+        index: index,
+        position: Duration(milliseconds: positionMs),
+        mode: mode,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 落盘当前队列/当前歌/进度/模式；队列空则清掉旧状态。
+  Future<void> persistNow() async {
+    if (_restoring) return;
+    _lastPersistAt = DateTime.now();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_queue.isEmpty || current == null) {
+        await prefs.remove(_stateKey);
+        return;
+      }
+      await prefs.setString(
+        _stateKey,
+        jsonEncode(
+          encodePlaybackState(
+            queue: _queue,
+            index: _index,
+            position: _player.position,
+            mode: _mode,
+          ),
+        ),
+      );
+    } catch (e) {
+      AppLog.warn('player persist failed', e);
+    }
+  }
+
+  void _persistSoon() => unawaited(persistNow());
+
+  /// 启动恢复上次队列/当前歌/进度/模式，停在暂停态不自动播；
+  /// 文件已不存在的曲目剔除，当前歌被剔则指向顶上来的下一首从头。
+  Future<void> _restore() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = decodePlaybackState(prefs.getString(_stateKey));
+      if (saved == null) return;
+      final existing = <bool>[
+        for (final s in saved.queue) await File(s.path).exists(),
+      ];
+      final queue = <SongFile>[
+        for (var i = 0; i < saved.queue.length; i++)
+          if (existing[i]) saved.queue[i],
+      ];
+      if (queue.isEmpty) {
+        await prefs.remove(_stateKey);
+        return;
+      }
+      final currentKept = existing[saved.index];
+      final index = existing
+          .take(saved.index)
+          .where((e) => e)
+          .length
+          .clamp(0, queue.length - 1);
+      _restoring = true;
+      _queue = List.unmodifiable(queue);
+      _index = index;
+      _mode = saved.mode;
+      _intendedPlaying = false;
+      _publishMediaItem(current!);
+      await _player.setAudioSources(
+        [for (final s in queue) AudioSource.file(s.path)],
+        initialIndex: _index,
+        initialPosition: currentKept ? saved.position : Duration.zero,
+      );
+      await _applyMode();
+      await _player.pause();
+      _restoring = false;
+      notifyListeners();
+      AppLog.info(
+        'player restored index=$_index queue=${queue.length} '
+        'posMs=${_player.position.inMilliseconds} mode=${_mode.name}',
+      );
+      // 剔除过失效曲目时把清理后的队列写回。
+      if (queue.length != saved.queue.length) _persistSoon();
+    } catch (e) {
+      _restoring = false;
+      AppLog.warn('player restore failed', e);
+    }
+  }
+
   MediaItem _mediaItemOf(SongFile s, {Uri? artUri}) => MediaItem(
     id: s.path,
     title: s.title.isEmpty ? s.displayName : s.title,
@@ -110,15 +267,77 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 广播当前曲目到媒体会话/通知栏：先发无封面版不阻塞切歌，
   /// 封面字节异步落缓存文件后带 file Uri 补发（audio_service
   /// 原生层 decodeFile 读图）；切歌后旧封面结果丢弃不串歌。
+  Uri? _placeholderUri;
+  Future<Uri?>? _placeholderFuture;
+
+  /// 通知栏无封面占位 A：浅灰底深灰音符位图，生成一次落缓存复用。
+  Future<Uri?> _placeholderCoverUri() {
+    if (_placeholderUri != null) return Future.value(_placeholderUri);
+    return _placeholderFuture ??= () async {
+      try {
+        final dir = await CacheService.cacheDir();
+        final coverDir = Directory('${dir.path}/notification_cover');
+        if (!await coverDir.exists()) await coverDir.create(recursive: true);
+        final file = File('${coverDir.path}/placeholder_a.png');
+        if (!await file.exists()) {
+          const size = 512.0;
+          final recorder = ui.PictureRecorder();
+          final canvas = ui.Canvas(recorder);
+          canvas.drawRect(
+            const ui.Rect.fromLTWH(0, 0, size, size),
+            ui.Paint()..color = const ui.Color(0xFFEDF1F4),
+          );
+          const icon = MingCuteFilledConst.music;
+          final painter = TextPainter(
+            text: TextSpan(
+              text: String.fromCharCode(icon.codePoint),
+              style: TextStyle(
+                fontSize: size * 0.42,
+                fontFamily: icon.fontFamily,
+                package: icon.fontPackage,
+                color: const ui.Color(0xFF6D7D8B),
+              ),
+            ),
+            textDirection: ui.TextDirection.ltr,
+          )..layout();
+          painter.paint(
+            canvas,
+            ui.Offset((size - painter.width) / 2, (size - painter.height) / 2),
+          );
+          final image = await recorder.endRecording().toImage(512, 512);
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (data == null) return null;
+          await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
+        }
+        return _placeholderUri = file.uri;
+      } catch (e) {
+        AppLog.warn('player placeholder cover failed', e);
+        return null;
+      }
+    }();
+  }
+
   void _publishMediaItem(SongFile s) {
-    mediaItem.add(_mediaItemOf(s));
+    // 先发占位 A（已生成时）不阻塞切歌，真封面异步补发替换。
+    mediaItem.add(_mediaItemOf(s, artUri: _placeholderUri));
     unawaited(_attachCover(s));
   }
 
   Future<void> _attachCover(SongFile s) async {
     try {
-      final bytes = await CoverArtService.load(s.id, s.path, s.sizeBytes);
-      if (bytes == null || bytes.isEmpty) return;
+      final bytes = await CoverArtService.load(
+        s.id,
+        s.path,
+        s.sizeBytes,
+        mtime: s.dateModified,
+      );
+      if (bytes == null || bytes.isEmpty) {
+        final uri = await _placeholderCoverUri();
+        if (uri != null && current?.path == s.path) {
+          mediaItem.add(_mediaItemOf(s, artUri: uri));
+        }
+        return;
+      }
       final dir = await CacheService.cacheDir();
       final coverDir = Directory('${dir.path}/notification_cover');
       if (!await coverDir.exists()) await coverDir.create(recursive: true);
@@ -197,6 +416,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       AppLog.info(
         'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
       );
+      _persistSoon();
       await _player.play();
     } catch (e) {
       AppLog.warn('player playQueue failed', e);
@@ -204,11 +424,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  /// 模式→just_audio 循环方式。顺序/随机播到队列末尾就停住
-  /// （LoopMode.off，just_audio 队列内自动切下一首），
-  /// 不整队循环；只有单曲循环才 LoopMode.one。
-  static LoopMode loopModeFor(PlayMode mode) =>
-      mode == PlayMode.repeatOne ? LoopMode.one : LoopMode.off;
+  /// 模式→just_audio 循环方式。顺序/随机播到队列末尾停住，
+  /// 列表循环整队 LoopMode.all，单曲循环 LoopMode.one。
+  static LoopMode loopModeFor(PlayMode mode) => switch (mode) {
+    PlayMode.repeatOne => LoopMode.one,
+    PlayMode.repeatAll => LoopMode.all,
+    _ => LoopMode.off,
+  };
 
   Future<void> _applyMode() async {
     await _player.setShuffleModeEnabled(_mode == PlayMode.shuffle);
@@ -218,6 +440,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> cycleMode() async {
     _mode = _mode.next;
     await _applyMode();
+    _persistSoon();
     notifyListeners();
   }
 
@@ -225,6 +448,196 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_mode == mode) return;
     _mode = mode;
     await _applyMode();
+    _persistSoon();
+    notifyListeners();
+  }
+
+  /// 删除歌曲后同步播放队列：被删的从队列剔除；正在播的被删则
+  /// 停播并指向下一首（不自动播），队列空则清空当前曲目。
+  Future<void> removePaths(Set<String> paths) async {
+    if (_queue.isEmpty || paths.isEmpty) return;
+    final removedIdx = <int>[
+      for (var i = 0; i < _queue.length; i++)
+        if (paths.contains(_queue[i].path)) i,
+    ];
+    if (removedIdx.isEmpty) return;
+    final curRemoved = removedIdx.contains(_index);
+    final removedBeforeCur = removedIdx.where((i) => i < _index).length;
+    try {
+      for (final i in removedIdx.reversed) {
+        await _player.removeAudioSourceAt(i);
+      }
+    } catch (e) {
+      AppLog.warn('player removePaths failed', e);
+    }
+    _queue = List.unmodifiable(
+      _queue.where((s) => !paths.contains(s.path)).toList(),
+    );
+    if (_queue.isEmpty) {
+      _index = -1;
+      _intendedPlaying = false;
+      try {
+        await _player.stop();
+      } catch (_) {}
+      mediaItem.add(null);
+    } else if (curRemoved) {
+      _index = (_index - removedBeforeCur).clamp(0, _queue.length - 1);
+      _intendedPlaying = false;
+      try {
+        await _player.pause();
+        await _player.seek(Duration.zero, index: _index);
+      } catch (_) {}
+      _publishMediaItem(_queue[_index]);
+    } else {
+      _index -= removedBeforeCur;
+    }
+    _persistSoon();
+    notifyListeners();
+  }
+
+  // ---- 播放队列操作（队列弹层）----
+  // 本地队列与当前索引先同步更新并通知（拖拽/左滑手势要求数据
+  // 立即变更），再把同一操作下发 just_audio 引擎，两边始终同序。
+
+  /// 队列内移动后当前索引落点：移动的正是当前曲跟随它，
+  /// 跨过当前曲时当前索引反向挪一位，其余不变。
+  static int indexAfterMove({
+    required int current,
+    required int from,
+    required int to,
+  }) {
+    if (from == current) return to;
+    if (from < current && to >= current) return current - 1;
+    if (from > current && to <= current) return current + 1;
+    return current;
+  }
+
+  /// 队列内移除后当前索引落点：队列空返回 -1；移除当前曲时
+  /// 指向顶上来的下一首（移除的是末尾则指向新的末尾），
+  /// 移除当前曲之前的曲目时索引前移一位。
+  static int indexAfterRemove({
+    required int current,
+    required int removed,
+    required int newLength,
+  }) {
+    if (newLength <= 0) return -1;
+    if (removed < current) return current - 1;
+    if (removed == current) return removed.clamp(0, newLength - 1);
+    return current;
+  }
+
+  /// 「设为下一首」的目标落点：当前曲与已是下一首返回 null
+  /// 表示无须移动；其余返回移动后的最终索引（当前曲之后一位）。
+  static int? playNextTarget({required int current, required int from}) {
+    if (current < 0 || from == current || from == current + 1) return null;
+    // 从当前曲之前挪走时当前索引先前移一位，落点随之少一。
+    return from < current ? current : current + 1;
+  }
+
+  /// 跳到队列第 [i] 首从头播放（点当前曲即重播）。
+  Future<void> jumpTo(int i) async {
+    if (i < 0 || i >= _queue.length) return;
+    _intendedPlaying = true;
+    _index = i;
+    _publishMediaItem(_queue[i]);
+    notifyListeners();
+    try {
+      await _player.seek(Duration.zero, index: i);
+      _persistSoon();
+      await _player.play();
+    } catch (e) {
+      AppLog.warn('player jumpTo failed', e);
+    }
+    notifyListeners();
+  }
+
+  /// 拖动排序：[to] 为移动后的最终索引。随机播放下队列顺序
+  /// 不决定实际播放次序，手动排序即切回顺序播放让新顺序生效；
+  /// 返回是否因此切换了模式。
+  Future<bool> moveInQueue(int from, int to) async {
+    if (from < 0 || from >= _queue.length) return false;
+    final target = to.clamp(0, _queue.length - 1);
+    if (target == from) return false;
+    final list = List<SongFile>.of(_queue);
+    list.insert(target, list.removeAt(from));
+    _queue = List.unmodifiable(list);
+    _index = indexAfterMove(current: _index, from: from, to: target);
+    final switched = _mode == PlayMode.shuffle;
+    if (switched) _mode = PlayMode.sequential;
+    notifyListeners();
+    try {
+      await _player.moveAudioSource(from, target);
+      if (switched) await _applyMode();
+    } catch (e) {
+      AppLog.warn('player moveInQueue failed', e);
+    }
+    _persistSoon();
+    notifyListeners();
+    return switched;
+  }
+
+  /// 长按设为下一首播放：把第 [i] 首挪到当前曲之后。
+  /// 随机/单曲循环下「下一首」都不会按队列走，手动指定即
+  /// 切回顺序播放；返回是否因此切换了模式。
+  Future<bool> playNextInQueue(int i) async {
+    if (i < 0 || i >= _queue.length) return false;
+    final target = playNextTarget(current: _index, from: i);
+    if (target == null) return false;
+    final switched = _mode == PlayMode.shuffle || _mode == PlayMode.repeatOne;
+    // moveInQueue 只处理随机切换，这里先把单曲循环也归到顺序，
+    // 再走统一移动（其内部随机判断此时已是顺序，不重复切换）。
+    // 列表循环仍按队列顺序走，不切换。
+    if (_mode == PlayMode.repeatOne) {
+      _mode = PlayMode.sequential;
+      try {
+        await _applyMode();
+      } catch (e) {
+        AppLog.warn('player playNextInQueue mode failed', e);
+      }
+    }
+    await moveInQueue(i, target);
+    return switched;
+  }
+
+  /// 左滑移除队列第 [i] 首。移除正在播的：有下一首则顶上来
+  /// 从头播（原本暂停则停在开头不自动播）；移除的是队列末尾
+  /// 正在播的则停播指向新末尾；队列移除空则停播清空当前曲。
+  Future<void> removeFromQueue(int i) async {
+    if (i < 0 || i >= _queue.length) return;
+    final wasCurrent = i == _index;
+    final wasIntendedPlaying = _intendedPlaying;
+    final list = List<SongFile>.of(_queue)..removeAt(i);
+    _queue = List.unmodifiable(list);
+    _index = indexAfterRemove(
+      current: _index,
+      removed: i,
+      newLength: _queue.length,
+    );
+    final hasSuccessor = wasCurrent && i < _queue.length;
+    if (_queue.isEmpty || (wasCurrent && !hasSuccessor)) {
+      _intendedPlaying = false;
+    }
+    if (wasCurrent && _queue.isNotEmpty) {
+      _publishMediaItem(_queue[_index]);
+    }
+    notifyListeners();
+    try {
+      await _player.removeAudioSourceAt(i);
+      if (_queue.isEmpty) {
+        await _player.stop();
+        mediaItem.add(null);
+      } else if (wasCurrent) {
+        await _player.seek(Duration.zero, index: _index);
+        if (hasSuccessor && wasIntendedPlaying) {
+          await _player.play();
+        } else {
+          await _player.pause();
+        }
+      }
+    } catch (e) {
+      AppLog.warn('player removeFromQueue failed', e);
+    }
+    _persistSoon();
     notifyListeners();
   }
 
@@ -236,6 +649,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         'player pause index=$_index posMs=${_player.position.inMilliseconds}',
       );
       await _player.pause();
+      _persistSoon();
     } else {
       // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
       if (_player.processingState == ProcessingState.completed) {
@@ -247,7 +661,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> seekTo(Duration pos) => _player.seek(pos);
+  Future<void> seekTo(Duration pos) async {
+    await _player.seek(pos);
+    _persistSoon();
+  }
 
   @override
   Future<void> play() async {
@@ -259,13 +676,17 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   }
 
   @override
-  Future<void> pause() {
+  Future<void> pause() async {
     _intendedPlaying = false;
-    return _player.pause();
+    await _player.pause();
+    _persistSoon();
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    await _player.seek(position);
+    _persistSoon();
+  }
 
   @override
   Future<void> skipToNext() => _player.seekToNext();

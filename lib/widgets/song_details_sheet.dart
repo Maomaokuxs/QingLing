@@ -8,13 +8,17 @@ import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
 import '../services/delete_service.dart';
 import '../services/lyrico_service.dart';
+import '../services/player_service.dart';
+import '../services/playlist_service.dart';
 import '../services/scan_coordinator.dart';
 import '../services/similarity_service.dart';
 import '../services/trash_service.dart';
 import '../ui/qingling_ui.dart';
+import 'add_to_playlist_sheet.dart';
 
 /// 歌曲详情底部弹层（C 小图定版）：72dp 封面、右上 Lyrico 编辑胶囊与
-/// 红色回收站圆钮、格式徽章、重复检查卡、信息卡、底栏复制路径+播放。
+/// 红色回收站圆钮、格式徽章、收藏/加入歌单、重复检查卡、信息卡、
+/// 底栏复制路径+播放。长按曲库歌曲仍进详情，加入歌单从这里走。
 /// 试听已从详情页删除。
 Future<void> showSongDetailsSheet(
   BuildContext context,
@@ -240,6 +244,45 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   ],
                 ),
                 const SizedBox(height: 14),
+                ValueListenableBuilder<List<Playlist>>(
+                  valueListenable: PlaylistService.playlists,
+                  builder: (context, _, _) {
+                    final fav = PlaylistService.isFavorite(s.path);
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: QButton(
+                            label: fav ? '已收藏' : '收藏',
+                            icon: QIcons.heart,
+                            secondary: !fav,
+                            bgOverride: fav ? t.danger : null,
+                            iconPopActive: fav,
+                            fgOverride: fav ? Colors.white : null,
+                            expand: true,
+                            onTap: () async {
+                              final nowFav =
+                                  await PlaylistService.toggleFavorite(s);
+                              if (context.mounted) {
+                                qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: QButton(
+                            label: '加入歌单',
+                            icon: QIcons.playlist,
+                            secondary: true,
+                            expand: true,
+                            onTap: () => showAddToPlaylistSheet(context, s),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
                 _dupCard(t),
                 const SizedBox(height: 14),
                 QCard(
@@ -403,6 +446,9 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       if (mounted) qSnack(context, '已取消，文件未动');
       return;
     }
+    // 列表立马消失：同步曲库/分组/计数与播放队列，不等重扫。
+    widget.coordinator?.applyDeletion({widget.song.path}, 1);
+    await PlayerService.instance.removePaths({widget.song.path});
     if (!mounted) return;
     Navigator.pop(context);
     widget.onTrashed?.call();

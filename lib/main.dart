@@ -15,6 +15,7 @@ import 'services/app_version.dart';
 import 'services/cache_service.dart';
 import 'services/data_dir.dart';
 import 'services/ignore_service.dart';
+import 'services/playlist_service.dart';
 import 'services/settings_service.dart';
 import 'services/trash_service.dart';
 
@@ -61,6 +62,7 @@ void main() async {
   AppLog.info('app start');
   await SettingsService.load();
   await IgnoreService.load();
+  await PlaylistService.load();
   _cleanOrphanCaches();
   // 统一存放：旧缓存清掉重建；旧回收站迁移到数据目录（失败保留旧位置）
   CacheService.cleanLegacyCaches();
@@ -123,6 +125,12 @@ class _SongDedupAppState extends State<SongDedupApp>
     // 迁移内部有并发闸且旧目录为空时只是一次 list。
     if (state == AppLifecycleState.resumed) {
       DataDir.migrateLegacyTrash().then((_) => DataDir.ensureStructure());
+    }
+    // 切后台/被杀前把播放队列与进度落盘，下次进入恢复暂停态。
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      PlayerService.instance.persistNow();
     }
   }
 

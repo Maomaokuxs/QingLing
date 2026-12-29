@@ -421,7 +421,11 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                 valueListenable: IgnoreService.labels,
                 builder: (context, labels, _) {
                   if (ignored.isEmpty) {
-                    return const QEmpty('没有被忽略的分组。', compact: true);
+                    return const QEmpty(
+                      '没有被忽略的分组。',
+                      icon: QIcons.list,
+                      compact: true,
+                    );
                   }
                   final keys = ignored.toList()
                     ..sort((a, b) {
@@ -802,7 +806,8 @@ class _BackupTileState extends State<BackupTile> {
       await SettingsService.reload();
       _snack(
         '恢复完成：设置 ${r.settingsApplied} 项、忽略分组 ${r.ignoredCount} 组、'
-        '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条'
+        '清单新增 ${r.exportListsAdded} 条、回收站记录新增 ${r.trashRecordsAdded} 条、'
+        '歌单新增 ${r.playlistsAdded} 个、我喜欢并入 ${r.favoritesAdded} 首'
         '${r.dataDirNote == null ? '' : '。备份中的数据目录为 ${r.dataDirNote!.backupPath}，当前保持 ${r.dataDirNote!.currentPath} 不变'}',
       );
     } on BackupException catch (e) {
@@ -979,6 +984,8 @@ class AppearanceScreen extends StatelessWidget {
                 const DashboardStyleTile(),
                 const PredictiveBackTile(),
                 const CoverLyricsTile(),
+                const CoverLightTile(),
+                const FluidBackgroundTile(),
               ],
             ),
           ),
@@ -1092,6 +1099,41 @@ class CoverLyricsTile extends StatelessWidget {
       trailing: QSwitch(
         value: enabled,
         onChanged: (v) => SettingsService.coverLyricsNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页外观对象：封面光效（镜面单束默认 / 柔和多光）。
+class CoverLightTile extends StatelessWidget {
+  const CoverLightTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: SettingsService.coverLightNotifier,
+    builder: (context, style, _) => _Row(
+      title: '封面光效',
+      subtitle: '拖动封面时的反光样式',
+      trailing: QDropdown<String>(
+        value: style,
+        options: const {'mirror': '镜面', 'soft': '柔和多光'},
+        onChanged: (v) => SettingsService.coverLightNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页外观对象：流光背景开关（默认关）。
+class FluidBackgroundTile extends StatelessWidget {
+  const FluidBackgroundTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: SettingsService.fluidBackgroundNotifier,
+    builder: (context, enabled, _) => _Row(
+      title: '流光背景',
+      subtitle: enabled ? '播放页背景随封面取色流动' : '播放页使用纯色背景',
+      trailing: QSwitch(
+        value: enabled,
+        onChanged: (v) => SettingsService.fluidBackgroundNotifier.value = v,
       ),
     ),
   );

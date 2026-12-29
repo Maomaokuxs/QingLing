@@ -45,7 +45,8 @@ class DataDir {
   static String get displayPath =>
       isCustom ? _displayPath : defaultDisplayPath;
 
-  static Map<String, dynamic> get _rootDesc => isCustom
+  /// 当前根描述（原生通道用）：默认或自定义 SAF。
+  static Map<String, dynamic> get rootDesc => isCustom
       ? {'type': 'custom', 'uri': _uri}
       : {'type': 'default'};
 
@@ -66,7 +67,7 @@ class DataDir {
   /// 当前数据目录的存储抽象。
   static DataStore get store {
     if (testRoot != null) return LocalDataStore(testRoot!);
-    return ChannelDataStore(_rootDesc);
+    return ChannelDataStore(rootDesc);
   }
 
   /// 建齐子目录 + 回收站 .nomedia。失败静默（后续写入会再试）。
@@ -116,7 +117,7 @@ class DataDir {
     required bool moveExisting,
   }) async {
     await load();
-    final oldDesc = _rootDesc;
+    final oldDesc = rootDesc;
     final newDesc = uri == null
         ? <String, dynamic>{'type': 'default'}
         : <String, dynamic>{'type': 'custom', 'uri': uri};

@@ -21,11 +21,17 @@ import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 /// 扫描通道：歌曲/LRC 查询、文件哈希、音频元数据与声学分析。
 /// 通道存引用，供后台扫描线程上报进度（scanProgress）。
 internal class ScanChannel(private val activity: Activity) {
     private var channel: MethodChannel? = null
+
+    // 封面/标签/歌词共用固定线程池：每请求一个新 Thread 时，冷启动
+    // 字母跳转几百行并发读内嵌原图+解码位图，Java 堆 OOM 崩溃
+    // （2026-12-27 实证）。4 线程封顶，超出的排队。
+    private val metadataExecutor = Executors.newFixedThreadPool(4)
 
     // 文件系统直扫认的音频扩展名（与 Dart 层 audioExts 保持一致）
     private val fsAudioExts = setOf(
@@ -82,6 +88,17 @@ internal class ScanChannel(private val activity: Activity) {
                 } else {
                     result.error("ARG_ERROR", "path null", null)
                 }
+            } else if (call.method == "trashCoverArt") {
+                val maxSize = call.argument<Int>("maxSize") ?: 160
+                @Suppress("UNCHECKED_CAST")
+                val rootDesc = call.argument<Map<String, Any?>>("root")
+                trashCoverArt(
+                    rootDesc,
+                    call.argument<String>("sub") ?: "",
+                    call.argument<String>("name") ?: "",
+                    call.argument<String>("path"),
+                    maxSize, result
+                )
             } else if (call.method == "lyricsText") {
                 val id = call.argument<Number>("id")?.toLong() ?: 0L
                 val path = call.argument<String>("path")
@@ -815,13 +832,14 @@ internal class ScanChannel(private val activity: Activity) {
     /// 封面/歌词检测：内嵌封面 via MediaMetadataRetriever(FD)；
     /// 同目录同名 .lrc 是否被 MediaStore 索引。跑在后台线程。
     private fun mediaTags(id: Long, path: String, result: MethodChannel.Result) {
-        Thread {
+        metadataExecutor.execute {
             try {
                 result.success(doMediaTags(id, path))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // OutOfMemoryError 是 Error 不是 Exception：不接住就崩进程。
                 result.error("TAGS_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     private fun doMediaTags(id: Long, path: String): Map<String, Any> {
@@ -861,13 +879,14 @@ internal class ScanChannel(private val activity: Activity) {
     /// 读取封面图字节：内嵌图优先，其次同目录 cover/folder 图。
     /// 缩到 maxSize 内转 JPEG，避免大图过通道。无封面返回 null。
     private fun coverArt(id: Long, path: String, maxSize: Int, result: MethodChannel.Result) {
-        Thread {
+        metadataExecutor.execute {
             try {
                 result.success(doCoverArt(id, path, maxSize.coerceIn(64, 1024)))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // OOM 只丢这一张封面（界面回退占位），绝不崩进程。
                 result.success(null)
             }
-        }.start()
+        }
     }
 
     private fun doCoverArt(id: Long, path: String, maxSize: Int): ByteArray? {
@@ -893,7 +912,7 @@ internal class ScanChannel(private val activity: Activity) {
                     for (name in listOf("cover.jpg", "cover.png", "folder.jpg",
                             "folder.png", "album.jpg", "album.png", "front.jpg")) {
                         val f = File(dir, name)
-                        if (f.isFile && f.length() in 1..20_000_000) {
+                        if (f.isFile && f.length() in 1..8_000_000) {
                             raw = f.readBytes(); break
                         }
                     }
@@ -901,14 +920,61 @@ internal class ScanChannel(private val activity: Activity) {
             } catch (_: Exception) { }
         }
         val bytes = raw ?: return null
+        return thumbnail(bytes, maxSize)
+    }
+
+    /// 回收站封面：按数据目录定位打开回收站文件，只读内嵌图
+    /// （不查同目录图，回收站目录没有专辑图）。走同一 4 线程池。
+    private fun trashCoverArt(
+        rootDesc: Map<String, Any?>?, sub: String, name: String,
+        path: String?, maxSize: Int, result: MethodChannel.Result
+    ) {
+        metadataExecutor.execute {
+            try {
+                val pfd = if (path != null) {
+                    val f = File(path)
+                    if (f.isFile) ParcelFileDescriptor.open(
+                        f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+                } else {
+                    DataDir.openFileDescriptor(
+                        activity, DataDir.parseRoot(rootDesc), sub, name)
+                }
+                var raw: ByteArray? = null
+                if (pfd != null) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(pfd.fileDescriptor)
+                        raw = mmr.embeddedPicture
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                        try { pfd.close() } catch (_: Exception) {}
+                    }
+                }
+                result.success(
+                    raw?.let { thumbnail(it, maxSize.coerceIn(64, 1024)) })
+            } catch (e: Throwable) {
+                result.success(null)
+            }
+        }
+    }
+
+    /// 内嵌原图缩到 maxSize 内转 JPEG；异常大的图直接放弃。
+    private fun thumbnail(bytes: ByteArray, maxSize: Int): ByteArray? {
+        // 异常大的内嵌图直接放弃：原图字节本身就占堆，解码更甚。
+        if (bytes.size > 12_000_000) return null
         // 解码缩图：先读尺寸算采样率，再转 JPEG
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= maxSize &&
-               bounds.outHeight / (sample * 2) >= maxSize) sample *= 2
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        // 按长边采样：旧写法要求宽高同时够大，宽幅图 sample 恒为 1，
+        // 整图全尺寸解码进堆。
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSize)
+            sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?: return null
         val scale = maxSize.toFloat() / maxOf(bmp.width, bmp.height)
@@ -927,13 +993,13 @@ internal class ScanChannel(private val activity: Activity) {
     /// （MP3 ID3 USLT / FLAC Vorbis LYRICS / M4A ©lyr）。
     /// 无歌词返回 null。跑在后台线程，日志不记歌词内容。
     private fun lyricsText(id: Long, path: String, result: MethodChannel.Result) {
-        Thread {
+        metadataExecutor.execute {
             try {
                 result.success(doLyricsText(id, path))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 result.success(null)
             }
-        }.start()
+        }
     }
 
     /// 歌词文件名模糊匹配分：归一（去符号空格、转小写）后相等最高，
@@ -966,7 +1032,7 @@ internal class ScanChannel(private val activity: Activity) {
                 ?: emptyList()
             for (f in exact + fuzzy) {
                 if (f.isFile && f.length() in 1..2_000_000) {
-                    val text = try { decodeText(f.readBytes()) } catch (_: Exception) { null }
+                    val text = try { decodeLyricsText(f.readBytes()) } catch (_: Exception) { null }
                     if (!text.isNullOrBlank()) return text
                 }
             }
@@ -976,26 +1042,6 @@ internal class ScanChannel(private val activity: Activity) {
             val bytes = readHeadBytes(id, path, 8 * 1024 * 1024) ?: return null
             embeddedLyrics(bytes)
         } catch (_: Exception) { null }
-    }
-
-    private fun decodeText(bytes: ByteArray): String? {
-        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
-            bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
-        }
-        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-            return String(bytes, Charsets.UTF_16LE)
-        }
-        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            return String(bytes, Charsets.UTF_16BE)
-        }
-        return try {
-            val dec = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-        } catch (_: Exception) {
-            try { String(bytes, charset("GBK")) } catch (_: Exception) { null }
-        }
     }
 
     private fun readHeadBytes(id: Long, path: String, max: Int): ByteArray? {
@@ -1446,5 +1492,29 @@ internal class ScanChannel(private val activity: Activity) {
         norm = kotlin.math.sqrt(norm)
         if (norm > 0.0) for (i in chroma.indices) chroma[i] /= norm
         return chroma
+    }
+}
+
+/// 歌词文本解码：BOM 判 UTF-8/UTF-16，严格 UTF-8 失败回退 GB18030。
+/// 回退不能用 GBK：藏文等字符在 GB18030 里是四字节序列（如 ANU
+/// 《1376》《FLY》的 .lrc），GBK 解不了会整段变替换符；GB18030
+/// 是 GBK 超集，旧 GBK 歌词照常解。
+internal fun decodeLyricsText(bytes: ByteArray): String? {
+    if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+        return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+    }
+    return try {
+        val dec = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    } catch (_: Exception) {
+        try { String(bytes, charset("GB18030")) } catch (_: Exception) { null }
     }
 }

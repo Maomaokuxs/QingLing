@@ -129,4 +129,25 @@ void main() {
     expect(find.byType(QPress), findsOneWidget);
     expect(QPress.pressScale, 1.04);
   });
+
+  testWidgets('无封面占位 A 浅灰底深灰音符，空状态用各自图标', (tester) async {
+    await tester.pumpWidget(
+      _wrap(
+        const Column(
+          children: [
+            QCover(size: 52),
+            QCover(size: 200),
+            QEmpty('回收站为空', icon: QIcons.box),
+          ],
+        ),
+      ),
+    );
+    // 小图与大图都是灰音符；空状态是回收站图标不是音符。
+    expect(find.byIcon(QIcons.music), findsNWidgets(2));
+    expect(find.byIcon(QIcons.box), findsOneWidget);
+    final icon = tester.widget<Icon>(find.byIcon(QIcons.music).first);
+    expect(icon.color, const Color(0xFF6D7D8B));
+    final containers = tester.widgetList<Container>(find.byType(Container));
+    expect(containers.any((c) => c.color == const Color(0xFFEDF1F4)), isTrue);
+  });
 }

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
@@ -32,6 +33,7 @@ class QIcons {
   static const chart = MingCuteFilledConst.chart_pie;
   static const list = MingCuteFilledConst.list_check;
   static const repeat = MingCuteFilledConst.repeat;
+  static const repeatOne = MingCuteFilledConst.repeat_one;
   static const shuffle = MingCuteFilledConst.shuffle;
   static const radar = MingCuteFilledConst.radar;
   static const clock = MingCuteFilledConst.clock_2;
@@ -47,6 +49,7 @@ class QIcons {
   static const deleteSweep = MingCuteFilledConst.broom;
   static const restore = MingCuteFilledConst.restore;
   static const edit = MingCuteFilledConst.edit;
+  static const tag = MingCuteFilledConst.tag;
   static const more = MingCuteFilledConst.more_1;
   static const chevronRight = MingCuteFilledConst.right;
   static const arrowBack = MingCuteFilledConst.arrow_left;
@@ -68,6 +71,12 @@ class QIcons {
   static const bug = MingCuteFilledConst.bug;
   static const newFolder = MingCuteFilledConst.folder;
   static const heart = MingCuteFilledConst.heart;
+  static const box = MingCuteFilledConst.box;
+  static const locate = MingCuteFilledConst.aiming_2;
+  static const queue = MingCuteFilledConst.playlist;
+  static const playlist = MingCuteFilledConst.playlist;
+  static const add = MingCuteFilledConst.add;
+  static const dragHandle = MingCuteFilledConst.rows_3;
 }
 
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
@@ -89,8 +98,54 @@ class QScrollPhysics extends ClampingScrollPhysics {
       position.maxScrollExtent > 0.5;
 }
 
+/// 方向锁定的横向拖拽识别器：横向净位移超过 [threshold] 且
+/// 超过纵向净位移的 [dominance] 倍才锁定横向；斜滑时纵向
+/// 列表先过自身阈值赢得手势，下滑歌曲不会横移页面。
+/// 一旦锁定，后续纵向漂移不再带偏（手势竞技场已判横向胜）。
+/// [acceptDirection] 为 1 只认右滑、-1 只认左滑、null 双向；
+/// [enabled] 为 false 时永不锁定。两者可在 RawGestureDetector
+/// 的 initializer 里随 build 更新。
+class DirectionLockedHorizontalDragGestureRecognizer
+    extends HorizontalDragGestureRecognizer {
+  DirectionLockedHorizontalDragGestureRecognizer({super.debugOwner});
+
+  static const threshold = 24.0;
+  static const dominance = 2.0;
+
+  int? acceptDirection;
+  bool enabled = true;
+  Offset _total = Offset.zero;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _total = Offset.zero;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) _total += event.delta;
+    super.handleEvent(event);
+  }
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    if (!enabled) return false;
+    final dx = _total.dx.abs();
+    final dy = _total.dy.abs();
+    if (dx <= threshold || dx <= dy * dominance) return false;
+    if (acceptDirection != null && _total.dx.sign != acceptDirection) {
+      return false;
+    }
+    return true;
+  }
+}
+
 /// 选项行统一按压：膨大到约 1.04 增触感，弹簧稍快带过冲，
-/// 配合暗灰低透明底色与同色阴影显眼但不夸张；不跟手拖动，页面静态不变。
+/// 无底色、只膨大加暗灰阴影显眼但不夸张；不跟手拖动，页面静态不变。
 /// QRow、重复组行、曲库行共用。
 class QPress extends StatefulWidget {
   const QPress({super.key, required this.child});
@@ -159,26 +214,9 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
                 if (glow > 0.01)
                   Positioned.fill(
                     child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: const Color(
-                            0xFF444444,
-                          ).withValues(alpha: 0.08 * glow),
-                          borderRadius: BorderRadius.circular(
-                            QTokens.rowRadius,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(
-                                0xFF444444,
-                              ).withValues(alpha: 0.18 * glow),
-                              blurRadius: 18 * glow,
-                              spreadRadius: -2,
-                              offset: Offset(0, 6 * glow),
-                            ),
-                          ],
-                        ),
-                      ),
+                      // 按键本身透明，BoxShadow 的模糊会透进内部成一层
+                      // 灰底；改自绘阴影并挖掉内部，只留边缘外一圈。
+                      child: CustomPaint(painter: _QPressShadowPainter(glow)),
                     ),
                   ),
                 child!,
@@ -190,6 +228,78 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
       ),
     );
   }
+}
+
+/// 状态翻转膨大：active 变 true 时弹性放大过冲回弹（收藏心形），
+/// 变 false 时轻缩再回正（取消收藏）。只做 transform 缩放，
+/// 不改布局尺寸，周边控件不跳。
+class QPopOnChange extends StatefulWidget {
+  const QPopOnChange({super.key, required this.active, required this.child});
+  final bool active;
+  final Widget child;
+
+  @override
+  State<QPopOnChange> createState() => _QPopOnChangeState();
+}
+
+class _QPopOnChangeState extends State<QPopOnChange> {
+  double _scale = 1;
+  bool _returning = false;
+
+  @override
+  void didUpdateWidget(QPopOnChange old) {
+    super.didUpdateWidget(old);
+    if (old.active != widget.active) {
+      _returning = false;
+      _scale = widget.active ? 1.45 : 0.78;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedScale(
+      scale: _scale,
+      duration: Duration(milliseconds: _returning ? 420 : 140),
+      curve: _returning ? Curves.elasticOut : Curves.easeOut,
+      onEnd: () {
+        if (!_returning && _scale != 1 && mounted) {
+          setState(() {
+            _returning = true;
+            _scale = 1;
+          });
+        }
+      },
+      child: widget.child,
+    );
+  }
+}
+
+/// 按压阴影：模糊圆角矩形挖掉按键内部，阴影只露在边缘外，
+/// 不透过透明按键在内部形成灰底。
+class _QPressShadowPainter extends CustomPainter {
+  const _QPressShadowPainter(this.glow);
+  final double glow;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(
+      rect,
+      const Radius.circular(QTokens.rowRadius),
+    );
+    canvas.saveLayer(rect.inflate(48), Paint());
+    canvas.drawRRect(
+      rrect.shift(Offset(0, 6 * glow)).inflate(-2),
+      Paint()
+        ..color = const Color(0xFF444444).withValues(alpha: 0.18 * glow)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 18 * glow),
+    );
+    canvas.drawRRect(rrect, Paint()..blendMode = BlendMode.clear);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_QPressShadowPainter old) => old.glow != glow;
 }
 
 class QTokens {
@@ -262,10 +372,31 @@ class QTokens {
   static const cardRadius = 30.0;
   static const rowRadius = 22.0;
   static const coverRadius = 19.0;
-  static const miniRadius = 28.0;
+
   static const heroRadius = 34.0;
   static const statRadius = 24.0;
   static const albumRadius = 38.0;
+
+  /// 一体底栏（Poweramp 式 A）：播放行与选项卡共用一张卡，
+  /// 播放行与选项卡之间的胶囊分割条本身就是歌曲进度条。
+  /// 高度常量单源，列表留白/索引下界/定位落点的遮挡量都由
+  /// 这里推导，改高度只改这一处。
+  static const dockRadius = 26.0;
+  static const dockBottomMargin = 12.0;
+
+  /// 胶囊进度分割带总高（线粗 4，上下留白），在播放行底部。
+  static const dockDividerHeight = 9.0;
+
+  /// 播放行高：上下内边距 14/8 + 封面/按钮 46 + 胶囊进度带 9。
+  static const dockPlayHeight = 77.0;
+
+  /// 选项卡行高：图标加文字，选中滑动指示器在行内。
+  static const dockTabHeight = 60.0;
+
+  /// 一体卡总高（不含底边距）：播放行常驻，无播放时同高，
+  /// 只换占位封面与未播放文案，底栏高度不跳变。
+  static const dockCardHeightPlaying = dockPlayHeight + dockTabHeight;
+  static const dockCardHeightIdle = dockCardHeightPlaying;
 
   /// 页面标题与曲库标题一致：26 号 w900。
   TextStyle get pageTitle =>
@@ -681,8 +812,8 @@ class QIconTile extends StatelessWidget {
   }
 }
 
-/// 封面：只用大圆角方形 squircle（列表/迷你条/全屏统一），
-/// 高亮色底 + 白色 Q 环几何 + 实心音符，不再蓝金渐变随机换色。
+/// 封面：只用大圆角方形 squircle（列表/底栏播放行/全屏统一）；
+/// 无封面占位 A 浅灰底深灰音符。
 class QCover extends StatelessWidget {
   const QCover({
     super.key,
@@ -695,7 +826,7 @@ class QCover extends StatelessWidget {
   final double size;
   final Uint8List? bytes;
 
-  /// 圆角半径；不传按尺寸比例（列表/迷你条），大封面传小圆角固定值。
+  /// 圆角半径；不传按尺寸比例（列表/底栏播放行），大封面传小圆角固定值。
   final double? radius;
   @override
   Widget build(BuildContext context) {
@@ -717,45 +848,20 @@ class QCover extends StatelessWidget {
         ),
       );
     }
+    // 无封面占位 A：浅灰底 + 深灰实心音符（小尺寸与大图统一，
+    // 2026-12-27 定版；深色模式走中性徽章色对自动适配）。
     return ClipRRect(
       borderRadius: BorderRadius.circular(r),
       child: Container(
         width: size,
         height: size,
-        color: t.primary,
-        child: Stack(
-          children: [
-            Positioned(
-              right: -size * 0.28,
-              top: -size * 0.28,
-              child: Container(
-                width: size * 0.74,
-                height: size * 0.74,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.82),
-                    width: size * 0.13,
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              left: -size * 0.15,
-              bottom: -size * 0.17,
-              child: Container(
-                width: size * 0.41,
-                height: size * 0.41,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: 0.24),
-                ),
-              ),
-            ),
-            Center(
-              child: Icon(QIcons.music, color: Colors.white, size: size * 0.42),
-            ),
-          ],
+        color: t.neutralBadgeBg,
+        child: Center(
+          child: Icon(
+            QIcons.music,
+            color: t.neutralBadgeText,
+            size: size * 0.42,
+          ),
         ),
       ),
     );
@@ -763,7 +869,7 @@ class QCover extends StatelessWidget {
 }
 
 /// 带真实封面的封面组件：异步读取内嵌图，无图回退占位。
-class QSongCover extends StatelessWidget {
+class QSongCover extends StatefulWidget {
   const QSongCover({
     super.key,
     required this.song,
@@ -774,15 +880,76 @@ class QSongCover extends StatelessWidget {
   final double size;
   final double? radius;
   @override
+  State<QSongCover> createState() => _QSongCoverState();
+}
+
+class _QSongCoverState extends State<QSongCover> {
+  Uint8List? _bytes;
+  bool _resolved = false;
+
+  // 只按显示尺寸请求：列表行 52dp 只读 ~156px 图，不再全库读 512px。
+  int get _maxSize => (widget.size * 3).ceil().clamp(128, 512);
+
+  void _resolve() {
+    // 同步命中优先：预建/缓存已建好时首帧就是真图（或确认无封面
+    // 直接占位），不先闪一帧占位再换真图。
+    final (hit, bytes) = CoverArtService.peekSync(
+      widget.song.path,
+      widget.song.sizeBytes,
+      maxSize: _maxSize,
+      mtime: widget.song.dateModified,
+    );
+    if (hit) {
+      _bytes = bytes;
+      _resolved = true;
+      return;
+    }
+    _bytes = null;
+    _resolved = false;
+    final path = widget.song.path;
+    CoverArtService.load(
+      widget.song.id,
+      path,
+      widget.song.sizeBytes,
+      maxSize: _maxSize,
+      mtime: widget.song.dateModified,
+    ).then((bytes) {
+      if (!mounted || widget.song.path != path) return;
+      setState(() {
+        _bytes = bytes;
+        _resolved = true;
+      });
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(QSongCover old) {
+    super.didUpdateWidget(old);
+    if (old.song.path != widget.song.path ||
+        old.song.sizeBytes != widget.song.sizeBytes ||
+        old.size != widget.size) {
+      _resolve();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Uint8List?>(
-      future: CoverArtService.load(song.id, song.path, song.sizeBytes),
-      builder: (_, snap) => QCover(
-        seed: song.path.hashCode,
-        size: size,
-        bytes: snap.data,
-        radius: radius,
-      ),
+    // 未确认有无封面前不显示占位底图（透明占位保布局），
+    // 避免先闪灰音符再换真图；确认无封面才显示占位 A。
+    if (!_resolved) {
+      return SizedBox(width: widget.size, height: widget.size);
+    }
+    return QCover(
+      seed: widget.song.path.hashCode,
+      size: widget.size,
+      bytes: _bytes,
+      radius: widget.radius,
     );
   }
 }
@@ -887,6 +1054,7 @@ class QCheckbox extends StatelessWidget {
 }
 
 /// 圆形白底图标钮（mock .roundbtn）；plain 时无底。
+/// bg 可覆盖圆底色（如重复行试听钮浅高亮底），为空走卡面色。
 class QIconButton extends StatelessWidget {
   const QIconButton({
     super.key,
@@ -894,12 +1062,14 @@ class QIconButton extends StatelessWidget {
     required this.onTap,
     this.tooltip,
     this.color,
+    this.bg,
     this.plain = false,
   });
   final IconData icon;
   final VoidCallback? onTap;
   final String? tooltip;
   final Color? color;
+  final Color? bg;
   final bool plain;
   @override
   Widget build(BuildContext context) {
@@ -916,7 +1086,7 @@ class QIconButton extends StatelessWidget {
           decoration: plain
               ? null
               : BoxDecoration(
-                  color: t.card,
+                  color: bg ?? t.card,
                   shape: BoxShape.circle,
                   boxShadow: [
                     BoxShadow(
@@ -956,6 +1126,7 @@ class QButton extends StatelessWidget {
     this.bgOverride,
     this.fgOverride,
     this.compact = false,
+    this.iconPopActive,
   });
   final String label;
   final VoidCallback? onTap;
@@ -975,6 +1146,9 @@ class QButton extends StatelessWidget {
 
   /// 行尾小胶囊档（设置行「设置/查看/清除」）。
   final bool compact;
+
+  /// 非 null 时图标随该状态翻转膨大/轻缩（收藏心形）。
+  final bool? iconPopActive;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -1006,7 +1180,12 @@ class QButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: iconSize, color: fg),
+                iconPopActive == null
+                    ? Icon(icon, size: iconSize, color: fg)
+                    : QPopOnChange(
+                        active: iconPopActive!,
+                        child: Icon(icon, size: iconSize, color: fg),
+                      ),
                 SizedBox(width: iconSize > 18 ? 9 : 7),
               ],
               Flexible(
@@ -1111,15 +1290,14 @@ class QEmpty extends StatelessWidget {
   const QEmpty(
     this.text, {
     super.key,
-    this.icon = QIcons.music,
+    this.icon,
     this.title,
     this.actionLabel,
     this.onAction,
     this.compact = false,
-    this.coverSeed = 0,
   });
   final String text;
-  final IconData icon;
+  final IconData? icon;
 
   /// 大标题（重复页无重复等整页空状态）；为空只显示说明文案。
   final String? title;
@@ -1128,17 +1306,29 @@ class QEmpty extends StatelessWidget {
 
   /// 轻提示变体：一行灰字（如整理页「曲库很干净」定版长相，只收口）。
   final bool compact;
-  final int coverSeed;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     if (compact) {
+      // 轻提示：给了图标就图标+文字一行（如曲库干净对勾），没给纯文字。
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Text(
-          text,
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 13, color: t.muted),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 16, color: t.neutralBadgeText),
+              const SizedBox(width: 6),
+            ],
+            Flexible(
+              child: Text(
+                text,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: t.muted),
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -1148,7 +1338,22 @@ class QEmpty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            QCover(seed: coverSeed, size: title == null ? 64 : 72),
+            // 空状态各自图标，灰色简单风（与无封面 A 同色对）。
+            Container(
+              width: title == null ? 64 : 72,
+              height: title == null ? 64 : 72,
+              decoration: BoxDecoration(
+                color: t.neutralBadgeBg,
+                borderRadius: BorderRadius.circular(
+                  (title == null ? 64 : 72) * 0.35,
+                ),
+              ),
+              child: Icon(
+                icon ?? QIcons.music,
+                color: t.neutralBadgeText,
+                size: (title == null ? 64 : 72) * 0.42,
+              ),
+            ),
             const SizedBox(height: 16),
             if (title != null) ...[
               Text(title!, textAlign: TextAlign.center, style: t.titleLg),
@@ -1275,12 +1480,24 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
   }
 }
 
-/// 悬浮底栏：prism 液态玻璃胶囊 + 弹性滑动指示器（mock .nav）。
-/// 图标 MingCute 实心，未选中中性灰、选中高亮色。
+/// 一体底栏（Poweramp 式 A）：播放行（[header]）与曲库/整理/我的
+/// 选项卡共用一张玻璃卡，播放行在上、选项卡在下；播放行底部的
+/// 胶囊分割条即歌曲进度条（见 QDockPlayRow）。无播放时播放行
+/// 常驻占位。选中态弹性滑动指示器保留，图标 MingCute 实心，
+/// 未选中中性灰、选中高亮色。
 class QFloatingNav extends StatelessWidget {
-  const QFloatingNav({super.key, required this.index, required this.onChanged});
+  const QFloatingNav({
+    super.key,
+    required this.index,
+    required this.onChanged,
+    this.header,
+  });
   final int index;
   final ValueChanged<int> onChanged;
+
+  /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
+  /// 无播放时传占位播放行。
+  final Widget? header;
   static const _items = [
     (QIcons.library, '曲库'),
     (QIcons.organize, '整理'),
@@ -1289,75 +1506,98 @@ class QFloatingNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final scheme = prism.Theme.of(context).colorScheme;
-    return prism.LiquidGlass(
-      style: prism.LiquidGlassStyle.pill(scheme),
-      shadows: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
-          blurRadius: 24,
-          offset: const Offset(0, 8),
-        ),
-      ],
-      child: SizedBox(
-        height: 68,
-        child: Padding(
-          padding: const EdgeInsets.all(7),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final itemW = constraints.maxWidth / _items.length;
-              return Stack(
-                children: [
-                  AnimatedPositioned(
-                    duration: const Duration(milliseconds: 580),
-                    curve: qSpring,
-                    left: itemW * index,
-                    top: 0,
-                    bottom: 0,
-                    width: itemW,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: t.accentSoft,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      for (var i = 0; i < _items.length; i++)
-                        Expanded(
-                          child: prism.ElasticPress(
-                            maxPull: 0,
-                            child: GestureDetector(
-                              onTap: () => onChanged(i),
-                              behavior: HitTestBehavior.opaque,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    _items[i].$1,
-                                    size: 23,
-                                    color: i == index ? t.primary : t.muted,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    _items[i].$2,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: i == index ? t.primary : t.muted,
-                                    ),
-                                  ),
-                                ],
+    // 高斯模糊样式：BackdropFilter 真模糊身后列表，半透卡面。
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(QTokens.dockRadius),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(QTokens.dockRadius),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: ColoredBox(
+            color: t.card.withValues(alpha: t.dark ? 0.72 : 0.78),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ?header,
+                SizedBox(
+                  height: QTokens.dockTabHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final itemW = constraints.maxWidth / _items.length;
+                        return Stack(
+                          children: [
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 580),
+                              curve: qSpring,
+                              left: itemW * index,
+                              top: 0,
+                              bottom: 0,
+                              width: itemW,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: t.accentSoft,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
                               ),
                             ),
-                          ),
-                        ),
-                    ],
+                            Row(
+                              children: [
+                                for (var i = 0; i < _items.length; i++)
+                                  Expanded(
+                                    child: prism.ElasticPress(
+                                      maxPull: 0,
+                                      child: GestureDetector(
+                                        onTap: () => onChanged(i),
+                                        behavior: HitTestBehavior.opaque,
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              _items[i].$1,
+                                              size: 23,
+                                              color: i == index
+                                                  ? t.primary
+                                                  : t.muted,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              _items[i].$2,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                height: 1.15,
+                                                fontWeight: FontWeight.w800,
+                                                color: i == index
+                                                    ? t.primary
+                                                    : t.muted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                   ),
-                ],
-              );
-            },
+                ),
+              ],
+            ),
           ),
         ),
       ),

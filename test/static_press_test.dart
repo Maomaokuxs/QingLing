@@ -94,7 +94,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(scaleOf(), greaterThan(1.03));
-    // 按压底色阴影为中性暗灰，不用高亮色
+    // 样式 B：按压无底色（无带阴影的 DecoratedBox），
+    // 阴影改自绘 CustomPaint 并挖空内部，只露边缘外一圈
     final glowBoxes = tester
         .widgetList<DecoratedBox>(
           find.descendant(
@@ -105,11 +106,14 @@ void main() {
         .map((w) => w.decoration as BoxDecoration)
         .where((d) => d.boxShadow != null)
         .toList();
-    expect(glowBoxes, hasLength(1));
-    final glowColor = glowBoxes.single.color!;
-    expect(glowColor.r, glowColor.g);
-    expect(glowColor.g, glowColor.b);
-    expect(glowColor.a, lessThan(0.2));
+    expect(glowBoxes, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(QPress),
+        matching: find.byType(CustomPaint),
+      ),
+      findsWidgets,
+    );
     final matrix = tester
         .widget<Transform>(
           find.descendant(

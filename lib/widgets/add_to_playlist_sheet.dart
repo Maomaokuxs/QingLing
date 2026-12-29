@@ -1,0 +1,155 @@
+import 'package:flutter/material.dart';
+
+import '../models/song_file.dart';
+import '../services/playlist_service.dart';
+import '../ui/qingling_ui.dart';
+
+/// 歌单命名弹窗（新建/重命名共用）：返回输入的名字，
+/// 取消或名字为空返回 null。QDialog + 胶囊输入框，与搜索框同款。
+Future<String?> showPlaylistNameDialog(
+  BuildContext context, {
+  required String title,
+  String initial = '',
+  String confirm = '确定',
+}) async {
+  final controller = TextEditingController(text: initial);
+  final t = QTokens.of(context);
+  final result = await showDialog<String>(
+    context: context,
+    builder: (c) => QDialog(
+      title: Text(title),
+      content: Container(
+        decoration: BoxDecoration(
+          color: t.page,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: PlaylistService.maxNameLength,
+          textInputAction: TextInputAction.done,
+          style: TextStyle(fontSize: 15, color: t.text),
+          decoration: InputDecoration(
+            hintText: '歌单名称',
+            hintStyle: TextStyle(fontSize: 15, color: t.muted),
+            border: InputBorder.none,
+            counterText: '',
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 18,
+              vertical: 14,
+            ),
+          ),
+          onSubmitted: (v) => Navigator.pop(c, v),
+        ),
+      ),
+      actions: [
+        QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
+        QButton(label: confirm, onTap: () => Navigator.pop(c, controller.text)),
+      ],
+    ),
+  );
+  controller.dispose();
+  final clean = result?.trim();
+  return (clean == null || clean.isEmpty) ? null : clean;
+}
+
+/// 加入歌单底部弹层：列出我喜欢与全部自建歌单，
+/// 点行加入/移出切换（已在歌单里的打勾），底部可新建歌单并直接加入。
+/// 长按歌曲仍进详情（不破坏现有手感），从详情的「加入歌单」进这里。
+Future<void> showAddToPlaylistSheet(BuildContext context, SongFile song) {
+  return showQSheet<void>(
+    context,
+    isScrollControlled: true,
+    draggable: true,
+    builder: (_) => _AddToPlaylistSheet(song: song),
+  );
+}
+
+class _AddToPlaylistSheet extends StatelessWidget {
+  const _AddToPlaylistSheet({required this.song});
+  final SongFile song;
+
+  Future<void> _createAndAdd(BuildContext context) async {
+    final name = await showPlaylistNameDialog(
+      context,
+      title: '新建歌单',
+      confirm: '新建并加入',
+    );
+    if (name == null || !context.mounted) return;
+    final created = await PlaylistService.create(name);
+    if (created == null || !context.mounted) return;
+    await PlaylistService.addSong(created.id, song);
+    if (context.mounted) {
+      qSnack(context, '已加入「${created.name}」');
+      Navigator.pop(context);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return QSheet(
+      title: '加入歌单',
+      child: ValueListenableBuilder<List<Playlist>>(
+        valueListenable: PlaylistService.playlists,
+        builder: (context, playlists, _) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                song.title.isEmpty ? song.displayName : song.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: t.caption,
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final p in playlists)
+                      QRow(
+                        leading: QIconTile(
+                          p.isFavorites ? QIcons.heart : QIcons.playlist,
+                        ),
+                        title: p.name,
+                        subtitle: '${p.entries.length} 首',
+                        selected: p.contains(song.path),
+                        trailing: p.contains(song.path)
+                            ? Icon(QIcons.check, size: 20, color: t.primary)
+                            : null,
+                        onTap: () async {
+                          final nowIn = await PlaylistService.toggleSong(
+                            p.id,
+                            song,
+                          );
+                          if (context.mounted) {
+                            qSnack(
+                              context,
+                              nowIn ? '已加入「${p.name}」' : '已从「${p.name}」移出',
+                            );
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: QButton(
+                  label: '新建歌单',
+                  icon: QIcons.add,
+                  secondary: true,
+                  expand: true,
+                  onTap: () => _createAndAdd(context),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
