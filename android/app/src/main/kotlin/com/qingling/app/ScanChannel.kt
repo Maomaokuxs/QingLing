@@ -123,6 +123,14 @@ internal class ScanChannel(private val activity: Activity) {
                 } else {
                     result.error("ARG_ERROR", "path null", null)
                 }
+            } else if (call.method == "loudnessStats") {
+                val id = call.argument<Number>("id")?.toLong() ?: 0L
+                val path = call.argument<String>("path")
+                if (path != null) {
+                    loudnessStats(id, path, result)
+                } else {
+                    result.error("ARG_ERROR", "path null", null)
+                }
             } else if (call.method == "scanFile") {
                 val path = call.argument<String>("path")
                 if (path != null) {
@@ -1528,6 +1536,54 @@ internal class ScanChannel(private val activity: Activity) {
                 result.error("SPECTRAL_ERROR", e.message, null)
             }
         }.start()
+    }
+
+    /// 响度统计：解码 3 段（25%/50%/75%，各 5 秒），400ms 窗
+    /// 算 RMS，绝对门限 -60dBFS 滤静音、相对门限 -10dB 滤
+    /// 弱段（近似 BS.1770 门控），能量平均得综合响度；
+    /// 峰值取三段最大。返回 rmsDb / peakDb（dBFS）。
+    private fun loudnessStats(id: Long, path: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                result.success(doLoudnessStats(id, path))
+            } catch (e: Exception) {
+                result.error("LOUDNESS_ERROR", e.message, null)
+            }
+        }.start()
+    }
+
+    private fun doLoudnessStats(id: Long, path: String): Map<String, Any> {
+        val windowEnergies = mutableListOf<Double>()
+        var peak = 0.0
+        for (f in doubleArrayOf(0.25, 0.5, 0.75)) {
+            val seg = decodeMonoSegment(id, path, f, 5)
+            val win = (seg.sampleRate * 0.4).toInt().coerceAtLeast(1)
+            var pos = 0
+            while (pos + win <= seg.filled) {
+                var sum = 0.0
+                for (i in pos until pos + win) {
+                    val v = seg.samples[i].toDouble()
+                    sum += v * v
+                    val a = kotlin.math.abs(v)
+                    if (a > peak) peak = a
+                }
+                windowEnergies.add(sum / win)
+                pos += win
+            }
+        }
+        if (windowEnergies.isEmpty() || peak <= 0.0) {
+            throw IllegalStateException("decoded too few samples")
+        }
+        val absGate = 1e-6 // -60 dBFS 能量
+        val gated = windowEnergies.filter { it > absGate }
+        val pool = if (gated.isEmpty()) windowEnergies else gated
+        val ungated = pool.average()
+        val relGate = ungated * 0.1 // -10 dB
+        val kept = pool.filter { it > relGate }
+        val meanEnergy = (if (kept.isEmpty()) pool else kept).average()
+        val rmsDb = 10.0 * kotlin.math.log10(meanEnergy.coerceAtLeast(1e-12))
+        val peakDb = 20.0 * kotlin.math.log10(peak.coerceAtLeast(1e-6))
+        return mapOf("rmsDb" to rmsDb, "peakDb" to peakDb)
     }
 
     private fun doSpectralCutoff(id: Long, path: String): Map<String, Any> {

@@ -4617,63 +4617,124 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                           ],
                         ),
                       ),
-                      // 收藏：进度条右上方裸心形，不悬浮不带圆底，
-                      // 与进度条留间距不重叠；进歌词页（全屏/封面加
-                      // 歌词）主动隐藏，高度保留防布局跳变。
+                      // 睡眠定时与收藏：进度条上方左右对称、往中间靠，
+                      // 等宽两格居中排布，裸图标不带圆底；进歌词页
+                      // 一起淡出隐藏，高度保留防布局跳变。
                       SizedBox(
                         height: 38,
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: IgnorePointer(
-                            ignoring: _page == 1 || coverLyricsOn,
-                            child: AnimatedOpacity(
-                              opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
-                              duration: const Duration(milliseconds: 220),
-                              child: ValueListenableBuilder<List<Playlist>>(
-                                valueListenable: PlaylistService.playlists,
-                                builder: (context, _, _) {
-                                  final fav = PlaylistService.isFavorite(
-                                    song.path,
-                                  );
-                                  return Semantics(
-                                    button: true,
-                                    label: fav ? '取消收藏' : '收藏到我喜欢',
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () async {
-                                        final nowFav =
-                                            await PlaylistService.toggleFavorite(
-                                              song,
-                                            );
-                                        if (context.mounted) {
-                                          qSnack(
-                                            context,
-                                            nowFav ? '已收藏到「我喜欢」' : '已取消收藏',
-                                          );
-                                        }
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                          12,
-                                          4,
-                                          2,
-                                          4,
-                                        ),
-                                        child: QPress(
-                                          child: QPopOnChange(
-                                            active: fav,
-                                            child: Icon(
-                                              QIcons.heart,
-                                              size: 26,
-                                              color: fav ? t.danger : t.muted,
+                        child: IgnorePointer(
+                          ignoring: _page == 1 || coverLyricsOn,
+                          child: AnimatedOpacity(
+                            opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
+                            duration: const Duration(milliseconds: 220),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 104,
+                                  child: Center(
+                                    child: Semantics(
+                                      button: true,
+                                      label: '睡眠定时',
+                                      child: Builder(
+                                        builder: (btnContext) => GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () =>
+                                              showSleepTimerMenu(btnContext),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 4,
+                                            ),
+                                            child: QPress(
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    QIcons.timer,
+                                                    size: 26,
+                                                    color:
+                                                        player.sleepTimerActive
+                                                        ? t.primary
+                                                        : t.muted,
+                                                  ),
+                                                  if (player
+                                                      .sleepTimerActive) ...[
+                                                    const SizedBox(width: 4),
+                                                    Text(
+                                                      sleepTimerLabel(player),
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        color: t.primary,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                  );
-                                },
-                              ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 104,
+                                  child: Center(
+                                    child: ValueListenableBuilder<List<Playlist>>(
+                                      valueListenable:
+                                          PlaylistService.playlists,
+                                      builder: (context, _, _) {
+                                        final fav = PlaylistService.isFavorite(
+                                          song.path,
+                                        );
+                                        return Semantics(
+                                          button: true,
+                                          label: fav ? '取消收藏' : '收藏到我喜欢',
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () async {
+                                              final nowFav =
+                                                  await PlaylistService.toggleFavorite(
+                                                    song,
+                                                  );
+                                              if (context.mounted) {
+                                                qSnack(
+                                                  context,
+                                                  nowFav
+                                                      ? '已收藏到「我喜欢」'
+                                                      : '已取消收藏',
+                                                );
+                                              }
+                                            },
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 4,
+                                                  ),
+                                              child: QPress(
+                                                child: QPopOnChange(
+                                                  active: fav,
+                                                  child: Icon(
+                                                    QIcons.heart,
+                                                    size: 26,
+                                                    color: fav
+                                                        ? t.danger
+                                                        : t.muted,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),

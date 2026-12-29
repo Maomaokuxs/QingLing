@@ -13,7 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song_file.dart';
 import 'app_log.dart';
 import 'cache_service.dart';
+import 'loudness_service.dart';
 import 'media_tags_service.dart';
+import 'settings_service.dart';
 
 /// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
 enum PlayMode { sequential, shuffle, repeatAll, repeatOne }
@@ -59,16 +61,35 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     );
     _player.currentIndexStream.listen((i) {
       if (i != null && i >= 0 && i < _queue.length && i != _index) {
+        final wasAfterCurrent = _sleepAfterCurrent;
         _index = i;
         _publishMediaItem(_queue[i]);
         _persistSoon();
+        _applyLoudnessForCurrent();
+        if (wasAfterCurrent) {
+          // 播完本首自动切下一首才停；手动跳歌（上一首远未播完）
+          // 视为改主意，取消定时不打断新歌。
+          final remaining = _sleepTrackDuration - _sleepTrackPosition;
+          if (remaining <= const Duration(seconds: 3)) {
+            _clearSleepTimer();
+            unawaited(pause());
+          } else {
+            _clearSleepTimer();
+          }
+        }
       }
       notifyListeners();
     });
+    SettingsService.loudnessNormalizationNotifier.addListener(
+      _applyLoudnessForCurrent,
+    );
     _player.playerStateStream.listen((_) => notifyListeners());
     // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
     // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
     _player.positionStream.listen((pos) {
+      _sleepTrackPosition = pos;
+      _sleepTrackDuration =
+          _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
       if ((pos - _lastNotifiedPosition).abs() >=
           const Duration(milliseconds: 400)) {
         _lastNotifiedPosition = pos;
@@ -110,6 +131,19 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   bool _intendedPlaying = false;
   Duration _lastNotifiedPosition = Duration.zero;
 
+  // 睡眠定时：到时暂停；或播完本首暂停。进程在后台/锁屏时
+  // 前台服务保活，Timer 照常触发。
+  Timer? _sleepTimer;
+  Timer? _sleepTicker;
+  DateTime? _sleepEndsAt;
+  bool _sleepAfterCurrent = false;
+  Duration _sleepTrackPosition = Duration.zero;
+  Duration _sleepTrackDuration = Duration.zero;
+
+  // 响度标准化当前已应用增益与音量渐变代次（防旧渐变覆盖新歌）。
+  double? _appliedGainDb;
+  int _volumeFadeGen = 0;
+
   List<SongFile> get songs => _queue;
   int get index => _index;
   PlayMode get mode => _mode;
@@ -120,6 +154,106 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Duration get duration =>
       _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
   Stream<Duration> get positionStream => _player.positionStream;
+
+  /// 睡眠定时结束时刻；播完本首模式或未设定时为 null。
+  DateTime? get sleepEndsAt => _sleepEndsAt;
+  bool get sleepAfterCurrent => _sleepAfterCurrent;
+  bool get sleepTimerActive => _sleepEndsAt != null || _sleepAfterCurrent;
+  Duration? get sleepRemaining {
+    final end = _sleepEndsAt;
+    if (end == null) return null;
+    final left = end.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  /// 设定睡眠定时：[after] 后暂停；[afterCurrent] 播完本首暂停；
+  /// 两者都空即取消。
+  void setSleepTimer({Duration? after, bool afterCurrent = false}) {
+    _clearSleepTimer();
+    if (afterCurrent) {
+      _sleepAfterCurrent = true;
+      _sleepTrackPosition = _player.position;
+      _sleepTrackDuration = duration;
+    } else if (after != null && after > Duration.zero) {
+      _sleepEndsAt = DateTime.now().add(after);
+      _sleepTimer = Timer(after, () {
+        _clearSleepTimer();
+        unawaited(pause());
+        notifyListeners();
+      });
+      _sleepTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        notifyListeners();
+      });
+    }
+    notifyListeners();
+  }
+
+  void cancelSleepTimer() {
+    _clearSleepTimer();
+    notifyListeners();
+  }
+
+  void _clearSleepTimer() {
+    _sleepTimer?.cancel();
+    _sleepTicker?.cancel();
+    _sleepTimer = null;
+    _sleepTicker = null;
+    _sleepEndsAt = null;
+    _sleepAfterCurrent = false;
+  }
+
+  /// 响度标准化：按当前歌增益渐变音量，并预取下一首。
+  /// 关闭时恢复满音量。分析未就绪先用基准音量，好了再渐变，
+  /// 切歌不爆音。
+  void _applyLoudnessForCurrent() {
+    final song = current;
+    if (!SettingsService.loudnessNormalizationNotifier.value) {
+      _appliedGainDb = null;
+      _fadeVolumeTo(1.0);
+      return;
+    }
+    if (song == null) return;
+    final next = _index + 1 < _queue.length ? _queue[_index + 1] : null;
+    LoudnessService.prefetch(next);
+    final cached = LoudnessService.cachedGain(song);
+    if (cached != null) {
+      _appliedGainDb = cached;
+      _fadeVolumeTo(LoudnessService.volumeForGain(cached));
+      return;
+    }
+    _fadeVolumeTo(LoudnessService.baseVolume);
+    unawaited(
+      LoudnessService.gainForSong(song).then((gain) {
+        if (gain == null || current?.path != song.path) return;
+        if (!SettingsService.loudnessNormalizationNotifier.value) return;
+        _appliedGainDb = gain;
+        _fadeVolumeTo(LoudnessService.volumeForGain(gain));
+      }),
+    );
+  }
+
+  double? get appliedGainDb => _appliedGainDb;
+
+  void _fadeVolumeTo(double target) {
+    final gen = ++_volumeFadeGen;
+    final from = _player.volume;
+    if ((from - target).abs() < 0.01) {
+      unawaited(_player.setVolume(target));
+      return;
+    }
+    const steps = 12;
+    var step = 0;
+    Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (gen != _volumeFadeGen) {
+        timer.cancel();
+        return;
+      }
+      step++;
+      final v = from + (target - from) * (step / steps);
+      unawaited(_player.setVolume(v.clamp(0.0, 1.0).toDouble()));
+      if (step >= steps) timer.cancel();
+    });
+  }
 
   static const _stateKey = 'playback_state_v1';
   DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -412,6 +546,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         for (final s in songs) AudioSource.file(s.path),
       ], initialIndex: _index);
       await _applyMode();
+      _applyLoudnessForCurrent();
       notifyListeners();
       AppLog.info(
         'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
@@ -590,6 +725,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _intendedPlaying = true;
     _index = i;
     _publishMediaItem(_queue[i]);
+    _applyLoudnessForCurrent();
     notifyListeners();
     try {
       await _player.seek(Duration.zero, index: i);
@@ -746,6 +882,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   @override
   Future<void> stop() async {
+    _clearSleepTimer();
     _intendedPlaying = false;
     await _player.stop();
     await super.stop();
