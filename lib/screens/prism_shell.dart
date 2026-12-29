@@ -212,81 +212,85 @@ class _PrismShellState extends State<PrismShell> {
         backgroundColor: t.page,
         // 内容延伸到一体底栏下方，滚动时从玻璃下穿过。
         extendBody: true,
-        body: SafeArea(
-          top: false,
-          bottom: false,
-          // 整页横向平移（mock .screen translateX），不淡入淡出。
-          // PageView 本身不可滚：横滑经方向锁定识别器手动驱动，
-          // 斜滑先纵向，下滑列表不横移页面。曲库页右滑开抽屉
-          // 由曲库层同款识别器先赢（子级先判），不进切页。
-          child: RawGestureDetector(
-            behavior: HitTestBehavior.translucent,
-            gestures: {
-              DirectionLockedHorizontalDragGestureRecognizer:
-                  GestureRecognizerFactoryWithHandlers<
-                    DirectionLockedHorizontalDragGestureRecognizer
-                  >(() => DirectionLockedHorizontalDragGestureRecognizer(), (
-                    r,
-                  ) {
-                    r.dragStartBehavior = DragStartBehavior.down;
-                    r.onStart = _pageDragStart;
-                    r.onUpdate = _pageDragUpdate;
-                    r.onEnd = _pageDragEnd;
-                    r.onCancel = _pageDragCancel;
-                  }),
-            },
-            child: PageView(
-              controller: _pageController,
-              physics: const NeverScrollableScrollPhysics(),
-              onPageChanged: (i) {
-                if (i != _tab) setState(() => _tab = i);
-              },
-              children: [
-                _KeepAlivePage(
-                  child: _LibraryPage(
-                    coordinator: coordinator,
-                    onOpenDecisionGroup: _openDecisionGroup,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: SafeArea(
+                top: false,
+                bottom: false,
+                // 整页横向平移（mock .screen translateX），不淡入淡出。
+                // PageView 本身不可滚：横滑经方向锁定识别器手动驱动，
+                // 斜滑先纵向，下滑列表不横移页面。曲库页右滑开抽屉
+                // 由曲库层同款识别器先赢（子级先判），不进切页。
+                child: RawGestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  gestures: {
+                    DirectionLockedHorizontalDragGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          DirectionLockedHorizontalDragGestureRecognizer
+                        >(
+                          () =>
+                              DirectionLockedHorizontalDragGestureRecognizer(),
+                          (r) {
+                            r.dragStartBehavior = DragStartBehavior.down;
+                            r.onStart = _pageDragStart;
+                            r.onUpdate = _pageDragUpdate;
+                            r.onEnd = _pageDragEnd;
+                            r.onCancel = _pageDragCancel;
+                          },
+                        ),
+                  },
+                  child: PageView(
+                    controller: _pageController,
+                    physics: const NeverScrollableScrollPhysics(),
+                    onPageChanged: (i) {
+                      if (i != _tab) setState(() => _tab = i);
+                    },
+                    children: [
+                      _KeepAlivePage(
+                        child: _LibraryPage(
+                          coordinator: coordinator,
+                          onOpenDecisionGroup: _openDecisionGroup,
+                        ),
+                      ),
+                      _KeepAlivePage(
+                        child: _OrganizePage(
+                          coordinator: coordinator,
+                          onStartOrganize: () => _scanThenDecision(),
+                        ),
+                      ),
+                      _KeepAlivePage(
+                        child: _MinePage(coordinator: coordinator),
+                      ),
+                    ],
                   ),
                 ),
-                _KeepAlivePage(
-                  child: _OrganizePage(
-                    coordinator: coordinator,
-                    onStartOrganize: () => _scanThenDecision(),
-                  ),
-                ),
-                _KeepAlivePage(child: _MinePage(coordinator: coordinator)),
-              ],
+              ),
             ),
-          ),
-        ),
-        // 一体底栏：播放行与选项卡共用一张卡（Poweramp 式 A），
-        // 播放行常驻，无播放时占位显示不去除。
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              12,
-              0,
-              12,
-              QTokens.dockBottomMargin,
+            // 一体底栏悬浮层：只占卡片本身命中，卡外/下方空处
+            // 命中穿透到下面音乐列表。
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: QTokens.dockBottomMargin,
+              child: QFloatingNav(
+                index: _tab,
+                header: QMiniPlayer(coordinator: coordinator),
+                onChanged: (i) {
+                  if (i == _tab) return;
+                  setState(() => _tab = i);
+                  // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
+                  // 表现为某些方向没有平移动画；统一 easeOutCubic，
+                  // 三页任意方向同款整页横向平移。
+                  _pageController.animateToPage(
+                    i,
+                    duration: const Duration(milliseconds: 420),
+                    curve: Curves.easeOutCubic,
+                  );
+                },
+              ),
             ),
-            child: QFloatingNav(
-              index: _tab,
-              header: QMiniPlayer(coordinator: coordinator),
-              onChanged: (i) {
-                if (i == _tab) return;
-                setState(() => _tab = i);
-                // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
-                // 表现为某些方向没有平移动画；统一 easeOutCubic，
-                // 三页任意方向同款整页横向平移。
-                _pageController.animateToPage(
-                  i,
-                  duration: const Duration(milliseconds: 420),
-                  curve: Curves.easeOutCubic,
-                );
-              },
-            ),
-          ),
+          ],
         ),
       ),
     );
@@ -1911,7 +1915,7 @@ class QMiniPlayer extends StatelessWidget {
 
 /// 播放行本体（与播放服务解耦，便于单独测布局与按钮）：
 /// 总高 QTokens.dockPlayHeight（含底部胶囊进度分割带）。
-class QDockPlayRow extends StatelessWidget {
+class QDockPlayRow extends StatefulWidget {
   const QDockPlayRow({
     super.key,
     required this.song,
@@ -1935,6 +1939,49 @@ class QDockPlayRow extends StatelessWidget {
   final VoidCallback? onToggle;
   final VoidCallback? onNext;
   final VoidCallback? onQueue;
+
+  @override
+  State<QDockPlayRow> createState() => _QDockPlayRowState();
+}
+
+class _QDockPlayRowState extends State<QDockPlayRow> {
+  double _dx = 0;
+  bool _settling = false;
+
+  SongFile? get song => widget.song;
+  bool get playing => widget.playing;
+  double get progress => widget.progress;
+  VoidCallback? get onOpen => widget.onOpen;
+  VoidCallback? get onPrevious => widget.onPrevious;
+  VoidCallback? get onToggle => widget.onToggle;
+  VoidCallback? get onNext => widget.onNext;
+  VoidCallback? get onQueue => widget.onQueue;
+
+  void _dragEnd(DragEndDetails d) {
+    final v = d.primaryVelocity ?? 0;
+    final goNext = _dx < -48 || v < -350;
+    final goPrev = _dx > 48 || v > 350;
+    if ((!goNext && !goPrev) || song == null) {
+      setState(() => _dx = 0);
+      return;
+    }
+    setState(() {
+      _settling = true;
+      _dx = goNext ? -72 : 72;
+    });
+    Future<void>.delayed(const Duration(milliseconds: 180), () {
+      if (!mounted) return;
+      if (goNext) {
+        onNext?.call();
+      } else {
+        onPrevious?.call();
+      }
+      setState(() {
+        _settling = false;
+        _dx = 0;
+      });
+    });
+  }
 
   Widget _iconButton(
     BuildContext context, {
@@ -1981,6 +2028,11 @@ class QDockPlayRow extends StatelessWidget {
           ].join(' · ');
     final row = GestureDetector(
       onTap: onOpen,
+      onHorizontalDragUpdate: song == null
+          ? null
+          : (d) => setState(() => _dx = (_dx + d.delta.dx).clamp(-96.0, 96.0)),
+      onHorizontalDragEnd: song == null ? null : _dragEnd,
+      onHorizontalDragCancel: () => setState(() => _dx = 0),
       behavior: HitTestBehavior.opaque,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -2115,7 +2167,18 @@ class QDockPlayRow extends StatelessWidget {
         ],
       ),
     );
-    return _pressable(onOpen != null, row);
+    return _pressable(
+      onOpen != null,
+      AnimatedContainer(
+        duration: Duration(milliseconds: _settling || _dx == 0 ? 220 : 0),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.translationValues(_dx, 0, 0),
+        child: Opacity(
+          opacity: (1 - _dx.abs() / 220).clamp(0.55, 1.0),
+          child: row,
+        ),
+      ),
+    );
   }
 }
 

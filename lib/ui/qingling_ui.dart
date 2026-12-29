@@ -1453,92 +1453,99 @@ class QFloatingNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final scheme = prism.Theme.of(context).colorScheme;
-    return prism.LiquidGlass(
-      style: prism.LiquidGlassStyle.regular(scheme),
-      borderRadius: BorderRadius.circular(QTokens.dockRadius),
-      shadows: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
-          blurRadius: 24,
-          offset: const Offset(0, 8),
-        ),
-      ],
+    // 高斯模糊样式：BackdropFilter 真模糊身后列表，半透卡面。
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(QTokens.dockRadius),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(QTokens.dockRadius),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ?header,
-            SizedBox(
-              height: QTokens.dockTabHeight,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final itemW = constraints.maxWidth / _items.length;
-                    return Stack(
-                      children: [
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 580),
-                          curve: qSpring,
-                          left: itemW * index,
-                          top: 0,
-                          bottom: 0,
-                          width: itemW,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: t.accentSoft,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                        Row(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: ColoredBox(
+            color: t.card.withValues(alpha: t.dark ? 0.72 : 0.78),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ?header,
+                SizedBox(
+                  height: QTokens.dockTabHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final itemW = constraints.maxWidth / _items.length;
+                        return Stack(
                           children: [
-                            for (var i = 0; i < _items.length; i++)
-                              Expanded(
-                                child: prism.ElasticPress(
-                                  maxPull: 0,
-                                  child: GestureDetector(
-                                    onTap: () => onChanged(i),
-                                    behavior: HitTestBehavior.opaque,
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          _items[i].$1,
-                                          size: 23,
-                                          color: i == index
-                                              ? t.primary
-                                              : t.muted,
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          _items[i].$2,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            height: 1.15,
-                                            fontWeight: FontWeight.w800,
-                                            color: i == index
-                                                ? t.primary
-                                                : t.muted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 580),
+                              curve: qSpring,
+                              left: itemW * index,
+                              top: 0,
+                              bottom: 0,
+                              width: itemW,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: t.accentSoft,
+                                  borderRadius: BorderRadius.circular(999),
                                 ),
                               ),
+                            ),
+                            Row(
+                              children: [
+                                for (var i = 0; i < _items.length; i++)
+                                  Expanded(
+                                    child: prism.ElasticPress(
+                                      maxPull: 0,
+                                      child: GestureDetector(
+                                        onTap: () => onChanged(i),
+                                        behavior: HitTestBehavior.opaque,
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              _items[i].$1,
+                                              size: 23,
+                                              color: i == index
+                                                  ? t.primary
+                                                  : t.muted,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              _items[i].$2,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                height: 1.15,
+                                                fontWeight: FontWeight.w800,
+                                                color: i == index
+                                                    ? t.primary
+                                                    : t.muted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ],
-                        ),
-                      ],
-                    );
-                  },
+                        );
+                      },
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
