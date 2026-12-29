@@ -55,6 +55,26 @@ void main() {
     expect(albums.first.songs.length, 2);
   });
 
+  test('艺术家头像取歌曲最多专辑封面', () {
+    final pool = [
+      _s('甲一', '某人', '甲专辑'),
+      _s('乙一', '某人', '乙专辑'),
+      _s('乙二', '某人', '乙专辑'),
+      _s('乙三', '某人', '乙专辑'),
+      _s('散歌', '某人', ''),
+    ];
+    // 乙专辑 3 首最多；专辑内优先已知有封面的歌。
+    expect(SearchService.artistCoverSong(pool)?.title, '乙一');
+    expect(
+      SearchService.artistCoverSong(
+        pool,
+        hasCover: (s) => s.title == '乙三',
+      )?.title,
+      '乙三',
+    );
+    expect(SearchService.artistCoverSong(const []), isNull);
+  });
+
   test('命中高亮区间原文与首字母', () {
     expect(SearchService.highlightRanges('夜色练习曲', '色练'), [(1, 3)]);
     expect(SearchService.highlightRanges('夜色练习曲', 'slx'), [

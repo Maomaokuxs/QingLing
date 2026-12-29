@@ -128,6 +128,35 @@ class SearchService {
     });
   }
 
+  /// 艺术家头像代表歌：取其歌曲最多的专辑封面。
+  /// 专辑名为空的不算专辑（有具名专辑时忽略）；同数取
+  /// 先出现的那张。专辑内优先取已知有封面的歌，全无
+  /// 封面时取第一首，界面回退灰占位。
+  static SongFile? artistCoverSong(
+    List<SongFile> songs, {
+    bool Function(SongFile song)? hasCover,
+  }) {
+    if (songs.isEmpty) return null;
+    final named = songs.where((s) => s.album.trim().isNotEmpty).toList();
+    final pool = named.isEmpty ? songs : named;
+    final counts = <String, int>{};
+    for (final s in pool) {
+      final album = s.album.trim();
+      counts[album] = (counts[album] ?? 0) + 1;
+    }
+    var bestAlbum = pool.first.album.trim();
+    for (final e in counts.entries) {
+      if (e.value > counts[bestAlbum]!) bestAlbum = e.key;
+    }
+    final inAlbum = pool.where((s) => s.album.trim() == bestAlbum);
+    if (hasCover != null) {
+      for (final s in inAlbum) {
+        if (hasCover(s)) return s;
+      }
+    }
+    return inAlbum.first;
+  }
+
   /// 高亮区间（字符下标，左闭右开）：原文命中标原文，
   /// 首字母命中标对应汉字/字母。无命中返回空。
   static List<(int, int)> highlightRanges(String text, String rawQuery) {

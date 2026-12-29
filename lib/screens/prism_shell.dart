@@ -712,6 +712,10 @@ class _LibraryPageState extends State<_LibraryPage>
   // 滑动时播放进度通知触发重建就卡；按曲库引用缓存。
   Object? _groupCacheSource;
   final _groupCache = <bool, List<SearchGroup>>{};
+
+  /// 艺术家头像代表歌缓存（按分组对象）：歌曲多的艺术家
+  /// 不在每次重建时重数专辑。
+  final _artistCoverCache = Expando<SongFile>();
   final _groupPresentCache = <bool, Set<String>>{};
   String? _groupLetter;
   String? _groupScrubLetter;
@@ -1428,7 +1432,13 @@ class _LibraryPageState extends State<_LibraryPage>
           child: Row(
             children: [
               if (group.songs.isNotEmpty)
-                QSongCover(song: group.songs.first, size: 44)
+                QSongCover(
+                  song: group.isAlbum
+                      ? group.songs.first
+                      : (_artistCover(group) ?? group.songs.first),
+                  size: 44,
+                  radius: group.isAlbum ? null : 22,
+                )
               else
                 const SizedBox(width: 44, height: 44),
               const SizedBox(width: 12),
@@ -2116,6 +2126,19 @@ class _LibraryPageState extends State<_LibraryPage>
     });
   }
 
+  /// 艺术家头像：歌曲最多专辑的封面（圆形），无封面
+  /// QSongCover 回退灰占位。
+  SongFile? _artistCover(SearchGroup group) {
+    final cached = _artistCoverCache[group];
+    if (cached != null) return cached;
+    final song = SearchService.artistCoverSong(
+      group.songs,
+      hasCover: (s) => widget.coordinator.hasCoverMap[s.path] == true,
+    );
+    if (song != null) _artistCoverCache[group] = song;
+    return song;
+  }
+
   /// 专辑/艺术家入场错峰：只首屏前 12 项、只播一次，
   /// 滑动中新建的格子不逐个动画，免得越滑越卡。
   Widget _groupEnter(int tab, int i, Widget child) {
@@ -2622,6 +2645,8 @@ class _LibraryPageState extends State<_LibraryPage>
                 name: g.name,
                 subtitle: '${g.songs.length} 首',
                 icon: QIcons.artist,
+                cover: _artistCover(g),
+                coverRadius: 26,
                 onTap: () => setState(() {
                   _libraryDrillTitle = g.name;
                   _libraryDrillSongs = g.songs;
@@ -2641,6 +2666,7 @@ class _LibraryPageState extends State<_LibraryPage>
     required String subtitle,
     required IconData icon,
     SongFile? cover,
+    double? coverRadius,
     required VoidCallback onTap,
   }) {
     return GestureDetector(
@@ -2652,7 +2678,7 @@ class _LibraryPageState extends State<_LibraryPage>
         child: Row(
           children: [
             if (cover != null)
-              QSongCover(song: cover, size: 52)
+              QSongCover(song: cover, size: 52, radius: coverRadius)
             else
               Container(
                 width: 52,
