@@ -984,6 +984,7 @@ class AppearanceScreen extends StatelessWidget {
                 const DashboardStyleTile(),
                 const PredictiveBackTile(),
                 const CoverLyricsTile(),
+                const CoverLightTile(),
               ],
             ),
           ),
@@ -1097,6 +1098,24 @@ class CoverLyricsTile extends StatelessWidget {
       trailing: QSwitch(
         value: enabled,
         onChanged: (v) => SettingsService.coverLyricsNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页外观对象：封面光效（镜面单束默认 / 柔和多光）。
+class CoverLightTile extends StatelessWidget {
+  const CoverLightTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: SettingsService.coverLightNotifier,
+    builder: (context, style, _) => _Row(
+      title: '封面光效',
+      subtitle: '拖动封面时的反光样式',
+      trailing: QDropdown<String>(
+        value: style,
+        options: const {'mirror': '镜面', 'soft': '柔和多光'},
+        onChanged: (v) => SettingsService.coverLightNotifier.value = v,
       ),
     ),
   );

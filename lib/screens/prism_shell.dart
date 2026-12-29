@@ -3609,19 +3609,52 @@ class _TiltCoverState extends State<_TiltCover> {
                   IgnorePointer(
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(14),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment(cx - dx, cy - dy),
-                            end: Alignment(cx + dx, cy + dy),
-                            colors: [
-                              Colors.white.withValues(alpha: 0),
-                              Colors.white.withValues(alpha: bandAlpha),
-                              Colors.white.withValues(alpha: 0),
-                            ],
-                            stops: const [0.32, 0.5, 0.68],
-                          ),
-                        ),
+                      child: ValueListenableBuilder<String>(
+                        valueListenable: SettingsService.coverLightNotifier,
+                        builder: (context, light, _) => light == 'soft'
+                            // 柔和多光：三处径向柔光随反射投影漂移。
+                            ? Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  for (final (ox, oy, a) in [
+                                    (cx, cy, 0.22),
+                                    (cx - 0.7, cy + 0.5, 0.12),
+                                    (cx + 0.6, cy - 0.6, 0.10),
+                                  ])
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        gradient: RadialGradient(
+                                          center: Alignment(
+                                            ox.clamp(-1.0, 1.0),
+                                            oy.clamp(-1.0, 1.0),
+                                          ),
+                                          radius: 1.1,
+                                          colors: [
+                                            Colors.white.withValues(
+                                              alpha: a * (0.4 + spec),
+                                            ),
+                                            Colors.white.withValues(alpha: 0),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              )
+                            // 镜面（默认）：原版单束斜带。
+                            : DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment(cx - dx, cy - dy),
+                                    end: Alignment(cx + dx, cy + dy),
+                                    colors: [
+                                      Colors.white.withValues(alpha: 0),
+                                      Colors.white.withValues(alpha: bandAlpha),
+                                      Colors.white.withValues(alpha: 0),
+                                    ],
+                                    stops: const [0.32, 0.5, 0.68],
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
                   ),
