@@ -84,7 +84,7 @@ void main() {
       'trashRecords': [],
     });
     final r = await BackupService.importBackup(BackupService.parseBackup(raw));
-    expect(r.settingsApplied, 20);
+    expect(r.settingsApplied, 21);
     expect(r.ignoredCount, 1);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('fingerprint_enabled'), true);
@@ -187,11 +187,11 @@ void main() {
     );
   });
 
-  test('全覆盖：无任何已落盘设置时导出全部20键默认值', () async {
+  test('全覆盖：无任何已落盘设置时导出全部21键默认值', () async {
     SharedPreferences.setMockInitialValues({});
     final data = await BackupService.buildBackup();
     final settings = data['settings'] as Map;
-    expect(settings.length, 20);
+    expect(settings.length, 21);
     for (final e in SettingsService.defaultSettings.entries) {
       expect(settings.containsKey(e.key), isTrue, reason: e.key);
       expect(settings[e.key], e.value, reason: e.key);
@@ -221,7 +221,7 @@ void main() {
     final r = await BackupService.importBackup(
       BackupService.parseBackup(jsonEncode(data)),
     );
-    expect(r.settingsApplied, 20);
+    expect(r.settingsApplied, 21);
     expect(prefs.getBool('fingerprint_enabled'), true);
     expect(prefs.getBool('crosslingual_enabled'), false);
     expect(prefs.getBool('include_short_songs'), false);
@@ -250,7 +250,7 @@ void main() {
       'trashRecords': [],
     });
     final r = await BackupService.importBackup(BackupService.parseBackup(raw));
-    expect(r.settingsApplied, 20);
+    expect(r.settingsApplied, 21);
     expect(prefs.getBool('include_short_songs'), false);
   });
 }

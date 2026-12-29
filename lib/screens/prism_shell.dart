@@ -2443,10 +2443,15 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       body: Stack(
         children: [
           Positioned.fill(
-            child: ListenableBuilder(
-              listenable: player,
-              builder: (context, _) =>
-                  _FluidBackground(song: player.current, t: t),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: SettingsService.fluidBackgroundNotifier,
+              builder: (context, fluidOn, _) => fluidOn
+                  ? ListenableBuilder(
+                      listenable: player,
+                      builder: (context, _) =>
+                          _FluidBackground(song: player.current, t: t),
+                    )
+                  : const SizedBox.shrink(),
             ),
           ),
           SafeArea(

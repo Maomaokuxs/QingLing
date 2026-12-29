@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置服务：20 个设置项的唯一持有者。
+/// 设置服务：21 个设置项的唯一持有者。
 ///
 /// 界面、扫描服务、备份都从这里读写，不再各自 import main.dart
 /// 拿全局变量。每个设置是一个 [ValueNotifier]，改动自动落盘
@@ -41,6 +41,12 @@ class SettingsService {
   /// 封面光效：'mirror' 镜面单束（默认）、'soft' 柔和多光。
   static final ValueNotifier<String> coverLightNotifier = ValueNotifier(
     'mirror',
+  );
+
+  /// 流光背景：默认关闭。开时播放页背景从封面取色流动，
+  /// 关时播放页使用纯色背景。
+  static final ValueNotifier<bool> fluidBackgroundNotifier = ValueNotifier(
+    false,
   );
 
   /// 声纹开关（设置页可自由开启）
@@ -109,6 +115,7 @@ class SettingsService {
     'update_check_on_startup',
     'predictive_back',
     'cover_lyrics',
+    'fluid_background',
   ];
   static const intKeys = [
     'keep_best',
@@ -139,6 +146,7 @@ class SettingsService {
     'update_check_on_startup': true,
     'predictive_back': false,
     'cover_lyrics': true,
+    'fluid_background': false,
     'keep_best': 1,
     'auto_scan_days': 7,
     'trash_retention_days': 30,
@@ -152,7 +160,7 @@ class SettingsService {
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，20 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，21 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -306,6 +314,7 @@ class SettingsService {
     coverLightNotifier.value = prefs.getString('cover_light') == 'soft'
         ? 'soft'
         : 'mirror';
+    fluidBackgroundNotifier.value = prefs.getBool('fluid_background') ?? false;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
@@ -421,6 +430,11 @@ class SettingsService {
     coverLightNotifier.addListener(() {
       SharedPreferences.getInstance().then(
         (p) => p.setString('cover_light', coverLightNotifier.value),
+      );
+    });
+    fluidBackgroundNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('fluid_background', fluidBackgroundNotifier.value),
       );
     });
   }

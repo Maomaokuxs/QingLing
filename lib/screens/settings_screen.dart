@@ -985,6 +985,7 @@ class AppearanceScreen extends StatelessWidget {
                 const PredictiveBackTile(),
                 const CoverLyricsTile(),
                 const CoverLightTile(),
+                const FluidBackgroundTile(),
               ],
             ),
           ),
@@ -1116,6 +1117,23 @@ class CoverLightTile extends StatelessWidget {
         value: style,
         options: const {'mirror': '镜面', 'soft': '柔和多光'},
         onChanged: (v) => SettingsService.coverLightNotifier.value = v,
+      ),
+    ),
+  );
+}
+
+/// 我的页外观对象：流光背景开关（默认关）。
+class FluidBackgroundTile extends StatelessWidget {
+  const FluidBackgroundTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: SettingsService.fluidBackgroundNotifier,
+    builder: (context, enabled, _) => _Row(
+      title: '流光背景',
+      subtitle: enabled ? '播放页背景随封面取色流动' : '播放页使用纯色背景',
+      trailing: QSwitch(
+        value: enabled,
+        onChanged: (v) => SettingsService.fluidBackgroundNotifier.value = v,
       ),
     ),
   );
