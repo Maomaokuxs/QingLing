@@ -3096,27 +3096,19 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   top: coverY,
                   width: coverSize,
                   height: coverSize,
-                  child: GestureDetector(
+                  // 封面拖动优先：_TiltCover 独占手势，位移过阈值
+                  // 锁定倾斜（取消点击切歌词与横滑歌词），未过
+                  // 阈值松手才算点击。
+                  child: _TiltCover(
                     onTap: _onCoverTap,
-                    onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
-                    onVerticalDragEnd: (d) {
-                      if (_dragDy > 60 || (d.primaryVelocity ?? 0) > 350) {
-                        Navigator.pop(context);
-                      }
-                      _dragDy = 0;
-                    },
-                    // 封面图按大尺寸固定渲染、FittedBox 缩放，避免
-                    // 动画中尺寸逐帧变化触发封面重读闪烁。
-                    child: _TiltCover(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: FittedBox(
-                          fit: BoxFit.cover,
-                          child: QSongCover(
-                            song: song,
-                            size: bigSize,
-                            radius: 14,
-                          ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: FittedBox(
+                        fit: BoxFit.cover,
+                        child: QSongCover(
+                          song: song,
+                          size: bigSize,
+                          radius: 14,
                         ),
                       ),
                     ),
@@ -3501,9 +3493,29 @@ class _FluidPainter extends CustomPainter {
 /// 封面镜面倾斜：Listener 只听指针不进手势竞技场，不与点按
 /// 切歌词/横滑歌词冲突；拖动沿对角跟手倾斜，透明薄膜局部
 /// 反光随倾斜移动，松手弹性回正。
+/// 按下即赢下手势竞技场：封面上的拖动不被横滑歌词抢走，
+/// 点击改由 _TiltCover 按位移阈值手动判定。
+class _ImmediateRecognizer extends OneSequenceGestureRecognizer {
+  @override
+  void addPointer(PointerDownEvent event) {
+    startTrackingPointer(event.pointer);
+    resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {}
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
+
+  @override
+  String get debugDescription => 'tiltCoverImmediate';
+}
+
 class _TiltCover extends StatefulWidget {
-  const _TiltCover({required this.child});
+  const _TiltCover({required this.child, this.onTap});
   final Widget child;
+  final VoidCallback? onTap;
   @override
   State<_TiltCover> createState() => _TiltCoverState();
 }
@@ -3511,90 +3523,113 @@ class _TiltCover extends StatefulWidget {
 class _TiltCoverState extends State<_TiltCover> {
   Offset _tilt = Offset.zero;
   bool _down = false;
+  bool _dragLocked = false;
+  static const _tapThreshold = 12.0;
 
   // 固定光源：左上前方。视线 V=(0,0,1)，半角向量 h=normalize(L+V)。
   static const _light = (-0.45, -0.60, 0.66);
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      onPointerDown: (_) => setState(() => _down = true),
-      // 拖动 1:1 跟手：位移直接换算倾角，无平滑、无延迟；
-      // 倾斜轴与手指位移一致（抓住封面往哪拖、哪边朝向观者）。
-      onPointerMove: (e) => setState(() {
-        _tilt = Offset(
-          (_tilt.dx + e.delta.dx).clamp(-72.0, 72.0),
-          (_tilt.dy + e.delta.dy).clamp(-72.0, 72.0),
-        );
-      }),
-      onPointerUp: (_) => setState(() {
-        _down = false;
-        _tilt = Offset.zero;
-      }),
-      onPointerCancel: (_) => setState(() {
-        _down = false;
-        _tilt = Offset.zero;
-      }),
-      child: TweenAnimationBuilder<Offset>(
-        tween: Tween(end: _tilt),
-        // 按下时时长 0 立即跟手；松手才弹性回正。
-        duration: Duration(milliseconds: _down ? 0 : 520),
-        curve: Curves.elasticOut,
-        builder: (context, tilt, _) {
-          final rx = (tilt.dy / 327).clamp(-0.22, 0.22);
-          final ry = (-tilt.dx / 327).clamp(-0.22, 0.22);
-          // 法线 n=Rx(Ry(0,0,1))；镜面高光强度 pow(max(n·h,0),24)，
-          // 高光位置由反射向量 r=2(n·V)n-V 投影决定。
-          final nx = math.sin(ry);
-          final ny = -math.cos(ry) * math.sin(rx);
-          final nz = math.cos(ry) * math.cos(rx);
-          final hx = _light.$1, hy = _light.$2, hz = _light.$3 + 1;
-          final hl = math.sqrt(hx * hx + hy * hy + hz * hz);
-          final ndh = math.max(0.0, (nx * hx + ny * hy + nz * hz) / hl);
-          final spec = math.pow(ndh, 24).toDouble();
-          final rxv = 2 * nz * nx, ryv = 2 * nz * ny;
-          // 原版单束镜面反光：一道斜带，方向沿反射投影，
-          // 位置随投影移动，倾角越大反射越强；不用多束柔光。
-          final rl = math.sqrt(rxv * rxv + ryv * ryv);
-          final dx = rl < 0.01 ? 0.707 : rxv / rl;
-          final dy = rl < 0.01 ? 0.707 : ryv / rl;
-          final cx = (rxv * 1.6).clamp(-1.0, 1.0);
-          final cy = (ryv * 1.6).clamp(-1.0, 1.0);
-          final tiltAmt = math.min(1.0, rl / 0.44);
-          final bandAlpha = 0.04 + 0.34 * spec * (0.35 + 0.65 * tiltAmt);
-          return Transform(
-            alignment: Alignment.center,
-            transform: Matrix4.identity()
-              ..setEntry(3, 2, 0.0012)
-              ..rotateX(rx)
-              ..rotateY(ry),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                widget.child,
-                IgnorePointer(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment(cx - dx, cy - dy),
-                          end: Alignment(cx + dx, cy + dy),
-                          colors: [
-                            Colors.white.withValues(alpha: 0),
-                            Colors.white.withValues(alpha: bandAlpha),
-                            Colors.white.withValues(alpha: 0),
-                          ],
-                          stops: const [0.32, 0.5, 0.68],
+    return RawGestureDetector(
+      gestures: {
+        _ImmediateRecognizer:
+            GestureRecognizerFactoryWithHandlers<_ImmediateRecognizer>(
+              () => _ImmediateRecognizer(),
+              (_) {},
+            ),
+      },
+      child: Listener(
+        onPointerDown: (_) => setState(() {
+          _down = true;
+          _dragLocked = false;
+        }),
+        // 拖动 1:1 跟手：位移直接换算倾角，无平滑、无延迟；
+        // 倾斜轴与手指位移一致（抓住封面往哪拖、哪边朝向观者）。
+        // 位移过阈值锁定拖动倾斜，取消点击与横滑歌词。
+        onPointerMove: (e) => setState(() {
+          _tilt = Offset(
+            (_tilt.dx + e.delta.dx).clamp(-72.0, 72.0),
+            (_tilt.dy + e.delta.dy).clamp(-72.0, 72.0),
+          );
+          if (_tilt.distance > _tapThreshold) _dragLocked = true;
+        }),
+        onPointerUp: (_) {
+          final wasTap = !_dragLocked;
+          setState(() {
+            _down = false;
+            _dragLocked = false;
+            _tilt = Offset.zero;
+          });
+          // 未过阈值松手才算点击切歌词。
+          if (wasTap) widget.onTap?.call();
+        },
+        onPointerCancel: (_) => setState(() {
+          _down = false;
+          _dragLocked = false;
+          _tilt = Offset.zero;
+        }),
+        child: TweenAnimationBuilder<Offset>(
+          tween: Tween(end: _tilt),
+          // 按下时时长 0 立即跟手；松手才弹性回正。
+          duration: Duration(milliseconds: _down ? 0 : 520),
+          curve: Curves.elasticOut,
+          builder: (context, tilt, _) {
+            final rx = (tilt.dy / 327).clamp(-0.22, 0.22);
+            final ry = (-tilt.dx / 327).clamp(-0.22, 0.22);
+            // 法线 n=Rx(Ry(0,0,1))；镜面高光强度 pow(max(n·h,0),24)，
+            // 高光位置由反射向量 r=2(n·V)n-V 投影决定。
+            final nx = math.sin(ry);
+            final ny = -math.cos(ry) * math.sin(rx);
+            final nz = math.cos(ry) * math.cos(rx);
+            final hx = _light.$1, hy = _light.$2, hz = _light.$3 + 1;
+            final hl = math.sqrt(hx * hx + hy * hy + hz * hz);
+            final ndh = math.max(0.0, (nx * hx + ny * hy + nz * hz) / hl);
+            final spec = math.pow(ndh, 24).toDouble();
+            final rxv = 2 * nz * nx, ryv = 2 * nz * ny;
+            // 原版单束镜面反光：一道斜带，方向沿反射投影，
+            // 位置随投影移动，倾角越大反射越强；不用多束柔光。
+            final rl = math.sqrt(rxv * rxv + ryv * ryv);
+            final dx = rl < 0.01 ? 0.707 : rxv / rl;
+            final dy = rl < 0.01 ? 0.707 : ryv / rl;
+            final cx = (rxv * 1.6).clamp(-1.0, 1.0);
+            final cy = (ryv * 1.6).clamp(-1.0, 1.0);
+            final tiltAmt = math.min(1.0, rl / 0.44);
+            final bandAlpha = 0.04 + 0.34 * spec * (0.35 + 0.65 * tiltAmt);
+            return Transform(
+              alignment: Alignment.center,
+              transform: Matrix4.identity()
+                ..setEntry(3, 2, 0.0012)
+                ..rotateX(rx)
+                ..rotateY(ry),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  widget.child,
+                  IgnorePointer(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment(cx - dx, cy - dy),
+                            end: Alignment(cx + dx, cy + dy),
+                            colors: [
+                              Colors.white.withValues(alpha: 0),
+                              Colors.white.withValues(alpha: bandAlpha),
+                              Colors.white.withValues(alpha: 0),
+                            ],
+                            stops: const [0.32, 0.5, 0.68],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          );
-        },
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
