@@ -310,34 +310,46 @@ class _PrismShellState extends State<PrismShell>
                 final keyboard = MediaQuery.viewInsetsOf(context).bottom;
                 // 键盘超过 89 后搜索框贴键盘升起，播放行等量下沉。
                 final sink = math.max(0.0, keyboard - 89);
-                return AnimatedPositioned(
-                  duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutCubic,
-                  left: 12,
-                  right: 12,
-                  bottom: searching
-                      ? QTokens.dockBottomMargin - sink
-                      : MediaQuery.paddingOf(context).bottom +
-                            QTokens.dockBottomMargin,
-                  // 搜索时只露播放行：选项卡行整行裁切，
-                  // 蓝色高亮与胶囊进度不从底部边缘穿帮。
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    height: searching
-                        ? QTokens.dockPlayHeight
-                        : QTokens.dockCardHeightPlaying,
-                    child: ClipRect(
-                      // 只裁底部多出的选项卡行，左右/上方投影不切。
-                      clipper: const _DockBottomClipper(),
-                      child: OverflowBox(
-                        alignment: Alignment.topCenter,
-                        minHeight: QTokens.dockCardHeightPlaying,
-                        maxHeight: QTokens.dockCardHeightPlaying,
-                        child: child!,
+                return ValueListenableBuilder<double>(
+                  valueListenable: _playerExpandProgress,
+                  builder: (context, expand, _) {
+                    // 播放页展开时底栏被挤出屏底，收回时升回。
+                    final squeeze =
+                        expand *
+                        (QTokens.dockCardHeightPlaying +
+                            QTokens.dockBottomMargin +
+                            MediaQuery.paddingOf(context).bottom +
+                            24);
+                    return Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom:
+                          (searching
+                              ? QTokens.dockBottomMargin - sink
+                              : MediaQuery.paddingOf(context).bottom +
+                                    QTokens.dockBottomMargin) -
+                          squeeze,
+                      // 搜索时只露播放行：选项卡行整行裁切，
+                      // 蓝色高亮与胶囊进度不从底部边缘穿帮。
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        height: searching
+                            ? QTokens.dockPlayHeight
+                            : QTokens.dockCardHeightPlaying,
+                        child: ClipRect(
+                          // 只裁底部多出的选项卡行，左右/上方投影不切。
+                          clipper: const _DockBottomClipper(),
+                          child: OverflowBox(
+                            alignment: Alignment.topCenter,
+                            minHeight: QTokens.dockCardHeightPlaying,
+                            maxHeight: QTokens.dockCardHeightPlaying,
+                            child: child!,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 );
               },
               child: QFloatingNav(
@@ -497,6 +509,9 @@ void _push(BuildContext context, Widget page) =>
 /// 播放页从简约播放器处展开：起始矩形就是一体底栏的
 /// 播放行位置，向上长满全屏；收回时缩回简约播放器。
 /// 内容不缩放挤压，靠裁切矩形扩大露出。
+/// 播放页展开进度 0..1：底栏据此被挤出屏底，收回时升回。
+final ValueNotifier<double> _playerExpandProgress = ValueNotifier(0);
+
 /// 大封面与简约播放器小封面之间的飞行体：全程同一张封面
 /// 缩放移动，圆角随大小过渡，收回时缩回简约播放器。
 Widget _coverFlightShuttle(
@@ -549,34 +564,46 @@ class _PlayerExpandTransition extends StatelessWidget {
       animation: curved,
       builder: (context, child) {
         final v = curved.value.clamp(0.0, 1.0);
-        final t = QTokens.of(context);
-        // 整页一起收回简约播放器：页面整体缩小、下移向
-        // 播放行位置，圆角长出来，最后才淡出；展开反之。
-        // 大封面另有 Hero 飞回小封面，不只封面在动。
-        final scale = 0.82 + 0.18 * v;
-        final dy = (1 - v) * size.height * 0.62;
-        final miniCenterY = miniTop + QTokens.dockPlayHeight / 2;
+        // 底栏挤出：进度同步给外壳，底栏随展开沉出屏底。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_playerExpandProgress.value != v) {
+            _playerExpandProgress.value = v;
+          }
+        });
+        // 整页覆盖顶部：裁切矩形从简约播放器长满全屏，
+        // 页内整体缩放上移；封面另有 Hero 从简约播放器
+        // 左侧飞到中央放大。收回整页反向收回。
+        final from = Rect.fromLTWH(
+          12,
+          miniTop,
+          size.width - 24,
+          QTokens.dockPlayHeight,
+        );
+        final rect = Rect.lerp(from, Offset.zero & size, v)!;
         return Stack(
           children: [
-            Positioned.fill(
-              child: ColoredBox(color: t.page.withValues(alpha: v)),
-            ),
-            Positioned.fill(
-              child: Opacity(
-                opacity: (v / 0.35).clamp(0.0, 1.0),
-                child: Transform.translate(
-                  offset: Offset(0, dy),
-                  child: Transform.scale(
-                    scale: scale,
-                    alignment: Alignment(
-                      0,
-                      (miniCenterY / size.height) * 2 - 1,
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        QTokens.dockRadius * (1 - v),
+            Positioned.fromRect(
+              rect: rect,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(
+                  QTokens.dockRadius * (1 - v),
+                ),
+                child: OverflowBox(
+                  alignment: Alignment.bottomCenter,
+                  minWidth: size.width,
+                  maxWidth: size.width,
+                  minHeight: size.height,
+                  maxHeight: size.height,
+                  child: SizedBox(
+                    width: size.width,
+                    height: size.height,
+                    child: Transform.scale(
+                      scale: 0.92 + 0.08 * v,
+                      alignment: Alignment.bottomCenter,
+                      child: Opacity(
+                        opacity: (0.35 + 0.65 * v).clamp(0.0, 1.0),
+                        child: child,
                       ),
-                      child: child,
                     ),
                   ),
                 ),
