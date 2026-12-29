@@ -1216,16 +1216,47 @@ class _LibraryPageState extends State<_LibraryPage>
     );
   }
 
-  /// 搜索顶部标签行：歌曲/歌手/专辑/歌单切换，
+  /// 搜索顶部悬浮玻璃层：半透明 + 高斯模糊（与一体底栏
+  /// 同款）；列表视口裁切在标签栏下方，不穿到状态栏区域。
+  Widget _searchGlass(
+    QTokens t, {
+    required double radius,
+    required EdgeInsets padding,
+    required Widget child,
+  }) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: ColoredBox(
+            color: t.card.withValues(alpha: t.dark ? 0.72 : 0.78),
+            child: Padding(padding: padding, child: child),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 搜索顶部标签行：歌曲/歌手/专辑/歌单胶囊分段切换，
   /// 有输入时标签带命中数；切标签退出 drill 列表。
+  /// 悬浮在状态栏下方，列表在其下方滚动裁切。
   Widget _searchTabs(QTokens t, List<int?> counts) {
     const labels = ['歌曲', '歌手', '专辑', '歌单'];
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-      decoration: BoxDecoration(
-        color: t.card,
-        border: Border(bottom: BorderSide(color: t.divider)),
-      ),
+    return _searchGlass(
+      t,
+      radius: 26,
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
       child: Row(
         children: [
           for (var i = 0; i < labels.length; i++)
@@ -1265,12 +1296,10 @@ class _LibraryPageState extends State<_LibraryPage>
   /// drill 列表头：返回标签列表 + 标题/首数 + 播放全部
   /// （播放不退出搜索）。
   Widget _searchDrillHeader(QTokens t, String title, List<SongFile> songs) {
-    return Container(
+    return _searchGlass(
+      t,
+      radius: 22,
       padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
-      decoration: BoxDecoration(
-        color: t.card,
-        border: Border(bottom: BorderSide(color: t.divider)),
-      ),
       child: Row(
         children: [
           GestureDetector(
@@ -1545,32 +1574,38 @@ class _LibraryPageState extends State<_LibraryPage>
             Positioned.fill(
               child: Container(
                 color: t.card,
-                // 播放状态变化（点歌/切歌/暂停）刷新当前行高亮，
-                // 结果计算在监听外，不随进度通知重算。
-                child: ListenableBuilder(
-                  listenable: PlayerService.instance,
-                  builder: (context, _) => ListView(
-                    padding: EdgeInsets.fromLTRB(
-                      8,
-                      MediaQuery.paddingOf(context).top + 12 + headerHeight,
-                      8,
-                      barBottom + 84,
+                // 列表视口从标签栏下方开始并在此裁切：滚动时
+                // 歌曲不穿过标签栏、更不透到状态栏区域。
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    top: MediaQuery.paddingOf(context).top + 12 + headerHeight,
+                  ),
+                  // 播放状态变化（点歌/切歌/暂停）刷新当前行高亮，
+                  // 结果计算在监听外，不随进度通知重算。
+                  child: ListenableBuilder(
+                    listenable: PlayerService.instance,
+                    builder: (context, _) => ListView(
+                      padding: EdgeInsets.fromLTRB(8, 8, 8, barBottom + 84),
+                      children: tabChildren(),
                     ),
-                    children: tabChildren(),
                   ),
                 ),
               ),
             ),
+            // 标签栏悬浮在状态栏下方；列表视口在其下方裁切，
+            // 状态栏与标签栏区域不透歌曲。
             Positioned(
               top: MediaQuery.paddingOf(context).top + 12,
-              left: 0,
-              right: 0,
+              left: 12,
+              right: 12,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _searchTabs(t, counts),
-                  if (drillSongs != null)
+                  if (drillSongs != null) ...[
+                    const SizedBox(height: 8),
                     _searchDrillHeader(t, _searchDrillTitle ?? '', drillSongs),
+                  ],
                 ],
               ),
             ),
