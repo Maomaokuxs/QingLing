@@ -256,6 +256,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                             icon: QIcons.heart,
                             secondary: !fav,
                             bgOverride: fav ? t.danger : null,
+                            iconPopActive: fav,
                             fgOverride: fav ? Colors.white : null,
                             expand: true,
                             onTap: () async {

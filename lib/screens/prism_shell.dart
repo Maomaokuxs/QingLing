@@ -2600,10 +2600,15 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                           2,
                                           4,
                                         ),
-                                        child: Icon(
-                                          QIcons.heart,
-                                          size: 26,
-                                          color: fav ? t.danger : t.muted,
+                                        child: QPress(
+                                          child: QPopOnChange(
+                                            active: fav,
+                                            child: Icon(
+                                              QIcons.heart,
+                                              size: 26,
+                                              color: fav ? t.danger : t.muted,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -3171,43 +3176,46 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Semantics(
-          button: true,
-          label: '播放模式：${player.mode.label}，点按切换',
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: player.cycleMode,
-            child: SizedBox(
-              width: 56,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    modeIcon,
-                    size: 24,
-                    color: modeActive ? t.primary : t.muted,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    player.mode.shortLabel,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
+        QPress(
+          child: Semantics(
+            button: true,
+            label: '播放模式：${player.mode.label}，点按切换',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: player.cycleMode,
+              child: SizedBox(
+                width: 56,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      modeIcon,
+                      size: 24,
                       color: modeActive ? t.primary : t.muted,
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 2),
+                    Text(
+                      player.mode.shortLabel,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: modeActive ? t.primary : t.muted,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-        IconButton(
-          iconSize: 30,
-          onPressed: player.skipToPrevious,
-          icon: Icon(QIcons.previous, color: t.text),
+        QPress(
+          child: IconButton(
+            iconSize: 30,
+            onPressed: player.skipToPrevious,
+            icon: Icon(QIcons.previous, color: t.text),
+          ),
         ),
-        prism.ElasticPress(
-          maxPull: 0,
+        QPress(
           child: GestureDetector(
             onTap: player.toggle,
             behavior: HitTestBehavior.opaque,
@@ -3233,34 +3241,38 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             ),
           ),
         ),
-        IconButton(
-          iconSize: 30,
-          onPressed: player.skipToNext,
-          icon: Icon(QIcons.next, color: t.text),
+        QPress(
+          child: IconButton(
+            iconSize: 30,
+            onPressed: player.skipToNext,
+            icon: Icon(QIcons.next, color: t.text),
+          ),
         ),
         // 音乐列表（播放队列）：原循环位。
-        Semantics(
-          button: true,
-          label: '播放队列',
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => showPlayQueueSheet(context),
-            child: SizedBox(
-              width: 56,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(QIcons.queue, size: 24, color: t.muted),
-                  const SizedBox(height: 2),
-                  Text(
-                    '队列',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: t.muted,
+        QPress(
+          child: Semantics(
+            button: true,
+            label: '播放队列',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => showPlayQueueSheet(context),
+              child: SizedBox(
+                width: 56,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(QIcons.queue, size: 24, color: t.muted),
+                    const SizedBox(height: 2),
+                    Text(
+                      '队列',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: t.muted,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

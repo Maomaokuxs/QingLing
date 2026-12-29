@@ -230,6 +230,50 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
   }
 }
 
+/// 状态翻转膨大：active 变 true 时弹性放大过冲回弹（收藏心形），
+/// 变 false 时轻缩再回正（取消收藏）。只做 transform 缩放，
+/// 不改布局尺寸，周边控件不跳。
+class QPopOnChange extends StatefulWidget {
+  const QPopOnChange({super.key, required this.active, required this.child});
+  final bool active;
+  final Widget child;
+
+  @override
+  State<QPopOnChange> createState() => _QPopOnChangeState();
+}
+
+class _QPopOnChangeState extends State<QPopOnChange> {
+  double _scale = 1;
+  bool _returning = false;
+
+  @override
+  void didUpdateWidget(QPopOnChange old) {
+    super.didUpdateWidget(old);
+    if (old.active != widget.active) {
+      _returning = false;
+      _scale = widget.active ? 1.45 : 0.78;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedScale(
+      scale: _scale,
+      duration: Duration(milliseconds: _returning ? 420 : 140),
+      curve: _returning ? Curves.elasticOut : Curves.easeOut,
+      onEnd: () {
+        if (!_returning && _scale != 1 && mounted) {
+          setState(() {
+            _returning = true;
+            _scale = 1;
+          });
+        }
+      },
+      child: widget.child,
+    );
+  }
+}
+
 /// 按压阴影：模糊圆角矩形挖掉按键内部，阴影只露在边缘外，
 /// 不透过透明按键在内部形成灰底。
 class _QPressShadowPainter extends CustomPainter {
@@ -1082,6 +1126,7 @@ class QButton extends StatelessWidget {
     this.bgOverride,
     this.fgOverride,
     this.compact = false,
+    this.iconPopActive,
   });
   final String label;
   final VoidCallback? onTap;
@@ -1101,6 +1146,9 @@ class QButton extends StatelessWidget {
 
   /// 行尾小胶囊档（设置行「设置/查看/清除」）。
   final bool compact;
+
+  /// 非 null 时图标随该状态翻转膨大/轻缩（收藏心形）。
+  final bool? iconPopActive;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -1132,7 +1180,12 @@ class QButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: iconSize, color: fg),
+                iconPopActive == null
+                    ? Icon(icon, size: iconSize, color: fg)
+                    : QPopOnChange(
+                        active: iconPopActive!,
+                        child: Icon(icon, size: iconSize, color: fg),
+                      ),
                 SizedBox(width: iconSize > 18 ? 9 : 7),
               ],
               Flexible(
