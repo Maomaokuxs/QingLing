@@ -122,4 +122,12 @@ void main() {
       expect(saved.mode, PlayMode.sequential);
     });
   });
+
+  group('搜索点歌插入落点', () {
+    test('当前曲之后一位，队列空为 0，末尾之后不越界', () {
+      expect(PlayerService.insertAfterCurrentTarget(current: 2, length: 5), 3);
+      expect(PlayerService.insertAfterCurrentTarget(current: -1, length: 0), 0);
+      expect(PlayerService.insertAfterCurrentTarget(current: 4, length: 5), 5);
+    });
+  });
 }

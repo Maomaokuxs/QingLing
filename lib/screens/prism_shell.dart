@@ -1219,23 +1219,18 @@ class _LibraryPageState extends State<_LibraryPage>
     );
   }
 
-  Widget _searchSongRow(
-    QTokens t,
-    SongFile s,
-    List<SongFile> queue,
-    int index,
-  ) {
+  Widget _searchSongRow(QTokens t, SongFile s) {
     final player = PlayerService.instance;
     final isCurrent = player.current?.path == s.path;
     return QPress(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () async {
-          // 点歌不退出搜索：留在搜索页继续找，播放照常，
-          // 底部播放行可直接暂停/切歌。
+          // 点歌不退出搜索：插入当前播放之后并立即播放，
+          // 不清空原队列，播完接着原队列后面的歌。
           await _recordSearch(_query);
           try {
-            await player.playQueue(queue, index);
+            await player.insertAndPlay(s);
           } catch (_) {
             if (mounted) qSnack(context, '无法播放这首歌');
           }
@@ -1634,7 +1629,7 @@ class _LibraryPageState extends State<_LibraryPage>
         }
         return [
           for (var i = 0; i < drillSongs.length; i++)
-            _searchSongRow(t, drillSongs[i], drillSongs, i),
+            _searchSongRow(t, drillSongs[i]),
         ];
       }
       switch (_searchTab) {
@@ -1685,7 +1680,7 @@ class _LibraryPageState extends State<_LibraryPage>
             }
             return [
               for (var i = 0; i < results.songs.length; i++)
-                _searchSongRow(t, results.songs[i], results.songs, i),
+                _searchSongRow(t, results.songs[i]),
             ];
           }
           // 空输入歌曲标签：最近搜索 + 收藏快捷。
@@ -1757,7 +1752,7 @@ class _LibraryPageState extends State<_LibraryPage>
             if (favorites.isNotEmpty) ...[
               _searchSectionTitle(t, '我喜欢'),
               for (var i = 0; i < favorites.length && i < 20; i++)
-                _searchSongRow(t, favorites[i], favorites, i),
+                _searchSongRow(t, favorites[i]),
             ],
             if (_recentSearches.isEmpty && favorites.isEmpty)
               SizedBox(

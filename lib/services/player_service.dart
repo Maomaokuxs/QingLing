@@ -534,6 +534,56 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     return from < current ? current : current + 1;
   }
 
+  /// 搜索点歌的落点：当前曲之后一位；队列空为 0。
+  static int insertAfterCurrentTarget({
+    required int current,
+    required int length,
+  }) => length <= 0 ? 0 : (current + 1).clamp(0, length);
+
+  /// 搜索点歌：插入当前播放之后并立即播放，不清空原队列，
+  /// 播完接着原队列后面的歌。已在队列里的挪到当前之后
+  /// 不重复插入；点的就是当前曲则从头播。单曲循环下
+  /// 手动点歌即切回顺序，免得插入的歌一直循环。
+  Future<void> insertAndPlay(SongFile song) async {
+    if (_queue.isEmpty) {
+      await playQueue([song], 0);
+      return;
+    }
+    if (current?.path == song.path) {
+      await jumpTo(_index);
+      return;
+    }
+    if (_mode == PlayMode.repeatOne) {
+      _mode = PlayMode.sequential;
+      try {
+        await _applyMode();
+      } catch (e) {
+        AppLog.warn('player insertAndPlay mode failed', e);
+      }
+    }
+    final existing = _queue.indexWhere((s) => s.path == song.path);
+    if (existing >= 0) {
+      final target = playNextTarget(current: _index, from: existing);
+      if (target != null) await moveInQueue(existing, target);
+      await jumpTo(_index + 1);
+      return;
+    }
+    final target = insertAfterCurrentTarget(
+      current: _index,
+      length: _queue.length,
+    );
+    final list = List<SongFile>.of(_queue)..insert(target, song);
+    _queue = List.unmodifiable(list);
+    notifyListeners();
+    try {
+      await _player.insertAudioSource(target, AudioSource.file(song.path));
+    } catch (e) {
+      AppLog.warn('player insertAndPlay insert failed', e);
+      rethrow;
+    }
+    await jumpTo(target);
+  }
+
   /// 跳到队列第 [i] 首从头播放（点当前曲即重播）。
   Future<void> jumpTo(int i) async {
     if (i < 0 || i >= _queue.length) return;
