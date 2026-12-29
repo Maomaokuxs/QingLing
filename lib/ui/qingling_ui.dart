@@ -1582,10 +1582,10 @@ class _CapsuleMotion {
   }
 
   Animatable<double> animatable(AnimationController controller) {
-    // 距离越远速度越快：1 格约 530ms、2 格 640ms、3 格 750ms，
-    // 单位速度随距离上升，不按距离等比拉长。
+    // 标签页同款速度，距离越远速度越快：1 格 500ms、
+    // 2 格 600ms、3 格 700ms，不按距离等比拉长。
     final dist = (to - from).abs();
-    controller.duration = Duration(milliseconds: (420 + 110 * dist).round());
+    controller.duration = Duration(milliseconds: (400 + 100 * dist).round());
     return Tween<double>(
       begin: from,
       end: to,
@@ -1608,8 +1608,9 @@ class _CapsuleMotion {
 }
 
 /// 顶部标签胶囊：与底栏 QFloatingNav 同款 Q 弹滑动——
-/// 相邻切换 520ms 轻微过冲，跨项每遇阻挡标签形变一次，
-/// 抵达边缘按轮廓变形不穿透；点按走 ElasticPress 膨大。
+/// 相邻切换 500ms 轻微过冲，跨项每遇阻挡标签形变一次，
+/// 抵达边缘外缘钉住轮廓不穿透、宽度不向中间缩；
+/// 点按走 ElasticPress 膨大。
 /// 曲库顶部（歌曲/专辑/艺术家/歌单）与搜索顶部共用。
 class QElasticTabs extends StatefulWidget {
   const QElasticTabs({
@@ -1685,28 +1686,38 @@ class _QElasticTabsState extends State<QElasticTabs>
                 animation: _pos,
                 builder: (context, _) {
                   final pos = _pos.value;
-                  final maxLeft = itemW * (widget.labels.length - 1);
-                  // 受阻拉伸：前缘先探、后缘滞后，高度略变薄。
+                  final totalW = itemW * widget.labels.length;
+                  // 受阻两端外拉：左→右时右端向右拉、左端
+                  // 向左压（右→左镜像），前缘拉得多、后缘
+                  // 压得少，高度略变薄；不是只拉前缘一头。
                   final stretch = _motion.stretch(pos, _capsule.value);
-                  var left =
-                      itemW * pos - (_motion.dir < 0 ? itemW * stretch : 0);
-                  var width = itemW * (1 + stretch);
+                  final lead = itemW * stretch * 0.65;
+                  final trail = itemW * stretch * 0.35;
+                  var width = itemW + lead + trail;
+                  var left = _motion.dir < 0
+                      ? itemW * pos - lead
+                      : itemW * pos - trail;
                   var bulge = -stretch * 16;
                   var leftRadius = 999.0;
                   var rightRadius = 999.0;
+                  // 撞边缘过冲：外缘钉住容器边，宽度只增
+                  // 不减（向内侧让），两头不向中间缩；
+                  // 纵向略鼓、贴边圆角按轮廓收。
                   if (pos > widget.labels.length - 1) {
-                    final excess = (left - maxLeft) / itemW;
-                    width = itemW * (1 - excess * 0.9);
-                    left = maxLeft + itemW - width;
+                    final excess = pos - (widget.labels.length - 1);
+                    width += itemW * excess * 0.9;
                     bulge = excess * 10;
                     rightRadius = 999 - excess * 2200;
                   } else if (pos < 0) {
-                    final excess = -left / itemW;
-                    width = itemW * (1 - excess * 0.9);
-                    left = 0;
+                    final excess = -pos;
+                    width += itemW * excess * 0.9;
                     bulge = excess * 10;
                     leftRadius = 999 - excess * 2200;
                   }
+                  // 外拉或过冲越过容器边时整宽平移回边内，
+                  // 保宽不缩、不穿透底栏/标签行轮廓。
+                  if (left < 0) left = 0;
+                  if (left + width > totalW) left = totalW - width;
                   return Positioned(
                     left: left,
                     top: widget.capsuleVerticalInset - bulge,
