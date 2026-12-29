@@ -273,7 +273,9 @@ class _PrismShellState extends State<PrismShell> {
             Positioned(
               left: 12,
               right: 12,
-              bottom: QTokens.dockBottomMargin,
+              bottom:
+                  MediaQuery.paddingOf(context).bottom +
+                  QTokens.dockBottomMargin,
               child: QFloatingNav(
                 index: _tab,
                 header: QMiniPlayer(coordinator: coordinator),
@@ -317,19 +319,26 @@ class _KeepAlivePageState extends State<_KeepAlivePage>
   }
 }
 
-/// 一体底栏底部遮挡量：卡高 + 底边距，再留 14 间隙。
+/// 一体底栏底部遮挡量：系统底部安全区 + 卡高 + 底边距，再留 14 间隙。
 /// 曲库列表留白、字母索引下界、定位按钮位置与定位落点
 /// （播放条上方两首）共用，高度只认 QTokens 一处。
-const _playingDockInset =
-    QTokens.dockCardHeightPlaying + QTokens.dockBottomMargin + 14;
-const _idleDockInset =
-    QTokens.dockCardHeightIdle + QTokens.dockBottomMargin + 14;
+double _playingDockInset(BuildContext context) =>
+    MediaQuery.paddingOf(context).bottom +
+    QTokens.dockCardHeightPlaying +
+    QTokens.dockBottomMargin +
+    14;
+double _idleDockInset(BuildContext context) =>
+    MediaQuery.paddingOf(context).bottom +
+    QTokens.dockCardHeightIdle +
+    QTokens.dockBottomMargin +
+    14;
 
 /// 三页列表底部留白：遮挡量再加 12，确保最后一项能滚到
 /// 一体底栏上方完整露出。
-double _pageBottomInset() => PlayerService.instance.current == null
-    ? _idleDockInset + 12
-    : _playingDockInset + 12;
+double _pageBottomInset(BuildContext context) =>
+    PlayerService.instance.current == null
+    ? _idleDockInset(context) + 12
+    : _playingDockInset(context) + 12;
 
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
@@ -584,7 +593,7 @@ class _LibraryPageState extends State<_LibraryPage>
     final pos = _scroll.position;
     // 行底距未被一体底栏遮住的视口下沿两行高；头尾钳制。
     final rowTopInViewport =
-        pos.viewportDimension - _playingDockInset - _rowHeight * 3;
+        pos.viewportDimension - _playingDockInset(context) - _rowHeight * 3;
     final target = (i * _rowHeight - rowTopInViewport).clamp(
       0.0,
       pos.maxScrollExtent,
@@ -822,7 +831,7 @@ class _LibraryPageState extends State<_LibraryPage>
                   onTap: _createPlaylist,
                   icon: _DrawerGlyph(t: t, kind: 'add'),
                 ),
-                SizedBox(height: _playingDockInset),
+                SizedBox(height: _playingDockInset(context)),
               ],
             ),
           ),
@@ -1002,8 +1011,8 @@ class _LibraryPageState extends State<_LibraryPage>
                                         controller: _scroll,
                                         padding: EdgeInsets.only(
                                           bottom: player.current == null
-                                              ? _idleDockInset
-                                              : _playingDockInset,
+                                              ? _idleDockInset(context)
+                                              : _playingDockInset(context),
                                         ),
                                         itemCount: songs.length + 1,
                                         itemBuilder: (ctx, i) {
@@ -1177,8 +1186,8 @@ class _LibraryPageState extends State<_LibraryPage>
                               right: 0,
                               top: 0,
                               bottom: player.current == null
-                                  ? _idleDockInset
-                                  : _playingDockInset,
+                                  ? _idleDockInset(context)
+                                  : _playingDockInset(context),
                               width: 44,
                               child: LayoutBuilder(
                                 builder: (context, constraints) {
@@ -1351,8 +1360,8 @@ class _LibraryPageState extends State<_LibraryPage>
                               right: 48,
                               bottom:
                                   (player.current == null
-                                      ? _idleDockInset
-                                      : _playingDockInset) +
+                                      ? _idleDockInset(context)
+                                      : _playingDockInset(context)) +
                                   12 +
                                   (_locateVisible(songs) ? 64 : 0),
                               child: _roundButton(
@@ -1370,7 +1379,7 @@ class _LibraryPageState extends State<_LibraryPage>
                             if (_locateVisible(songs))
                               Positioned(
                                 right: 48,
-                                bottom: _playingDockInset + 12,
+                                bottom: _playingDockInset(context) + 12,
                                 child: _roundButton(
                                   t,
                                   icon: QIcons.locate,
@@ -1425,7 +1434,7 @@ class _OrganizePage extends StatelessWidget {
         20,
         MediaQuery.paddingOf(context).top + 20,
         20,
-        _pageBottomInset(),
+        _pageBottomInset(context),
       ),
       children: [
         const QPageTitle('整理'),
@@ -1817,7 +1826,7 @@ class _MinePage extends StatelessWidget {
         20,
         MediaQuery.paddingOf(context).top + 20,
         20,
-        _pageBottomInset(),
+        _pageBottomInset(context),
       ),
       children: [
         const QPageTitle('我的'),
