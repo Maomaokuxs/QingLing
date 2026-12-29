@@ -830,7 +830,8 @@ internal class ScanChannel(private val activity: Activity) {
     }
 
     /// 封面/歌词检测：内嵌封面 via MediaMetadataRetriever(FD)；
-    /// 同目录同名 .lrc 是否被 MediaStore 索引。跑在后台线程。
+    /// 同目录同名歌词文件（.ttml/.yrc/.lrc/.ass/.srt 等）是否存在。
+    /// 跑在后台线程。
     private fun mediaTags(id: Long, path: String, result: MethodChannel.Result) {
         metadataExecutor.execute {
             try {
@@ -861,16 +862,20 @@ internal class ScanChannel(private val activity: Activity) {
         try {
             val dot = path.lastIndexOf('.')
             val base = if (dot > 0) path.substring(0, dot) else path
-            val lrcPath = "$base.lrc"
-            val uri = MediaStore.Files.getContentUri("external")
-            activity.contentResolver.query(
-                uri,
-                arrayOf(MediaStore.Files.FileColumns._ID),
-                "${MediaStore.Files.FileColumns.DATA} = ?",
-                arrayOf(lrcPath),
-                null
-            )?.use {
-                hasLyrics = it.count > 0
+            hasLyrics = lyricExtPriority.keys.any { ext ->
+                File("$base.$ext").isFile || File("$base.${ext.uppercase()}").isFile
+            }
+            if (!hasLyrics) {
+                val uri = MediaStore.Files.getContentUri("external")
+                activity.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.Files.FileColumns._ID),
+                    "${MediaStore.Files.FileColumns.DATA} = ?",
+                    arrayOf("$base.lrc"),
+                    null
+                )?.use {
+                    hasLyrics = it.count > 0
+                }
             }
         } catch (_: Exception) { }
         return mapOf("hasCover" to hasCover, "hasLyrics" to hasLyrics)
@@ -989,8 +994,9 @@ internal class ScanChannel(private val activity: Activity) {
     }
 
 
-    /// 歌词文本：同目录同名 .lrc 优先，其次内嵌歌词
-    /// （MP3 ID3 USLT / FLAC Vorbis LYRICS / M4A ©lyr）。
+    /// 歌词文本：同目录歌词文件优先（逐字格式 TTML/YRC 在前，
+    /// 其次 LRC/QRC/KRC 明文/ASS/SRT），其次内嵌歌词
+    /// （MP3 ID3 SYLT/USLT、FLAC/Ogg Vorbis 多键、M4A ©lyr）。
     /// 无歌词返回 null。跑在后台线程，日志不记歌词内容。
     private fun lyricsText(id: Long, path: String, result: MethodChannel.Result) {
         metadataExecutor.execute {
@@ -1015,25 +1021,50 @@ internal class ScanChannel(private val activity: Activity) {
         return 0
     }
 
+    /// 旁挂歌词扩展名优先级：逐字格式优先于整行格式。
+    private val lyricExtPriority = mapOf(
+        "ttml" to 50, "yrc" to 40, "lrc" to 30, "qrc" to 25,
+        "krc" to 20, "ass" to 15, "ssa" to 15, "srt" to 10,
+    )
+
+    /// 内容嗅探：加密的 QRC/KRC 等二进制不算歌词，继续找下一份。
+    private fun looksLikeLyrics(ext: String, text: String): Boolean {
+        if (text.isBlank()) return false
+        val head = text.take(4096)
+        return when (ext) {
+            "ttml" -> head.contains("<tt") || head.contains("<p ")
+            "yrc", "qrc", "krc" -> Regex("""\[\d+,\d+\]""").containsMatchIn(head)
+            "ass", "ssa" -> head.contains("Dialogue:")
+            "srt" -> head.contains("-->")
+            else -> true
+        }
+    }
+
     private fun doLyricsText(id: Long, path: String): String? {
-        // 1. 同目录 .lrc：先同名，再模糊匹配（音频名带 _320k/_假无损
-        // 等后缀、歌词名与音频名符号差异如 & 与 _，归一后互为前缀）。
+        // 1. 同目录歌词文件：先同名（按格式优先级），再模糊匹配
+        // （音频名带 _320k/_假无损等后缀、歌词名与音频名符号差异
+        // 如 & 与 _，归一后互为前缀）。
         try {
             val audio = File(path)
             val dir = audio.parentFile
             val base = audio.nameWithoutExtension
-            val exact = listOf(File(dir, "$base.lrc"), File(dir, "$base.LRC"))
+            val exact = lyricExtPriority.keys
+                .flatMap { ext -> listOf(File(dir, "$base.$ext"), File(dir, "$base.${ext.uppercase()}")) }
             val fuzzy = dir?.listFiles()
-                ?.filter { it.isFile && it.extension.equals("lrc", true) }
-                ?.map { it to lrcMatchScore(base, it.nameWithoutExtension) }
-                ?.filter { it.second > 0 }
+                ?.filter { it.isFile && lyricExtPriority.containsKey(it.extension.lowercase()) }
+                ?.map {
+                    it to (lrcMatchScore(base, it.nameWithoutExtension) * 100 +
+                        (lyricExtPriority[it.extension.lowercase()] ?: 0))
+                }
+                ?.filter { it.second > 100 }
                 ?.sortedByDescending { it.second }
                 ?.map { it.first }
                 ?: emptyList()
             for (f in exact + fuzzy) {
-                if (f.isFile && f.length() in 1..2_000_000) {
+                if (f.isFile && f.length() in 1..4_000_000) {
                     val text = try { decodeLyricsText(f.readBytes()) } catch (_: Exception) { null }
-                    if (!text.isNullOrBlank()) return text
+                    if (text != null &&
+                        looksLikeLyrics(f.extension.lowercase(), text)) return text
                 }
             }
         } catch (_: Exception) { }
@@ -1067,8 +1098,72 @@ internal class ScanChannel(private val activity: Activity) {
         return f.inputStream().use { it.readNBytes(max) }
     }
 
+
+    /// ID3 SYLT 同步歌词转增强型 LRC 逐字文本。
+    /// 帧：编码1 + 语言3 + 时间格式1(2=毫秒) + 内容类型1 +
+    /// 描述符(终止符结尾)，其后重复「文本(终止符) + 4字节时间」。
+    private fun syltToEnhancedLrc(b: ByteArray, start: Int, end: Int): String? {
+        if (end - start < 7) return null
+        val enc = b[start].toInt() and 0xFF
+        val timeFormat = b[start + 4].toInt() and 0xFF
+        if (timeFormat != 2) return null
+        val cs = when (enc) {
+            0 -> Charsets.ISO_8859_1
+            1 -> Charsets.UTF_16
+            2 -> Charsets.UTF_16BE
+            else -> Charsets.UTF_8
+        }
+        val wide = enc == 1 || enc == 2
+        fun termEnd(from: Int): Int {
+            var i = from
+            if (wide) {
+                while (i + 1 < end && !(b[i].toInt() == 0 && b[i + 1].toInt() == 0)) i += 2
+                return i
+            }
+            while (i < end && b[i].toInt() != 0) i++
+            return i
+        }
+        var pos = termEnd(start + 6) + if (wide) 2 else 1
+        fun stamp(ms: Int): String {
+            val m = ms / 60000
+            val s = (ms % 60000) / 1000
+            val f = ms % 1000
+            return "%02d:%02d.%03d".format(m, s, f)
+        }
+        val out = StringBuilder()
+        var lineStart = -1
+        while (pos < end) {
+            val te = termEnd(pos)
+            if (te + (if (wide) 2 else 1) + 4 > end) break
+            val rawText = String(b, pos, te - pos, cs)
+            val tPos = te + if (wide) 2 else 1
+            val ms = ((b[tPos].toInt() and 0xFF) shl 24) or
+                ((b[tPos + 1].toInt() and 0xFF) shl 16) or
+                ((b[tPos + 2].toInt() and 0xFF) shl 8) or
+                (b[tPos + 3].toInt() and 0xFF)
+            pos = tPos + 4
+            // 文本内换行分行：换行前属当前行，之后另起一行。
+            val parts = rawText.split('\n')
+            for ((pi, part) in parts.withIndex()) {
+                val seg = part.trim('\r')
+                if (pi > 0) {
+                    if (lineStart >= 0) out.append('\n')
+                    lineStart = -1
+                }
+                if (seg.isEmpty()) continue
+                if (lineStart < 0) {
+                    lineStart = ms
+                    out.append('[').append(stamp(ms)).append(']')
+                }
+                out.append('<').append(stamp(ms)).append('>').append(seg)
+            }
+        }
+        val text = out.toString().trim()
+        return if (text.isBlank()) null else text
+    }
+
     private fun embeddedLyrics(b: ByteArray): String? {
-        // MP3 ID3v2 USLT
+        // MP3 ID3v2：SYLT 逐字优先，其次 USLT 整行
         if (b.size > 10 && b[0] == 'I'.code.toByte() && b[1] == 'D'.code.toByte() &&
             b[2] == '3'.code.toByte()) {
             val major = b[3].toInt() and 0xFF
@@ -1076,6 +1171,8 @@ internal class ScanChannel(private val activity: Activity) {
                 ((b[7].toInt() and 0x7F) shl 14) or
                 ((b[8].toInt() and 0x7F) shl 7) or (b[9].toInt() and 0x7F)
             var pos = 10
+            var uslt: String? = null
+            var sylt: String? = null
             val end = minOf(b.size, 10 + tagSize)
             while (pos + 10 <= end) {
                 val frameId = String(b, pos, 4, Charsets.ISO_8859_1)
@@ -1114,15 +1211,19 @@ internal class ScanChannel(private val activity: Activity) {
                         }
                         val text = String(b, start, frameEnd - start, cs)
                             .trim('\u0000', ' ', '\n', '\r')
-                        if (text.isNotBlank()) return text
+                        if (text.isNotBlank() && uslt == null) uslt = text
                     }
+                }
+                if (frameId == "SYLT" && frameSize > 6 && sylt == null) {
+                    sylt = syltToEnhancedLrc(b, pos + 10, pos + 10 + frameSize)
                 }
                 pos += 10 + frameSize
             }
-            return null
+            return sylt ?: uslt
         }
-        // FLAC Vorbis comment LYRICS
+        // FLAC Vorbis comment：SYNCEDLYRICS 优先，其次 LYRICS/UNSYNCEDLYRICS
         if (b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "fLaC") {
+            val found = mutableMapOf<String, String>()
             var pos = 4
             while (pos + 4 <= b.size) {
                 val last = (b[pos].toInt() and 0x80) != 0
@@ -1150,10 +1251,12 @@ internal class ScanChannel(private val activity: Activity) {
                             val entry = String(b, p, l, Charsets.UTF_8)
                             p += l
                             val eq = entry.indexOf('=')
-                            if (eq > 0 && entry.substring(0, eq)
-                                    .equals("LYRICS", ignoreCase = true)) {
-                                val text = entry.substring(eq + 1).trim()
-                                if (text.isNotBlank()) return text
+                            if (eq > 0) {
+                                val key = entry.substring(0, eq).uppercase()
+                                if (key in setOf("SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS")) {
+                                    val text = entry.substring(eq + 1).trim()
+                                    if (text.isNotBlank()) found.putIfAbsent(key, text)
+                                }
                             }
                         }
                     }
@@ -1161,7 +1264,49 @@ internal class ScanChannel(private val activity: Activity) {
                 if (last) break
                 pos = dataStart + len
             }
-            return null
+            return found["SYNCEDLYRICS"] ?: found["LYRICS"] ?: found["UNSYNCEDLYRICS"]
+        }
+        // Ogg/Opus Vorbis comment（粗扫 OpusTags / \x03vorbis 标记）
+        run {
+            val markers = listOf(
+                "OpusTags".toByteArray(Charsets.ISO_8859_1),
+                byteArrayOf(3) + "vorbis".toByteArray(Charsets.ISO_8859_1),
+            )
+            for (marker in markers) {
+                val idx = indexOfBytes(b, marker)
+                if (idx < 0) continue
+                var p = idx + marker.size
+                fun le32(): Int? {
+                    if (p + 4 > b.size) return null
+                    val v = (b[p].toInt() and 0xFF) or
+                        ((b[p + 1].toInt() and 0xFF) shl 8) or
+                        ((b[p + 2].toInt() and 0xFF) shl 16) or
+                        ((b[p + 3].toInt() and 0xFF) shl 24)
+                    p += 4; return v
+                }
+                val vendorLen = le32() ?: continue
+                if (vendorLen < 0 || p + vendorLen > b.size) continue
+                p += vendorLen
+                val count = le32() ?: continue
+                if (count < 0 || count > 10000) continue
+                val found = mutableMapOf<String, String>()
+                repeat(count) {
+                    val l = le32() ?: return@repeat
+                    if (l < 0 || p + l > b.size) return@repeat
+                    val entry = String(b, p, l, Charsets.UTF_8)
+                    p += l
+                    val eq = entry.indexOf('=')
+                    if (eq > 0) {
+                        val key = entry.substring(0, eq).uppercase()
+                        if (key in setOf("SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS")) {
+                            val text = entry.substring(eq + 1).trim()
+                            if (text.isNotBlank()) found.putIfAbsent(key, text)
+                        }
+                    }
+                }
+                val hit = found["SYNCEDLYRICS"] ?: found["LYRICS"] ?: found["UNSYNCEDLYRICS"]
+                if (hit != null) return hit
+            }
         }
         // M4A ©lyr atom（粗扫标记，取 data 原子文本）
         val marker = byteArrayOf(0xA9.toByte(), 'l'.code.toByte(),
