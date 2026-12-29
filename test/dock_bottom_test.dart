@@ -222,7 +222,7 @@ void main() {
     expect(find.text('未在播放'), findsOneWidget);
   });
 
-  testWidgets('底栏胶囊跨项阻力形变且撞边缘压扁恢复', (tester) async {
+  testWidgets('底栏胶囊跨项阻力形变与标签页同款', (tester) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -256,11 +256,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(capsuleWidth(), greaterThan(itemW));
-    // 抵达右边缘时撞边压扁，宽度小于一格。
+    // 抵达右边缘不额外停顿压扁，宽度回到一格附近。
     for (var i = 0; i < 25; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(capsuleWidth(), lessThan(itemW));
+    expect(capsuleWidth(), closeTo(itemW, itemW * 0.06));
     await tester.pumpAndSettle();
     expect(capsuleWidth(), closeTo(itemW, 0.01));
   });

@@ -1914,11 +1914,12 @@ class _QFloatingNavState extends State<QFloatingNav>
                               builder: (context, _) {
                                 final pos = _pos.value;
                                 final maxLeft = itemW * (_items.length - 1);
-                                // 受阻拉伸与标签页同款，底栏格更宽、
-                                // 胶囊色更淡，形变略放大才看得清：
-                                // 前缘先探、后缘滞后，高度略变薄。
-                                final stretch =
-                                    _motion.stretch(pos, _capsule.value) * 1.25;
+                                // 直接用标签页同款阻力形变，不放大、
+                                // 不加额外停顿，速度全程不受阻挡影响。
+                                final stretch = _motion.stretch(
+                                  pos,
+                                  _capsule.value,
+                                );
                                 var left =
                                     itemW * pos -
                                     (_motion.dir < 0 ? itemW * stretch : 0);
@@ -1938,29 +1939,6 @@ class _QFloatingNavState extends State<QFloatingNav>
                                   left = 0;
                                   bulge = excess * 12;
                                   leftRadius = 999 - excess * 2200;
-                                }
-                                // 撞边缘变形保留并加强：抵达两端项时
-                                // 横向压扁、纵向微胀、贴边圆角收平，
-                                // 随后恢复，不穿透底栏边缘。
-                                final progress = _capsule.value;
-                                final atEdge =
-                                    widget.index == 0 ||
-                                    widget.index == _items.length - 1;
-                                if (atEdge && progress > 0.8 && progress < 1) {
-                                  final squash =
-                                      math.sin(
-                                        (progress - 0.8) / 0.2 * math.pi,
-                                      ) *
-                                      0.10;
-                                  width *= 1 - squash;
-                                  if (widget.index == _items.length - 1) {
-                                    left = maxLeft + itemW - width;
-                                    rightRadius = 999 - squash * 5200;
-                                  } else {
-                                    left = 0;
-                                    leftRadius = 999 - squash * 5200;
-                                  }
-                                  bulge += squash * 42;
                                 }
                                 return Positioned(
                                   left: left,
