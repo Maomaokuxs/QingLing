@@ -499,6 +499,13 @@ void _push(BuildContext context, Widget page) =>
 /// 播放页从简约播放器处展开：起始矩形就是一体底栏的
 /// 播放行位置，向上长满全屏；收回时缩回简约播放器。
 /// 内容不缩放挤压，靠裁切矩形扩大露出。
+/// 展开/收回曲线：整页与封面 Hero 共用同一组，避免封面
+/// 先到、整页后到（或反过来）收尾错位。收回用
+/// easeInOutCubic：起步与落回简约播放器都缓，末段
+/// 不再仓促消失；此前 easeInCubic 前半程就收掉大半。
+const _playerExpandCurve = Curves.easeOutCubic;
+const _playerRetractCurve = Curves.easeInOutCubic;
+
 /// 大封面与简约播放器小封面之间的飞行体：全程同一张封面
 /// 缩放移动，圆角随大小过渡，收回时缩回简约播放器。
 Widget _coverFlightShuttle(
@@ -540,8 +547,8 @@ class _PlayerExpandTransition extends StatefulWidget {
 class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
   late final CurvedAnimation curved = CurvedAnimation(
     parent: widget.animation,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
+    curve: _playerExpandCurve,
+    reverseCurve: _playerRetractCurve,
   );
 
   @override
@@ -618,7 +625,7 @@ class _PlayerRoute extends PageRouteBuilder<void> {
   _PlayerRoute({required super.pageBuilder})
     : super(
         transitionDuration: const Duration(milliseconds: 420),
-        reverseTransitionDuration: const Duration(milliseconds: 340),
+        reverseTransitionDuration: const Duration(milliseconds: 480),
         transitionsBuilder: (_, animation, _, child) =>
             _PlayerExpandTransition(animation: animation, child: child),
       );
@@ -4040,6 +4047,8 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
                   Hero(
                     tag: 'qingling-player-cover',
                     flightShuttleBuilder: _coverFlightShuttle,
+                    curve: _playerExpandCurve,
+                    reverseCurve: _playerRetractCurve,
                     child: QSongCover(song: s, size: 46),
                   )
                 else
@@ -5108,6 +5117,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   child: Hero(
                     tag: 'qingling-player-cover',
                     flightShuttleBuilder: _coverFlightShuttle,
+                    curve: _playerExpandCurve,
+                    reverseCurve: _playerRetractCurve,
                     child: _TiltCover(
                       onTap: _onCoverTap,
                       child: ClipRRect(
