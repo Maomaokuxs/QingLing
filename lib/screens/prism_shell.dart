@@ -3413,7 +3413,13 @@ class _FluidBackgroundState extends State<_FluidBackground>
             n++;
           }
         }
-        return Color.fromARGB(255, r ~/ n, g ~/ n, b ~/ n);
+        final avgColor = Color.fromARGB(255, r ~/ n, g ~/ n, b ~/ n);
+        // 象限平均会把颜色洗灰：提饱和、压亮度，流体才看得出取色。
+        final hsl = HSLColor.fromColor(avgColor);
+        return hsl
+            .withSaturation((hsl.saturation * 1.7 + 0.18).clamp(0.35, 1.0))
+            .withLightness(hsl.lightness.clamp(0.32, 0.62))
+            .toColor();
       }
 
       final colors = [
@@ -3467,7 +3473,15 @@ class _FluidPainter extends CustomPainter {
   final bool dark;
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = base);
+    // 底色先染一层主色，整页立刻能看出封面色调。
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..color = Color.alphaBlend(
+          colors[0].withValues(alpha: dark ? 0.38 : 0.30),
+          base,
+        ),
+    );
     final centers = [
       Offset(size.width * (0.18 + 0.10 * phase), size.height * 0.16),
       Offset(size.width * (0.86 - 0.08 * phase), size.height * 0.30),
@@ -3477,10 +3491,16 @@ class _FluidPainter extends CustomPainter {
     for (var i = 0; i < 4; i++) {
       final r = size.width * 0.62;
       final paint = Paint()
-        ..shader = ui.Gradient.radial(centers[i], r, [
-          colors[i].withValues(alpha: dark ? 0.34 : 0.30),
-          colors[i].withValues(alpha: 0),
-        ]);
+        ..shader = ui.Gradient.radial(
+          centers[i],
+          r,
+          [
+            colors[i].withValues(alpha: dark ? 0.62 : 0.58),
+            colors[i].withValues(alpha: 0.22),
+            colors[i].withValues(alpha: 0),
+          ],
+          [0.0, 0.55, 1.0],
+        );
       canvas.drawCircle(centers[i], r, paint);
     }
   }
