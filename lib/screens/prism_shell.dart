@@ -494,19 +494,79 @@ double _pageBottomInset(BuildContext context) =>
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, QSlidePageRoute(builder: (_) => page));
 
-/// 播放页进入自下而上滑入，收回向下退出。
+/// 播放页从简约播放器处展开：起始矩形就是一体底栏的
+/// 播放行位置，向上长满全屏；收回时缩回简约播放器。
+/// 内容不缩放挤压，靠裁切矩形扩大露出。
+class _PlayerExpandTransition extends StatelessWidget {
+  const _PlayerExpandTransition({required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    // 简约播放器矩形：底栏卡左右各留 12，播放行在卡上部。
+    final miniTop =
+        size.height -
+        safeBottom -
+        QTokens.dockBottomMargin -
+        QTokens.dockCardHeightPlaying;
+    final from = Rect.fromLTWH(
+      12,
+      miniTop,
+      size.width - 24,
+      QTokens.dockPlayHeight,
+    );
+    final to = Offset.zero & size;
+    return AnimatedBuilder(
+      animation: curved,
+      builder: (context, child) {
+        final v = curved.value.clamp(0.0, 1.0);
+        final rect = Rect.lerp(from, to, v)!;
+        return Stack(
+          children: [
+            Positioned.fromRect(
+              rect: rect,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(
+                  QTokens.dockRadius * (1 - v),
+                ),
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  minWidth: size.width,
+                  maxWidth: size.width,
+                  minHeight: size.height,
+                  maxHeight: size.height,
+                  child: SizedBox(
+                    width: size.width,
+                    height: size.height,
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// 播放页从简约播放器处展开，收回缩回原处。
 class _PlayerRoute extends PageRouteBuilder<void> {
   _PlayerRoute({required super.pageBuilder})
     : super(
-        transitionDuration: const Duration(milliseconds: 380),
-        reverseTransitionDuration: const Duration(milliseconds: 320),
-        transitionsBuilder: (_, animation, _, child) => SlideTransition(
-          position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
-              .animate(
-                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-              ),
-          child: child,
-        ),
+        transitionDuration: const Duration(milliseconds: 420),
+        reverseTransitionDuration: const Duration(milliseconds: 340),
+        transitionsBuilder: (_, animation, _, child) =>
+            _PlayerExpandTransition(animation: animation, child: child),
       );
 
   // 播放页自下而上盖住底层，不驱动底层堆叠左移，
