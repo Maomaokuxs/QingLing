@@ -2108,13 +2108,14 @@ class _LibraryPageState extends State<_LibraryPage>
                                             key: ValueKey(s.path),
                                             height: _rowHeight,
                                             // 高亮左右边距相等：左侧距
-                                            // 屏边 12，右侧以筛选字母列
-                                            // 为标准、距字母列 12（列宽
-                                            // 44+12），右缘不透过字母列，
-                                            // 左侧不紧贴边缘。
+                                            // 屏边 12，右侧以筛选字母
+                                            // 字形为标准、距字形约 12。
+                                            // 字母列容器宽 44，字形居中
+                                            // 左缘距屏右约 36，故右距
+                                            // 48；不透过字母列。
                                             margin: const EdgeInsets.only(
                                               left: 12,
-                                              right: 56,
+                                              right: 48,
                                             ),
                                             // 无分割线：靠行距留白区分，选中态保留浅底
                                             decoration: BoxDecoration(
