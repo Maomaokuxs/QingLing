@@ -79,7 +79,9 @@ class QIcons {
   static const add = MingCuteFilledConst.add;
   static const album = MingCuteFilledConst.album;
   static const artist = MingCuteFilledConst.user_3;
-  static const dragHandle = MingCuteFilledConst.rows_3;
+  // 队列拖拽手柄选 A 细线版（Regular），不用 Filled 粗版；
+  // 全应用图标实心口径的唯一例外。
+  static const dragHandle = MingCuteRegularConst.rows_3;
 }
 
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
