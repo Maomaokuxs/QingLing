@@ -222,7 +222,7 @@ void main() {
     expect(find.text('未在播放'), findsOneWidget);
   });
 
-  testWidgets('底栏胶囊跨项阻力形变与标签页同款', (tester) async {
+  testWidgets('底栏直接套标签栏胶囊急停水撞边界', (tester) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -238,30 +238,35 @@ void main() {
       ),
     );
     await tester.pump();
-    double capsuleWidth() => tester
-        .widget<Positioned>(
-          find
-              .descendant(
-                of: find.byType(QFloatingNav),
-                matching: find.byType(Positioned),
-              )
-              .first,
-        )
-        .width!;
+    Positioned capsule() => tester.widget<Positioned>(
+      find
+          .descendant(
+            of: find.byType(QFloatingNav),
+            matching: find.byType(Positioned),
+          )
+          .first,
+    );
     const itemW = (390 - 20) / 3;
-    expect(capsuleWidth(), closeTo(itemW, 0.01));
+    expect(capsule().width, closeTo(itemW, 0.01));
     await tester.tap(find.text('我的'));
-    // 经过中间「整理」时受阻拉伸，宽度超过一格。
+    // 加速经过中间「整理」时不变形、不拉长尾巴。
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(capsuleWidth(), greaterThan(itemW));
-    // 抵达右边缘不额外停顿压扁，宽度回到一格附近。
-    for (var i = 0; i < 25; i++) {
+    expect(capsule().width, closeTo(itemW, 0.01));
+    expect(capsule().top, 7);
+    // 急停撞右边界：前缘钉住右端，横向收窄、纵向膨大。
+    for (var i = 0; i < 18; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(capsuleWidth(), closeTo(itemW, itemW * 0.06));
+    final hit = capsule();
+    expect(hit.width, lessThan(itemW));
+    expect(hit.left! + hit.width!, closeTo(370, 0.01));
+    expect(hit.top, lessThan(7));
+    // 一次惯性后恢复一格宽落位。
     await tester.pumpAndSettle();
-    expect(capsuleWidth(), closeTo(itemW, 0.01));
+    expect(capsule().width, closeTo(itemW, 0.01));
+    expect(capsule().left, closeTo(itemW * 2, 0.01));
+    expect(capsule().top, 7);
   });
 }

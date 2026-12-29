@@ -51,12 +51,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('歌单'));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(index, 3);
-    // 跨项挤过中间标签时胶囊受阻拉伸，宽度超过一格。
-    await tester.pump(const Duration(milliseconds: 280));
-    final capsule = tester.widget<Positioned>(
+    Positioned capsule() => tester.widget<Positioned>(
       find
           .descendant(
             of: find.byType(QElasticTabs),
@@ -64,7 +59,10 @@ void main() {
           )
           .first,
     );
-    expect(capsule.width, greaterThan(390 / 4));
+
+    await tester.tap(find.text('歌单'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(index, 3);
     expect(find.text('内容 3'), findsOneWidget);
     // 动画中途内容未完全不透明，滑入淡入在进行。
     final opacity = tester.widget<Opacity>(
@@ -76,7 +74,21 @@ void main() {
           .first,
     );
     expect(opacity.opacity, lessThan(1));
+    // 加速行进中不变形、不拉长尾巴，保持一格宽。
+    await tester.pump(const Duration(milliseconds: 280));
+    expect(capsule().width, closeTo(800 / 4, 0.01));
+    expect(capsule().top, 0);
+    // 急停撞到右边界：前缘钉住右端，横向收窄、纵向膨大。
+    await tester.pump(const Duration(milliseconds: 180));
+    final hit = capsule();
+    expect(hit.width, lessThan(800 / 4));
+    expect(hit.left! + hit.width!, closeTo(800, 0.01));
+    expect(hit.top, lessThan(0));
     await tester.pumpAndSettle();
+    // 一次惯性后恢复一格宽落位，不反复抖动。
+    expect(capsule().width, closeTo(800 / 4, 0.01));
+    expect(capsule().left, closeTo(800 / 4 * 3, 0.01));
+    expect(capsule().top, 0);
     final settled = tester.widget<Opacity>(
       find
           .descendant(

@@ -1561,57 +1561,41 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
   }
 }
 
-/// 胶囊阻力运动（参考 Flutter 原生标签/底栏指示器）：
-/// 速度不被阻挡影响——单段曲线匀速滑向目标，距离越远
-/// 运动越快（时长只随距离小幅增加）；中途每经过一个
-/// 阻挡标签，胶囊拉伸变薄形变一次，挤过即恢复。
+/// 标签栏胶囊运动，底栏直接套用同一套：
+/// 行进时加速且不变形、不拉长尾巴；到达后只过冲一次，
+/// 像水撞到边界那样前缘停住、横向收窄、纵向膨大，
+/// 随后恢复落位，不反复抖动。
 class _CapsuleMotion {
   _CapsuleMotion(this.from, this.to);
   final double from;
   final double to;
   double get dir => (to - from).sign;
 
-  /// 中途阻挡标签位置：起终点之间的每个整数项。
-  List<double> get blockers {
-    final lo = math.min(from, to).ceil();
-    final hi = math.max(from, to).floor();
-    return [
-      for (var i = lo; i <= hi; i++)
-        if (i != from.round() && i != to.round()) i.toDouble(),
-    ];
-  }
-
   Animatable<double> animatable(AnimationController controller) {
-    // 标签页同款速度，距离越远速度越快：1 格 500ms、
+    // 标签栏速度，距离越远运动越快：1 格 500ms、
     // 2 格 600ms、3 格 700ms，不按距离等比拉长。
+    // 曲线前段加速、末段只过冲一次，惯性只出现在急停时。
     final dist = (to - from).abs();
     controller.duration = Duration(milliseconds: (400 + 100 * dist).round());
     return Tween<double>(
       begin: from,
       end: to,
-    ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
+    ).chain(CurveTween(curve: const Cubic(0.55, 0, 0.25, 1.3)));
   }
 
-  /// 当前拉伸量：每靠近一个阻挡标签形变一次（峰值 0.22），
-  /// 离开即恢复；相邻无阻挡只轻微拉伸；静止为 0。
-  double stretch(double pos, double progress) {
-    if (progress <= 0 || progress >= 1 || from == to) return 0;
-    final bs = blockers;
-    if (bs.isEmpty) return 0.06 * math.sin(math.pi * progress);
-    var peak = 0.0;
-    for (final b in bs) {
-      final d = (pos - b) / 0.30;
-      peak = math.max(peak, math.exp(-d * d));
-    }
-    return 0.22 * peak;
+  /// 已越过目标的距离（格）：未到达为 0，急停过冲时为正，
+  /// 回落到目标后归零。形变只由它驱动，行进中不变形。
+  double overshoot(double pos) {
+    if (dir > 0) return math.max(0, pos - to);
+    if (dir < 0) return math.max(0, to - pos);
+    return 0;
   }
 }
 
-/// 顶部标签胶囊：与底栏 QFloatingNav 同款 Q 弹滑动——
-/// 相邻切换 500ms 轻微过冲，跨项每遇阻挡标签形变一次，
-/// 抵达边缘外缘钉住轮廓不穿透、宽度不向中间缩；
-/// 点按走 ElasticPress 膨大。
-/// 曲库顶部（歌曲/专辑/艺术家/歌单）与搜索顶部共用。
+/// 标签栏胶囊：底栏 QFloatingNav 直接共用这一套运动。
+/// 加速行进不变形，急停时一次惯性压缩；撞到左右边界时
+/// 前缘钉住边界、两头向中间收并纵向膨大，不穿透轮廓。
+/// 曲库顶部、搜索顶部与底栏共用；点按走 ElasticPress 膨大。
 class QElasticTabs extends StatefulWidget {
   const QElasticTabs({
     super.key,
@@ -1635,8 +1619,7 @@ class QElasticTabs extends StatefulWidget {
   final double capsuleVerticalInset;
 
   /// 自定义每项内容（底栏图标加文字）；空则纯文字标签。
-  /// 底栏与顶部标签共用同一套胶囊运动代码，碰中间标签
-  /// 只形变、不卡住、不减速。
+  /// 底栏直接套标签栏同一套胶囊运动，不另做一套。
   final Widget Function(BuildContext context, int index, bool selected)?
   itemBuilder;
 
@@ -1686,38 +1669,25 @@ class _QElasticTabsState extends State<QElasticTabs>
                 animation: _pos,
                 builder: (context, _) {
                   final pos = _pos.value;
-                  final totalW = itemW * widget.labels.length;
-                  // 受阻两端外拉：左→右时右端向右拉、左端
-                  // 向左压（右→左镜像），前缘拉得多、后缘
-                  // 压得少，高度略变薄；不是只拉前缘一头。
-                  final stretch = _motion.stretch(pos, _capsule.value);
-                  final lead = itemW * stretch * 0.65;
-                  final trail = itemW * stretch * 0.35;
-                  var width = itemW + lead + trail;
-                  var left = _motion.dir < 0
-                      ? itemW * pos - lead
-                      : itemW * pos - trail;
-                  var bulge = -stretch * 16;
-                  var leftRadius = 999.0;
-                  var rightRadius = 999.0;
-                  // 撞边缘过冲：外缘钉住容器边，宽度只增
-                  // 不减（向内侧让），两头不向中间缩；
-                  // 纵向略鼓、贴边圆角按轮廓收。
-                  if (pos > widget.labels.length - 1) {
-                    final excess = pos - (widget.labels.length - 1);
-                    width += itemW * excess * 0.9;
-                    bulge = excess * 10;
-                    rightRadius = 999 - excess * 2200;
-                  } else if (pos < 0) {
-                    final excess = -pos;
-                    width += itemW * excess * 0.9;
-                    bulge = excess * 10;
-                    leftRadius = 999 - excess * 2200;
-                  }
-                  // 外拉或过冲越过容器边时整宽平移回边内，
-                  // 保宽不缩、不穿透底栏/标签行轮廓。
-                  if (left < 0) left = 0;
-                  if (left + width > totalW) left = totalW - width;
+                  // 行进中保持一格宽，不拉尾巴；只有急停
+                  // 过冲后才压缩一次。压缩时前缘钉在目标
+                  // 前缘——目标在最左/最右时即钉住边界，
+                  // 尾端向中间收，纵向膨大，前缘略压平，
+                  // 像水撞到边界；回落即恢复，不再抖动。
+                  final overshoot = _motion.overshoot(pos);
+                  final shrink = math.min(0.18, overshoot * 2.6);
+                  final width = itemW * (1 - shrink);
+                  final left = overshoot == 0
+                      ? itemW * pos
+                      : _motion.dir > 0
+                      ? itemW * (_motion.to + 1) - width
+                      : itemW * _motion.to;
+                  final capsuleH =
+                      widget.height - widget.capsuleVerticalInset * 2;
+                  final bulge = capsuleH * 0.10 * (shrink / 0.18);
+                  final frontRadius = 999 - 985 * (shrink / 0.18);
+                  final leftRadius = _motion.dir < 0 ? frontRadius : 999.0;
+                  final rightRadius = _motion.dir > 0 ? frontRadius : 999.0;
                   return Positioned(
                     left: left,
                     top: widget.capsuleVerticalInset - bulge,
@@ -1891,8 +1861,7 @@ class QFloatingNav extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ?header,
-                // 底栏直接共用通用标签页 QElasticTabs：
-                // 同一套胶囊运动，碰中间标签只形变不卡住。
+                // 底栏直接套标签栏 QElasticTabs，同一套运动。
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: QElasticTabs(
