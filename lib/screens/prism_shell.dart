@@ -32,6 +32,7 @@ import '../widgets/service_error_text.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
 import 'about_screen.dart';
+import 'album_artist_screen.dart';
 import 'dir_stats_screen.dart';
 import 'home_screen.dart';
 import 'lrc_dedup_screen.dart';
@@ -990,6 +991,40 @@ class _LibraryPageState extends State<_LibraryPage>
                         ? _DrawerGlyph(t: t, kind: 'heart')
                         : null,
                   ),
+                item(
+                  name: '专辑',
+                  candidates: const [],
+                  coverKey: 'albums',
+                  selected: false,
+                  onTap: () {
+                    _setDrawer(false);
+                    _push(
+                      context,
+                      AlbumArtistScreen(
+                        isAlbum: true,
+                        songs: widget.coordinator.allSongs,
+                      ),
+                    );
+                  },
+                  icon: _DrawerGlyph(t: t, kind: 'album'),
+                ),
+                item(
+                  name: '艺术家',
+                  candidates: const [],
+                  coverKey: 'artists',
+                  selected: false,
+                  onTap: () {
+                    _setDrawer(false);
+                    _push(
+                      context,
+                      AlbumArtistScreen(
+                        isAlbum: false,
+                        songs: widget.coordinator.allSongs,
+                      ),
+                    );
+                  },
+                  icon: _DrawerGlyph(t: t, kind: 'artist'),
+                ),
                 item(
                   name: '新建歌单',
                   candidates: const [],
@@ -2072,6 +2107,15 @@ class _LibraryPageState extends State<_LibraryPage>
                                           child: Container(
                                             key: ValueKey(s.path),
                                             height: _rowHeight,
+                                            // 高亮左右边距相等：左侧距
+                                            // 屏边 12，右侧以筛选字母列
+                                            // 为标准、距字母列 12（列宽
+                                            // 44+12），右缘不透过字母列，
+                                            // 左侧不紧贴边缘。
+                                            margin: const EdgeInsets.only(
+                                              left: 12,
+                                              right: 56,
+                                            ),
                                             // 无分割线：靠行距留白区分，选中态保留浅底
                                             decoration: BoxDecoration(
                                               color: isCurrent
@@ -2106,12 +2150,11 @@ class _LibraryPageState extends State<_LibraryPage>
                                                         .onOpenDecisionGroup,
                                                   ),
                                               child: Padding(
-                                                // 右侧留索引栏空间
                                                 padding:
                                                     const EdgeInsets.fromLTRB(
-                                                      20,
                                                       8,
-                                                      48,
+                                                      8,
+                                                      4,
                                                       8,
                                                     ),
                                                 child: Row(
@@ -4346,6 +4389,8 @@ class _DrawerGlyph extends StatelessWidget {
             color: Color(0xFFFF4D6D),
           ),
           'add' => Icon(QIcons.add, size: 36, color: t.primary),
+          'album' => Icon(QIcons.album, size: 36, color: t.primary),
+          'artist' => Icon(QIcons.artist, size: 36, color: t.primary),
           _ => CustomPaint(size: const Size(42, 42), painter: _DiscPainter(t)),
         },
       ),

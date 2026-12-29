@@ -76,6 +76,8 @@ class QIcons {
   static const queue = MingCuteFilledConst.playlist;
   static const playlist = MingCuteFilledConst.playlist;
   static const add = MingCuteFilledConst.add;
+  static const album = MingCuteFilledConst.album;
+  static const artist = MingCuteFilledConst.user_3;
   static const dragHandle = MingCuteFilledConst.rows_3;
 }
 
