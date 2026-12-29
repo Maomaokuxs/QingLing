@@ -290,11 +290,14 @@ class _QPressShadowPainter extends CustomPainter {
       const Radius.circular(QTokens.rowRadius),
     );
     canvas.saveLayer(rect.inflate(48), Paint());
+    // 阴影与行同心、不向下偏移：我的页等行嵌在白卡内，
+    // 下偏会让阴影堆在卡内底部留白里，与卡片自身底影叠成
+    // 一条过重的底影；同心时四边均匀只露一圈。
     canvas.drawRRect(
-      rrect.shift(Offset(0, 6 * glow)).inflate(-2),
+      rrect.inflate(-2),
       Paint()
-        ..color = const Color(0xFF444444).withValues(alpha: 0.18 * glow)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 18 * glow),
+        ..color = const Color(0xFF444444).withValues(alpha: 0.16 * glow)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 16 * glow),
     );
     canvas.drawRRect(rrect, Paint()..blendMode = BlendMode.clear);
     canvas.restore();
@@ -464,6 +467,8 @@ class QSlidePageRoute<T> extends PageRouteBuilder<T> {
                 translation: Offset(dx, 0),
                 child: Stack(
                   fit: StackFit.expand,
+                  // 投影落在页外左侧的旧页上，不能被本页裁掉。
+                  clipBehavior: Clip.none,
                   children: [
                     child!,
                     // 被新页盖住时变暗，堆叠层次分明。
@@ -473,17 +478,25 @@ class QSlidePageRoute<T> extends PageRouteBuilder<T> {
                           alpha: 0.18 * stack.value,
                         ),
                       ),
-                    // 滑入页左缘投影，与下层分开。
-                    if (enter.value < 1)
-                      const Positioned(
-                        left: 0,
+                    // 滑入页左缘投影：投在页外左侧旧页上，
+                    // 靠页缘最深、向左淡出；旧实现画在页内左缘，
+                    // 成了一条压在新页上的深带，底部尤其明显。
+                    // 透明度随滑入进度长，页未进屏时不在右缘留痕。
+                    if (enter.value > 0 && enter.value < 1)
+                      Positioned(
+                        left: -24,
                         top: 0,
                         bottom: 0,
                         width: 24,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
-                              colors: [Colors.black26, Colors.transparent],
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(
+                                  alpha: 0.22 * enter.value,
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -1541,6 +1554,233 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// 顶部标签胶囊：与底栏 QFloatingNav 同款 Q 弹滑动——
+/// 相邻切换 520ms 轻微过冲，跨项 760ms 中间停一次不抖动，
+/// 抵达边缘按轮廓变形不穿透；点按走 ElasticPress 膨大。
+/// 曲库顶部（歌曲/专辑/艺术家/歌单）与搜索顶部共用。
+class QElasticTabs extends StatefulWidget {
+  const QElasticTabs({
+    super.key,
+    required this.labels,
+    required this.index,
+    required this.onChanged,
+    required this.capsuleColor,
+    this.height = 38,
+    this.fontSize = 14,
+  });
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> onChanged;
+  final Color capsuleColor;
+  final double height;
+  final double fontSize;
+
+  @override
+  State<QElasticTabs> createState() => _QElasticTabsState();
+}
+
+class _QElasticTabsState extends State<QElasticTabs>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _capsule = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 760),
+  );
+  late Animation<double> _pos = AlwaysStoppedAnimation(widget.index.toDouble());
+
+  @override
+  void didUpdateWidget(QElasticTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index == widget.index) return;
+    final from = _pos.value;
+    final to = widget.index.toDouble();
+    final Animatable<double> animatable;
+    if ((to - from).abs() >= 1.5) {
+      // 跨项中间停一次：停在中间标签上，不抖动两次。
+      final mid = ((from + to) / 2).roundToDouble();
+      _capsule.duration = const Duration(milliseconds: 760);
+      animatable = TweenSequence<double>([
+        TweenSequenceItem(
+          tween: Tween<double>(
+            begin: from,
+            end: mid,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)),
+          weight: 42,
+        ),
+        TweenSequenceItem(tween: ConstantTween<double>(mid), weight: 16),
+        TweenSequenceItem(
+          tween: Tween<double>(
+            begin: mid,
+            end: to,
+          ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1))),
+          weight: 42,
+        ),
+      ]);
+    } else {
+      _capsule.duration = const Duration(milliseconds: 520);
+      animatable = Tween<double>(
+        begin: from,
+        end: to,
+      ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
+    }
+    _pos = animatable.animate(_capsule);
+    _capsule.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _capsule.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return SizedBox(
+      height: widget.height,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final itemW = constraints.maxWidth / widget.labels.length;
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              AnimatedBuilder(
+                animation: _pos,
+                builder: (context, _) {
+                  final pos = _pos.value;
+                  final maxLeft = itemW * (widget.labels.length - 1);
+                  var left = itemW * pos;
+                  var width = itemW;
+                  var bulge = 0.0;
+                  var leftRadius = 999.0;
+                  var rightRadius = 999.0;
+                  if (left > maxLeft) {
+                    final excess = (left - maxLeft) / itemW;
+                    width = itemW * (1 - excess * 0.9);
+                    left = maxLeft + itemW - width;
+                    bulge = excess * 10;
+                    rightRadius = 999 - excess * 2200;
+                  } else if (left < 0) {
+                    final excess = -left / itemW;
+                    width = itemW * (1 - excess * 0.9);
+                    left = 0;
+                    bulge = excess * 10;
+                    leftRadius = 999 - excess * 2200;
+                  }
+                  return Positioned(
+                    left: left,
+                    top: -bulge,
+                    bottom: -bulge,
+                    width: width,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: widget.capsuleColor,
+                        borderRadius: BorderRadius.horizontal(
+                          left: Radius.circular(leftRadius.clamp(10.0, 999.0)),
+                          right: Radius.circular(
+                            rightRadius.clamp(10.0, 999.0),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              Row(
+                children: [
+                  for (var i = 0; i < widget.labels.length; i++)
+                    Expanded(
+                      child: prism.ElasticPress(
+                        maxPull: 0,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => widget.onChanged(i),
+                          child: Container(
+                            height: widget.height,
+                            alignment: Alignment.center,
+                            child: Text(
+                              widget.labels[i],
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: widget.fontSize,
+                                fontWeight: FontWeight.w800,
+                                color: i == widget.index ? t.primary : t.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 标签内容切换动画：新内容按标签顺序方向滑入并淡入
+/// （向右切从右侧来、向左切从左侧来），只动新内容，
+/// 不保留旧内容，避免双列表共用滚动控制器等问题。
+class QTabContentTransition extends StatefulWidget {
+  const QTabContentTransition({
+    super.key,
+    required this.switchKey,
+    required this.direction,
+    required this.child,
+  });
+  final Object switchKey;
+
+  /// 1 向右切（新内容从右侧滑入），-1 向左切。
+  final int direction;
+  final Widget child;
+
+  @override
+  State<QTabContentTransition> createState() => _QTabContentTransitionState();
+}
+
+class _QTabContentTransitionState extends State<QTabContentTransition>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 340),
+    value: 1,
+  );
+
+  @override
+  void didUpdateWidget(QTabContentTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.switchKey != widget.switchKey) {
+      _c.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (context, child) {
+        final v = Curves.easeOutCubic.transform(_c.value);
+        return Opacity(
+          opacity: v,
+          child: FractionalTranslation(
+            translation: Offset((1 - v) * 0.055 * widget.direction, 0),
+            child: child,
+          ),
+        );
+      },
+      child: widget.child,
     );
   }
 }
