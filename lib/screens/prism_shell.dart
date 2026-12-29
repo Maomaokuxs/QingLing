@@ -371,7 +371,7 @@ class _LibraryPageState extends State<_LibraryPage>
 
   /// 歌单抽屉：自上而下贯通，藏在曲库层下方，曲库整页
   /// 右滑时曲库层右移露出，交界左侧阴影让抽屉视觉上低于曲库。
-  static const _drawerWidth = 118.0;
+  static const _drawerWidth = 104.0;
   double _drawerOffset = 0;
   bool _drawerSnap = false;
   bool get _drawerOpen => _drawerOffset > _drawerWidth / 2;
@@ -721,61 +721,53 @@ class _LibraryPageState extends State<_LibraryPage>
       VoidCallback? onLongPress,
       Widget? icon,
     }) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: QPress(
-          child: AnimatedScale(
-            scale: selected ? 1.04 : 1.0,
-            duration: const Duration(milliseconds: 450),
-            curve: Curves.elasticOut,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 320),
-              curve: Curves.easeOutCubic,
-              margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
-              decoration: BoxDecoration(
-                gradient: selected
-                    ? LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [t.card, t.accentSofter],
-                      )
-                    : null,
-                color: selected ? null : Colors.transparent,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: selected
-                    ? [
-                        BoxShadow(
-                          color: t.primary.withValues(alpha: 0.18),
-                          blurRadius: 18,
-                          offset: const Offset(0, 8),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Column(
-                children: [
-                  icon ??
-                      _DrawerCover(
-                        candidates: candidates,
-                        coverKey: coverKey,
-                        active: _drawerOffset > 0,
-                      ),
-                  const SizedBox(height: 7),
-                  Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: selected ? t.primary : t.text,
-                    ),
+      return Center(
+        child: SizedBox(
+          width: 88,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            onLongPress: onLongPress,
+            child: QPress(
+              child: AnimatedScale(
+                scale: selected ? 1.04 : 1.0,
+                duration: const Duration(milliseconds: 450),
+                curve: Curves.elasticOut,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOutCubic,
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 5,
                   ),
-                ],
+                  padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
+                  decoration: BoxDecoration(
+                    color: selected ? t.card : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    children: [
+                      icon ??
+                          _DrawerCover(
+                            candidates: candidates,
+                            coverKey: coverKey,
+                            active: _drawerOffset > 0,
+                          ),
+                      const SizedBox(height: 7),
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: selected ? t.primary : t.text,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -3083,19 +3075,8 @@ class _DrawerGlyph extends StatelessWidget {
       width: 72,
       height: 72,
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [t.card, t.accentSofter],
-        ),
+        color: t.accentSofter,
         borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: t.primary.withValues(alpha: 0.14),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
       ),
       child: Center(
         child: switch (kind) {
@@ -3119,11 +3100,7 @@ class _DiscPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width / 2, size.height / 2);
     final r = size.width / 2;
-    final disc = Paint()
-      ..shader = SweepGradient(
-        colors: [t.primary, t.accentSoft, t.primary],
-      ).createShader(Rect.fromCircle(center: c, radius: r));
-    canvas.drawCircle(c, r, disc);
+    canvas.drawCircle(c, r, Paint()..color = t.primary);
     canvas.drawCircle(
       c,
       r * 0.62,
