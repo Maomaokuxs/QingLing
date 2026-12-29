@@ -24,6 +24,7 @@ import '../services/service_error.dart';
 import '../services/settings_service.dart';
 import '../services/update_service.dart';
 import '../ui/qingling_ui.dart';
+import '../widgets/add_songs_to_playlist_sheet.dart';
 import '../widgets/add_to_playlist_sheet.dart';
 import '../widgets/play_queue_sheet.dart';
 import '../widgets/rolling_count.dart';
@@ -615,6 +616,24 @@ class _LibraryPageState extends State<_LibraryPage>
 
   Playlist? get _currentPlaylist =>
       _playlistId == null ? null : PlaylistService.byId(_playlistId!);
+
+  /// 当前是否自建歌单：只有自建歌单有添加歌曲功能，
+  /// 「全部歌曲」没有，「我喜欢」走收藏逻辑不走选歌添加。
+  bool get _isCustomPlaylist {
+    final pl = _currentPlaylist;
+    return pl != null && !pl.isFavorites;
+  }
+
+  Future<void> _addSongsToCurrentPlaylist() async {
+    final pl = _currentPlaylist;
+    if (pl == null || pl.isFavorites) return;
+    await showAddSongsToPlaylistSheet(
+      context,
+      playlist: pl,
+      allSongs: widget.coordinator.allSongs,
+    );
+    if (mounted) setState(() {});
+  }
 
   List<SongFile> _filtered() {
     // 主列表不被搜索过滤：搜索走底部升起的独立面板。
@@ -1913,6 +1932,40 @@ class _LibraryPageState extends State<_LibraryPage>
                             ),
                           ),
                           const Spacer(),
+                          if (_isCustomPlaylist)
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _addSongsToCurrentPlaylist,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 9,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: t.accentSofter,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      QIcons.add,
+                                      size: 17,
+                                      color: t.primary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '添加歌曲',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                        color: t.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -1938,14 +1991,24 @@ class _LibraryPageState extends State<_LibraryPage>
                                   height:
                                       MediaQuery.sizeOf(context).height * 0.55,
                                   child: QEmpty(
-                                    _currentPlaylist != null && _query.isEmpty
+                                    _isCustomPlaylist
                                         ? '这个歌单还没有歌曲'
+                                        : _currentPlaylist?.isFavorites == true
+                                        ? '还没有收藏的歌曲\n点歌曲详情里的收藏加入'
                                         : widget.coordinator.allSongs.isEmpty
                                         ? '共 0 首\n曲库为空，下拉刷新扫描'
                                         : '没有匹配的歌曲',
-                                    icon: widget.coordinator.allSongs.isEmpty
+                                    icon: _isCustomPlaylist
+                                        ? QIcons.playlist
+                                        : widget.coordinator.allSongs.isEmpty
                                         ? QIcons.music
                                         : QIcons.search,
+                                    actionLabel: _isCustomPlaylist
+                                        ? '添加歌曲'
+                                        : null,
+                                    onAction: _isCustomPlaylist
+                                        ? _addSongsToCurrentPlaylist
+                                        : null,
                                   ),
                                 ),
                               ],

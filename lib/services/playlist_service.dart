@@ -337,6 +337,21 @@ class PlaylistService {
     return true;
   }
 
+  /// 批量加歌到歌单末尾（选歌多选加入）：已在歌单里的与
+  /// 批内重复的跳过，一次落盘。返回实际新加首数。
+  static Future<int> addSongs(String playlistId, List<SongFile> songs) async {
+    final target = byId(playlistId);
+    if (target == null || songs.isEmpty) return 0;
+    final seen = {for (final e in target.entries) e.path};
+    final fresh = [
+      for (final song in songs)
+        if (seen.add(song.path)) PlaylistEntry.fromSong(song),
+    ];
+    if (fresh.isEmpty) return 0;
+    await _replace(target.copyWith(entries: [...target.entries, ...fresh]));
+    return fresh.length;
+  }
+
   /// 从歌单移除一首。返回是否移除了。
   static Future<bool> removeSong(String playlistId, String path) async {
     final target = byId(playlistId);

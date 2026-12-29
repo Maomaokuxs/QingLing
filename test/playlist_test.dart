@@ -218,4 +218,21 @@ void main() {
       throwsA(isA<BackupException>()),
     );
   });
+
+  test('批量添加歌曲去重且一次落盘', () async {
+    final created = await PlaylistService.create('批量歌单');
+    final a = song('/music/a.mp3');
+    final b = song('/music/b.mp3');
+    final c = song('/music/c.mp3');
+    await PlaylistService.addSong(created!.id, a);
+    // a 已在歌单、b 批内重复，只新加 b、c。
+    expect(await PlaylistService.addSongs(created.id, [a, b, b, c]), 2);
+    expect(PlaylistService.byId(created.id)!.entries.map((e) => e.path), [
+      '/music/a.mp3',
+      '/music/b.mp3',
+      '/music/c.mp3',
+    ]);
+    expect(await PlaylistService.addSongs(created.id, [a, b]), 0);
+    expect(await PlaylistService.addSongs('不存在', [a]), 0);
+  });
 }
