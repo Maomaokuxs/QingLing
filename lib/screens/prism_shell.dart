@@ -3553,6 +3553,15 @@ class _TiltCoverState extends State<_TiltCover> {
           final ndh = math.max(0.0, (nx * hx + ny * hy + nz * hz) / hl);
           final spec = math.pow(ndh, 24).toDouble();
           final rxv = 2 * nz * nx, ryv = 2 * nz * ny;
+          // 原版单束镜面反光：一道斜带，方向沿反射投影，
+          // 位置随投影移动，倾角越大反射越强；不用多束柔光。
+          final rl = math.sqrt(rxv * rxv + ryv * ryv);
+          final dx = rl < 0.01 ? 0.707 : rxv / rl;
+          final dy = rl < 0.01 ? 0.707 : ryv / rl;
+          final cx = (rxv * 1.6).clamp(-1.0, 1.0);
+          final cy = (ryv * 1.6).clamp(-1.0, 1.0);
+          final tiltAmt = math.min(1.0, rl / 0.44);
+          final bandAlpha = 0.04 + 0.34 * spec * (0.35 + 0.65 * tiltAmt);
           return Transform(
             alignment: Alignment.center,
             transform: Matrix4.identity()
@@ -3568,16 +3577,15 @@ class _TiltCoverState extends State<_TiltCover> {
                     borderRadius: BorderRadius.circular(14),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        gradient: RadialGradient(
-                          center: Alignment(
-                            (rxv * 1.6).clamp(-1.0, 1.0),
-                            (ryv * 1.6).clamp(-1.0, 1.0),
-                          ),
-                          radius: 1.1,
+                        gradient: LinearGradient(
+                          begin: Alignment(cx - dx, cy - dy),
+                          end: Alignment(cx + dx, cy + dy),
                           colors: [
-                            Colors.white.withValues(alpha: 0.02 + 0.28 * spec),
+                            Colors.white.withValues(alpha: 0),
+                            Colors.white.withValues(alpha: bandAlpha),
                             Colors.white.withValues(alpha: 0),
                           ],
+                          stops: const [0.32, 0.5, 0.68],
                         ),
                       ),
                     ),
