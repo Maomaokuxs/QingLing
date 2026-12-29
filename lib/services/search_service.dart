@@ -7,10 +7,14 @@ class SearchGroup {
     required this.name,
     required this.songs,
     required this.isAlbum,
+    this.subtitle = '',
   });
   final String name;
   final List<SongFile> songs;
   final bool isAlbum;
+
+  /// 文件夹分组的完整路径（区分同名不同路径）；其余分组为空。
+  final String subtitle;
 }
 
 class SearchResults {
@@ -126,6 +130,38 @@ class SearchService {
           ? byCount
           : a.name.toLowerCase().compareTo(b.name.toLowerCase());
     });
+  }
+
+  /// 文件夹聚合：按歌曲所在目录分组，同名不同路径分开，
+  /// 组名取目录名、副标题留完整路径。组内按名称排序，
+  /// 组间按首数降序、同数按路径序。
+  static List<SearchGroup> folderGroups(List<SongFile> source) {
+    final map = <String, List<SongFile>>{};
+    for (final song in source) {
+      final slash = song.path.lastIndexOf('/');
+      final dir = slash > 0 ? song.path.substring(0, slash) : '/';
+      map.putIfAbsent(dir, () => []).add(song);
+    }
+    final groups =
+        [
+          for (final e in map.entries)
+            SearchGroup(
+              name: e.key == '/' ? '根目录' : e.key.split('/').last,
+              songs: e.value
+                ..sort((a, b) {
+                  final byName = _nameOf(
+                    a,
+                  ).toLowerCase().compareTo(_nameOf(b).toLowerCase());
+                  return byName != 0 ? byName : a.path.compareTo(b.path);
+                }),
+              isAlbum: false,
+              subtitle: e.key,
+            ),
+        ]..sort((a, b) {
+          final byCount = b.songs.length.compareTo(a.songs.length);
+          return byCount != 0 ? byCount : a.subtitle.compareTo(b.subtitle);
+        });
+    return groups;
   }
 
   /// 艺术家头像代表歌：取其歌曲最多的专辑封面。

@@ -690,9 +690,9 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 不停播、不动播放队列；点歌单内歌曲才换队列。
   String? _playlistId;
 
-  /// 曲库顶部标签：0 歌曲 / 1 专辑 / 2 艺术家 / 3 歌单，
+  /// 曲库顶部标签：0 歌曲 / 1 专辑 / 2 艺术家 / 3 文件夹 / 4 歌单，
   /// 直接在曲库页内切换内容，不单独开页面。点专辑/艺术家/
-  /// 歌单在本页内下钻其歌曲，返回先退下钻。
+  /// 文件夹/歌单在本页内下钻其歌曲，返回先退下钻。
   int _libraryTab = 0;
   int _libraryTabDirection = 1;
   String? _libraryDrillTitle;
@@ -708,15 +708,16 @@ class _LibraryPageState extends State<_LibraryPage>
   final _drillScroll = ScrollController();
   final _albumScroll = ScrollController();
   final _artistScroll = ScrollController();
+  final _folderScroll = ScrollController();
   // 专辑/艺术家分组缓存：此前每次重建都全库分组+排序，
   // 滑动时播放进度通知触发重建就卡；按曲库引用缓存。
   Object? _groupCacheSource;
-  final _groupCache = <bool, List<SearchGroup>>{};
+  final _groupCache = <int, List<SearchGroup>>{};
 
   /// 艺术家头像代表歌缓存（按分组对象）：歌曲多的艺术家
   /// 不在每次重建时重数专辑。
   final _artistCoverCache = Expando<SongFile>();
-  final _groupPresentCache = <bool, Set<String>>{};
+  final _groupPresentCache = <int, Set<String>>{};
   String? _groupLetter;
   String? _groupScrubLetter;
   final _enteredGroups = <String>{};
@@ -837,6 +838,7 @@ class _LibraryPageState extends State<_LibraryPage>
     _drillScroll.dispose();
     _albumScroll.dispose();
     _artistScroll.dispose();
+    _folderScroll.dispose();
     super.dispose();
   }
 
@@ -1754,7 +1756,7 @@ class _LibraryPageState extends State<_LibraryPage>
           return [
             SizedBox(
               height: MediaQuery.sizeOf(context).height * 0.35,
-              child: const QEmpty('这个列表里还没有歌曲', icon: QIcons.music),
+              child: const QEmpty('暂无歌曲', icon: QIcons.music),
             ),
           ];
         }
@@ -1888,10 +1890,7 @@ class _LibraryPageState extends State<_LibraryPage>
             if (_recentSearches.isEmpty && favorites.isEmpty)
               SizedBox(
                 height: MediaQuery.sizeOf(context).height * 0.35,
-                child: const QEmpty(
-                  '输入歌名、歌手或专辑\n拼音首字母也可以',
-                  icon: QIcons.search,
-                ),
+                child: const QEmpty('输入歌名、歌手或专辑', icon: QIcons.search),
               ),
           ];
       }
@@ -2072,7 +2071,7 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   Widget _libraryTabs(QTokens t) {
-    const labels = ['歌曲', '专辑', '艺术家', '歌单'];
+    const labels = ['歌曲', '专辑', '艺术家', '文件夹', '歌单'];
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
       child: Container(
@@ -2098,7 +2097,7 @@ class _LibraryPageState extends State<_LibraryPage>
     );
   }
 
-  List<SearchGroup> _cachedGroups(bool isAlbum) {
+  List<SearchGroup> _cachedGroups(int tab) {
     final source = widget.coordinator.allSongs;
     if (!identical(_groupCacheSource, source)) {
       _groupCacheSource = source;
@@ -2106,8 +2105,10 @@ class _LibraryPageState extends State<_LibraryPage>
       _groupPresentCache.clear();
       _enteredGroups.clear();
     }
-    return _groupCache.putIfAbsent(isAlbum, () {
-      final groups = SearchService.allGroups(source, isAlbum: isAlbum);
+    return _groupCache.putIfAbsent(tab, () {
+      final groups = tab == 3
+          ? SearchService.folderGroups(source)
+          : SearchService.allGroups(source, isAlbum: tab == 1);
       // 排序键预计算，不在比较器里反复查拼音首字母。
       final keys = {
         for (final g in groups)
@@ -2117,11 +2118,11 @@ class _LibraryPageState extends State<_LibraryPage>
         final ka = keys[a]!;
         final kb = keys[b]!;
         final byInitial = ka.$1.compareTo(kb.$1);
-        return byInitial != 0 ? byInitial : ka.$2.compareTo(kb.$2);
+        if (byInitial != 0) return byInitial;
+        final byName = ka.$2.compareTo(kb.$2);
+        return byName != 0 ? byName : a.subtitle.compareTo(b.subtitle);
       });
-      _groupPresentCache[isAlbum] = {
-        for (final g in groups) nameInitial(g.name),
-      };
+      _groupPresentCache[tab] = {for (final g in groups) nameInitial(g.name)};
       return groups;
     });
   }
@@ -2163,18 +2164,22 @@ class _LibraryPageState extends State<_LibraryPage>
   void _jumpGroupLetter(
     String letter,
     List<SearchGroup> groups, {
-    required bool isAlbum,
+    required int tab,
     required bool animate,
   }) {
     if (_groupLetter != letter) setState(() => _groupLetter = letter);
-    final controller = isAlbum ? _albumScroll : _artistScroll;
+    final controller = switch (tab) {
+      1 => _albumScroll,
+      3 => _folderScroll,
+      _ => _artistScroll,
+    };
     if (groups.isEmpty || !controller.hasClients) return;
     var i = groups.indexWhere(
       (g) => _letters.indexOf(nameInitial(g.name)) >= _letters.indexOf(letter),
     );
     if (i < 0) i = groups.length - 1;
     final double target;
-    if (isAlbum) {
+    if (tab == 1) {
       final width = MediaQuery.sizeOf(context).width;
       final cellW = (width - 12 - 48 - 12) / 2;
       final rowH = cellW / 0.82 + 12;
@@ -2201,11 +2206,11 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 跳对应分类，气泡固定索引条中间。
   Widget _groupLetterBar(
     QTokens t, {
-    required bool isAlbum,
+    required int tab,
     required List<SearchGroup> groups,
   }) {
     final player = PlayerService.instance;
-    final present = _groupPresentCache[isAlbum] ?? const <String>{};
+    final present = _groupPresentCache[tab] ?? const <String>{};
     return Positioned(
       right: 0,
       top: 0,
@@ -2222,12 +2227,7 @@ class _LibraryPageState extends State<_LibraryPage>
             final i = (dy / itemH).floor().clamp(0, _letters.length - 1);
             final letter = _letters[i];
             setState(() => _groupScrubLetter = letter);
-            _jumpGroupLetter(
-              letter,
-              groups,
-              isAlbum: isAlbum,
-              animate: animate,
-            );
+            _jumpGroupLetter(letter, groups, tab: tab, animate: animate);
           }
 
           void endScrub() {
@@ -2515,7 +2515,7 @@ class _LibraryPageState extends State<_LibraryPage>
         ],
       );
     }
-    if (_libraryTab == 3) {
+    if (_libraryTab == 4) {
       final playlists = PlaylistService.playlists.value;
       return ListView.builder(
         padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
@@ -2550,11 +2550,20 @@ class _LibraryPageState extends State<_LibraryPage>
       );
     }
     final isAlbum = _libraryTab == 1;
-    final groups = _cachedGroups(isAlbum);
+    final isFolder = _libraryTab == 3;
+    final groups = _cachedGroups(_libraryTab);
     if (groups.isEmpty) {
       return QEmpty(
-        isAlbum ? '还没有专辑信息' : '还没有艺术家信息',
-        icon: isAlbum ? QIcons.album : QIcons.artist,
+        isAlbum
+            ? '暂无专辑'
+            : isFolder
+            ? '暂无文件夹'
+            : '暂无艺术家',
+        icon: isAlbum
+            ? QIcons.album
+            : isFolder
+            ? QIcons.folder
+            : QIcons.artist,
       );
     }
     if (isAlbum) {
@@ -2623,14 +2632,14 @@ class _LibraryPageState extends State<_LibraryPage>
               );
             },
           ),
-          _groupLetterBar(t, isAlbum: true, groups: groups),
+          _groupLetterBar(t, tab: 1, groups: groups),
         ],
       );
     }
     return Stack(
       children: [
         ListView.builder(
-          controller: _artistScroll,
+          controller: isFolder ? _folderScroll : _artistScroll,
           scrollCacheExtent: const ScrollCacheExtent.pixels(900),
           addAutomaticKeepAlives: false,
           padding: EdgeInsets.fromLTRB(12, 0, 48, _pageBottomInset(context)),
@@ -2638,14 +2647,16 @@ class _LibraryPageState extends State<_LibraryPage>
           itemBuilder: (ctx, i) {
             final g = groups[i];
             return _groupEnter(
-              2,
+              _libraryTab,
               i,
               _libraryGroupRow(
                 t,
                 name: g.name,
-                subtitle: '${g.songs.length} 首',
-                icon: QIcons.artist,
-                cover: _artistCover(g),
+                subtitle: isFolder
+                    ? '${g.subtitle} · ${g.songs.length} 首'
+                    : '${g.songs.length} 首',
+                icon: isFolder ? QIcons.folder : QIcons.artist,
+                cover: isFolder ? null : _artistCover(g),
                 coverRadius: 26,
                 onTap: () => setState(() {
                   _libraryDrillTitle = g.name;
@@ -2655,7 +2666,7 @@ class _LibraryPageState extends State<_LibraryPage>
             );
           },
         ),
-        _groupLetterBar(t, isAlbum: false, groups: groups),
+        _groupLetterBar(t, tab: _libraryTab, groups: groups),
       ],
     );
   }
@@ -2707,6 +2718,8 @@ class _LibraryPageState extends State<_LibraryPage>
                   ),
                   Text(
                     subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 13, color: t.muted),
                   ),
                 ],
@@ -2899,10 +2912,10 @@ class _LibraryPageState extends State<_LibraryPage>
                                         0.55,
                                     child: QEmpty(
                                       _isCustomPlaylist
-                                          ? '这个歌单还没有歌曲'
+                                          ? '歌单是空的'
                                           : _currentPlaylist?.isFavorites ==
                                                 true
-                                          ? '还没有收藏的歌曲\n点歌曲详情里的收藏加入'
+                                          ? '还没有收藏'
                                           : widget.coordinator.allSongs.isEmpty
                                           ? '共 0 首\n曲库为空，下拉刷新扫描'
                                           : '没有匹配的歌曲',
@@ -3619,11 +3632,7 @@ class _OrganizePage extends StatelessWidget {
                 padding: EdgeInsets.only(top: 14),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: QEmpty(
-                    '曲库很干净，没有待处理项',
-                    icon: QIcons.check,
-                    compact: true,
-                  ),
+                  child: QEmpty('没有待处理项', icon: QIcons.check, compact: true),
                 ),
               );
             }
