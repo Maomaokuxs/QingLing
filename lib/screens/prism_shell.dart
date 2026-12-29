@@ -3817,15 +3817,15 @@ class _MinePage extends StatelessWidget {
       ),
       children: [
         const QPageTitle('我的'),
-        const QCard(child: BackupTile()),
-        const SizedBox(height: 14),
         const QCard(child: AppearanceTile()),
+        const SizedBox(height: 14),
+        const QCard(child: PlaybackTile()),
         const SizedBox(height: 14),
         QCard(
           child: QRow(
-            leading: const QIconTile(QIcons.radar, shape: QTileShape.arch),
-            title: '扫描设置',
-            subtitle: '扫描范围、识别、保留规则、回收站清理与缓存',
+            leading: const QIconTile(QIcons.settings, shape: QTileShape.arch),
+            title: '设置',
+            subtitle: '扫描、识别、保留规则与返回',
             trailing: const QChevron(),
             onTap: () => _push(
               context,
@@ -3836,6 +3836,8 @@ class _MinePage extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(height: 14),
+        QCard(child: DataTile(coordinator: coordinator)),
         const SizedBox(height: 14),
         QCard(
           child: Column(
