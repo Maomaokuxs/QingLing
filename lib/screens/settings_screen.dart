@@ -94,9 +94,9 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, keepN, _) => _Row(
         title: '每组保留最佳',
         subtitle: '自动勾选时，每组保留 $keepN 个音质最好的版本',
-        trailing: QSegmented<int>(
-          segments: const [(1, '1'), (2, '2'), (3, '3')],
+        trailing: QDropdown<int>(
           value: keepN,
+          options: const {1: '1个', 2: '2个', 3: '3个'},
           onChanged: (v) => SettingsService.keepBestNotifier.value = v,
         ),
       ),
