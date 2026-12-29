@@ -52,7 +52,8 @@ class PrismShell extends StatefulWidget {
   State<PrismShell> createState() => _PrismShellState();
 }
 
-class _PrismShellState extends State<PrismShell> {
+class _PrismShellState extends State<PrismShell>
+    with SingleTickerProviderStateMixin {
   final coordinator = ScanCoordinator();
   final _pageController = PageController();
   int _tab = 0;
@@ -112,6 +113,24 @@ class _PrismShellState extends State<PrismShell> {
 
   /// 开始整理扫描后自动进二级页的防重入标记（扫描中与跳转间隙都算）。
   bool _organizePending = false;
+
+  /// 彩蛋：来回拉扯简约播放器蓄力后拉到顶，把它发射出去再恢复。
+  /// 发射副本走外壳层绘制（底栏卡会裁切），原行飞行期间隐藏占位。
+  late final AnimationController _launch = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  );
+  bool _launching = false;
+
+  void _launchMiniPlayer() {
+    if (_launching || _librarySearchOpen.value) return;
+    setState(() => _launching = true);
+    _launch.forward(from: 0).whenComplete(() {
+      if (!mounted) return;
+      setState(() => _launching = false);
+      _launch.reset();
+    });
+  }
 
   @override
   void initState() {
@@ -199,6 +218,7 @@ class _PrismShellState extends State<PrismShell> {
   @override
   void dispose() {
     coordinator.removeListener(_changed);
+    _launch.dispose();
     _pageController.dispose();
     coordinator.dispose();
     super.dispose();
@@ -322,7 +342,16 @@ class _PrismShellState extends State<PrismShell> {
               },
               child: QFloatingNav(
                 index: _tab,
-                header: QMiniPlayer(coordinator: coordinator),
+                header: IgnorePointer(
+                  ignoring: _launching,
+                  child: Opacity(
+                    opacity: _launching ? 0 : 1,
+                    child: QMiniPlayer(
+                      coordinator: coordinator,
+                      onLaunch: _launchMiniPlayer,
+                    ),
+                  ),
+                ),
                 onChanged: (i) {
                   if (i == _tab) return;
                   setState(() => _tab = i);
@@ -337,6 +366,70 @@ class _PrismShellState extends State<PrismShell> {
                 },
               ),
             ),
+            // 彩蛋发射副本：从简约播放器原位飞出屏顶，停顿后
+            // 弹性落回原位恢复；播放不中断，副本不接手势。
+            if (_launching)
+              AnimatedBuilder(
+                animation: _launch,
+                builder: (context, child) {
+                  final h = MediaQuery.sizeOf(context).height;
+                  final v = _launch.value;
+                  final double dy;
+                  final double scale;
+                  final double angle;
+                  if (v < 0.45) {
+                    final k = Curves.easeInQuad.transform(v / 0.45);
+                    dy = -h * k;
+                    scale = 1 - 0.28 * k;
+                    angle = -0.06 * k;
+                  } else if (v < 0.58) {
+                    dy = -h;
+                    scale = 0.72;
+                    angle = -0.06;
+                  } else {
+                    final k = Curves.elasticOut.transform((v - 0.58) / 0.42);
+                    dy = -h * (1 - k);
+                    scale = 0.72 + 0.28 * k;
+                    angle = -0.06 * (1 - k);
+                  }
+                  return Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom:
+                        MediaQuery.paddingOf(context).bottom +
+                        QTokens.dockBottomMargin +
+                        QTokens.dockTabHeight,
+                    child: Transform.translate(
+                      offset: Offset(0, dy),
+                      child: Transform.rotate(
+                        angle: angle,
+                        child: Transform.scale(scale: scale, child: child),
+                      ),
+                    ),
+                  );
+                },
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(QTokens.dockRadius),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.18),
+                          blurRadius: 28,
+                          offset: const Offset(0, 12),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(QTokens.dockRadius),
+                      child: ColoredBox(
+                        color: t.card.withValues(alpha: 0.94),
+                        child: QMiniPlayer(coordinator: coordinator),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -3374,8 +3467,11 @@ class _MinePage extends StatelessWidget {
 /// 打开全屏播放，队列按钮开队列弹层。无播放时常驻占位行，
 /// 胶囊为空槽。
 class QMiniPlayer extends StatelessWidget {
-  const QMiniPlayer({super.key, this.coordinator});
+  const QMiniPlayer({super.key, this.coordinator, this.onLaunch});
   final ScanCoordinator? coordinator;
+
+  /// 彩蛋发射回调（来回拉扯蓄力后拉到顶触发）。
+  final VoidCallback? onLaunch;
   @override
   Widget build(BuildContext context) {
     final player = PlayerService.instance;
@@ -3397,6 +3493,7 @@ class QMiniPlayer extends StatelessWidget {
           onToggle: song == null ? null : player.toggle,
           onNext: song == null ? null : player.skipToNext,
           onQueue: song == null ? null : () => showPlayQueueSheet(context),
+          onLaunch: onLaunch,
         );
       },
     );
@@ -3416,6 +3513,7 @@ class QDockPlayRow extends StatefulWidget {
     required this.onToggle,
     required this.onNext,
     required this.onQueue,
+    this.onLaunch,
   });
 
   /// 为 null 时是无播放占位行：占位封面 + 未播放文案，按钮禁用。
@@ -3430,13 +3528,54 @@ class QDockPlayRow extends StatefulWidget {
   final VoidCallback? onNext;
   final VoidCallback? onQueue;
 
+  /// 彩蛋：来回纵向拉扯蓄力，最后一下拉到顶触发发射。
+  final VoidCallback? onLaunch;
+
   @override
   State<QDockPlayRow> createState() => _QDockPlayRowState();
 }
 
 class _QDockPlayRowState extends State<QDockPlayRow> {
   double _dx = 0;
+  double _dy = 0;
   bool _settling = false;
+
+  /// 彩蛋蓄力：纵向来回拉扯的方向反转次数（每段行程够长才计），
+  /// 停手超过 4 秒清零；攒够后拉到顶发射。
+  int _pullReversals = 0;
+  int _pullDir = 0;
+  double _pullTravel = 0;
+  DateTime? _lastPullAt;
+  static const _launchReversals = 6;
+  static const _launchTop = -118.0;
+
+  void _verticalDragUpdate(DragUpdateDetails d) {
+    final now = DateTime.now();
+    if (_lastPullAt != null &&
+        now.difference(_lastPullAt!) > const Duration(seconds: 4)) {
+      _pullReversals = 0;
+      _pullDir = 0;
+      _pullTravel = 0;
+    }
+    _lastPullAt = now;
+    final dir = d.delta.dy.sign.toInt();
+    if (dir != 0) {
+      if (_pullDir != 0 && dir != _pullDir && _pullTravel >= 36) {
+        _pullReversals++;
+        _pullTravel = 0;
+      }
+      _pullDir = dir;
+      _pullTravel += d.delta.dy.abs();
+    }
+    setState(() => _dy = (_dy + d.delta.dy).clamp(-150.0, 70.0));
+    if (_pullReversals >= _launchReversals && _dy <= _launchTop) {
+      _pullReversals = 0;
+      _pullDir = 0;
+      _pullTravel = 0;
+      setState(() => _dy = 0);
+      widget.onLaunch?.call();
+    }
+  }
 
   SongFile? get song => widget.song;
   bool get playing => widget.playing;
@@ -3523,6 +3662,15 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
           : (d) => setState(() => _dx = (_dx + d.delta.dx).clamp(-96.0, 96.0)),
       onHorizontalDragEnd: song == null ? null : _dragEnd,
       onHorizontalDragCancel: () => setState(() => _dx = 0),
+      onVerticalDragUpdate: widget.onLaunch == null
+          ? null
+          : _verticalDragUpdate,
+      onVerticalDragEnd: widget.onLaunch == null
+          ? null
+          : (_) => setState(() => _dy = 0),
+      onVerticalDragCancel: widget.onLaunch == null
+          ? null
+          : () => setState(() => _dy = 0),
       behavior: HitTestBehavior.opaque,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -3657,16 +3805,17 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
         ],
       ),
     );
-    return _pressable(
-      onOpen != null,
-      AnimatedContainer(
-        duration: Duration(milliseconds: _settling || _dx == 0 ? 220 : 0),
-        curve: Curves.easeOutCubic,
-        transform: Matrix4.translationValues(_dx, 0, 0),
-        child: Opacity(
-          opacity: (1 - _dx.abs() / 220).clamp(0.55, 1.0),
-          child: row,
+    // 整行不再套 ElasticPress：纵向拉扯彩蛋大幅拖动时其
+    // 变换会算出非有限值；按钮各自保留按压膨大。
+    return AnimatedContainer(
+        duration: Duration(
+          milliseconds: _settling || (_dx == 0 && _dy == 0) ? 220 : 0,
         ),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.translationValues(_dx, _dy, 0),
+      child: Opacity(
+        opacity: (1 - _dx.abs() / 220).clamp(0.55, 1.0),
+        child: row,
       ),
     );
   }
