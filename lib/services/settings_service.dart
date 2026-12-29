@@ -54,6 +54,13 @@ class SettingsService {
   static final ValueNotifier<bool> loudnessNormalizationNotifier =
       ValueNotifier(false);
 
+  /// 不被打断：默认关闭。开时不请求音频焦点、忽略其他应用的
+  /// 焦点抢占，来电/视频/导航播报时音乐不暂停、不压低（与对方
+  /// 声音叠加）；关时按系统惯例被打断暂停、对方结束自动续播。
+  static final ValueNotifier<bool> uninterruptedNotifier = ValueNotifier(
+    false,
+  );
+
   /// 声纹开关（设置页可自由开启）
   static final ValueNotifier<bool> fingerprintEnabledNotifier = ValueNotifier(
     true,
@@ -123,6 +130,7 @@ class SettingsService {
     'cover_lyrics',
     'fluid_background',
     'loudness_normalization',
+    'uninterrupted_playback',
   ];
   static const intKeys = [
     'keep_best',
@@ -155,6 +163,7 @@ class SettingsService {
     'cover_lyrics': true,
     'fluid_background': false,
     'loudness_normalization': false,
+    'uninterrupted_playback': false,
     'keep_best': 1,
     'auto_scan_days': 7,
     'trash_retention_days': 30,
@@ -168,7 +177,7 @@ class SettingsService {
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，22 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，23 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -326,6 +335,8 @@ class SettingsService {
     fluidBackgroundNotifier.value = prefs.getBool('fluid_background') ?? false;
     loudnessNormalizationNotifier.value =
         prefs.getBool('loudness_normalization') ?? false;
+    uninterruptedNotifier.value =
+        prefs.getBool('uninterrupted_playback') ?? false;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
@@ -454,6 +465,11 @@ class SettingsService {
           'loudness_normalization',
           loudnessNormalizationNotifier.value,
         ),
+      );
+    });
+    uninterruptedNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('uninterrupted_playback', uninterruptedNotifier.value),
       );
     });
   }

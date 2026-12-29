@@ -310,6 +310,7 @@ class _Row extends StatelessWidget {
     '关于' => QIcons.info,
     '数据' => QIcons.backup,
     '播放' || '响度标准化' => QIcons.waveform,
+    '不被打断' => QIcons.shield,
     '睡眠定时' => QIcons.timer,
     '导入歌单' => QIcons.download,
     '导出全部歌单' || '导出单个歌单' => QIcons.share,
@@ -359,6 +360,10 @@ class _Row extends StatelessWidget {
     '响度标准化' =>
       '用途：把每首歌的音量拉平，安静的歌抬一点、响的歌压一点，'
           '切歌不用反复调音量。不改文件本身，只是播放时调整。',
+    '不被打断' =>
+      '用途：开着时，其他应用出声（视频、导航播报、来电铃声）不会把音乐暂停或压低，'
+          '两个声音一起响，适合边听歌边刷视频。关掉则按系统惯例：'
+          '对方出声时音乐暂停，对方结束自动续播。',
     '预测性返回' =>
       '用途：侧滑返回时，手指滑多少、上一页就露出多少，松手前能反悔。'
           '关掉则是普通的整页返回动画。',
@@ -1338,6 +1343,20 @@ class PlaybackScreen extends StatelessWidget {
                       onChanged: (v) =>
                           SettingsService.loudnessNormalizationNotifier.value =
                               v,
+                    ),
+                  ),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: SettingsService.uninterruptedNotifier,
+                  builder: (context, enabled, _) => _Row(
+                    title: '不被打断',
+                    subtitle: enabled
+                        ? '已开启：其他应用出声时音乐不暂停、不压低'
+                        : '已关闭：被其他应用打断时暂停，结束后自动续播',
+                    trailing: QSwitch(
+                      value: enabled,
+                      onChanged: (v) =>
+                          SettingsService.uninterruptedNotifier.value = v,
                     ),
                   ),
                 ),

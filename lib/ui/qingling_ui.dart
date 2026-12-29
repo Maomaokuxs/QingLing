@@ -36,6 +36,7 @@ class QIcons {
   static const repeat = MingCuteFilledConst.repeat;
   static const repeatOne = MingCuteFilledConst.repeat_one;
   static const shuffle = MingCuteFilledConst.shuffle;
+  static const shield = MingCuteFilledConst.shield;
   static const radar = MingCuteFilledConst.radar;
   static const clock = MingCuteFilledConst.clock_2;
   static const settings = MingCuteFilledConst.settings_1;
