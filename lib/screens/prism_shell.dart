@@ -1990,36 +1990,6 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                               ),
                             ),
                           ),
-                          ValueListenableBuilder<List<Playlist>>(
-                            valueListenable: PlaylistService.playlists,
-                            builder: (context, _, _) {
-                              final fav = PlaylistService.isFavorite(song.path);
-                              return QIconButton(
-                                icon: QIcons.heart,
-                                tooltip: fav ? '取消收藏' : '收藏到我喜欢',
-                                color: fav ? t.danger : t.muted,
-                                onTap: () async {
-                                  final nowFav =
-                                      await PlaylistService.toggleFavorite(
-                                        song,
-                                      );
-                                  if (context.mounted) {
-                                    qSnack(
-                                      context,
-                                      nowFav ? '已收藏到「我喜欢」' : '已取消收藏',
-                                    );
-                                  }
-                                },
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 8),
-                          QIconButton(
-                            icon: QIcons.queue,
-                            tooltip: '播放队列',
-                            onTap: () => showPlayQueueSheet(context),
-                          ),
-                          const SizedBox(width: 8),
                           QIconButton(
                             icon: QIcons.more,
                             onTap: () => showSongDetailsSheet(
@@ -2044,6 +2014,60 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                           child: _lyricsPage(context, song, lyricIndex),
                         ),
                       ],
+                    ),
+                  ),
+                  // 收藏：进度条右上方裸心形，不悬浮不带圆底，
+                  // 与进度条留间距不重叠；进歌词页（全屏/封面加
+                  // 歌词）主动隐藏，高度保留防布局跳变。
+                  SizedBox(
+                    height: 38,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: IgnorePointer(
+                        ignoring: _page == 1 || coverLyricsOn,
+                        child: AnimatedOpacity(
+                          opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
+                          duration: const Duration(milliseconds: 220),
+                          child: ValueListenableBuilder<List<Playlist>>(
+                            valueListenable: PlaylistService.playlists,
+                            builder: (context, _, _) {
+                              final fav = PlaylistService.isFavorite(song.path);
+                              return Semantics(
+                                button: true,
+                                label: fav ? '取消收藏' : '收藏到我喜欢',
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () async {
+                                    final nowFav =
+                                        await PlaylistService.toggleFavorite(
+                                          song,
+                                        );
+                                    if (context.mounted) {
+                                      qSnack(
+                                        context,
+                                        nowFav ? '已收藏到「我喜欢」' : '已取消收藏',
+                                      );
+                                    }
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      4,
+                                      2,
+                                      4,
+                                    ),
+                                    child: Icon(
+                                      QIcons.heart,
+                                      size: 26,
+                                      color: fav ? t.danger : t.muted,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -2453,19 +2477,48 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 
   Widget _controls(BuildContext context, PlayerService player) {
     final t = QTokens.of(context);
-    Widget modeButton(IconData icon, PlayMode mode) {
-      final selected = player.mode == mode;
-      return IconButton(
-        iconSize: 24,
-        onPressed: () => player.setMode(selected ? PlayMode.sequential : mode),
-        icon: Icon(icon, color: selected ? t.primary : t.muted),
-      );
-    }
-
+    // 随机+循环合二为一（原随机位）：点按轮换
+    // 顺序→随机→列表循环→单曲循环，图标下小字标当前模式。
+    final modeIcon = switch (player.mode) {
+      PlayMode.sequential => QIcons.list,
+      PlayMode.shuffle => QIcons.shuffle,
+      PlayMode.repeatAll => QIcons.repeat,
+      PlayMode.repeatOne => QIcons.repeatOne,
+    };
+    final modeActive = player.mode != PlayMode.sequential;
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        modeButton(QIcons.shuffle, PlayMode.shuffle),
+        Semantics(
+          button: true,
+          label: '播放模式：${player.mode.label}，点按切换',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: player.cycleMode,
+            child: SizedBox(
+              width: 56,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    modeIcon,
+                    size: 24,
+                    color: modeActive ? t.primary : t.muted,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    player.mode.shortLabel,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: modeActive ? t.primary : t.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
         IconButton(
           iconSize: 30,
           onPressed: player.skipToPrevious,
@@ -2503,7 +2556,33 @@ class _NowPlayingPageState extends State<NowPlayingPage>
           onPressed: player.skipToNext,
           icon: Icon(QIcons.next, color: t.text),
         ),
-        modeButton(QIcons.repeat, PlayMode.repeatOne),
+        // 音乐列表（播放队列）：原循环位。
+        Semantics(
+          button: true,
+          label: '播放队列',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => showPlayQueueSheet(context),
+            child: SizedBox(
+              width: 56,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(QIcons.queue, size: 24, color: t.muted),
+                  const SizedBox(height: 2),
+                  Text(
+                    '队列',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: t.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }

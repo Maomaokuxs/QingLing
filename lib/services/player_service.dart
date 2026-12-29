@@ -13,19 +13,29 @@ import 'app_log.dart';
 import 'cache_service.dart';
 import 'media_tags_service.dart';
 
-/// 播放模式：顺序 / 随机 / 单曲循环，点按循环切换。
-enum PlayMode { sequential, shuffle, repeatOne }
+/// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
+enum PlayMode { sequential, shuffle, repeatAll, repeatOne }
 
 extension PlayModeLabel on PlayMode {
   String get label => switch (this) {
     PlayMode.sequential => '顺序播放',
     PlayMode.shuffle => '随机播放',
+    PlayMode.repeatAll => '列表循环',
+    PlayMode.repeatOne => '单曲循环',
+  };
+
+  /// 合一按钮图标下小字。
+  String get shortLabel => switch (this) {
+    PlayMode.sequential => '顺序',
+    PlayMode.shuffle => '随机',
+    PlayMode.repeatAll => '列表循环',
     PlayMode.repeatOne => '单曲循环',
   };
 
   PlayMode get next => switch (this) {
     PlayMode.sequential => PlayMode.shuffle,
-    PlayMode.shuffle => PlayMode.repeatOne,
+    PlayMode.shuffle => PlayMode.repeatAll,
+    PlayMode.repeatAll => PlayMode.repeatOne,
     PlayMode.repeatOne => PlayMode.sequential,
   };
 }
@@ -269,11 +279,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  /// 模式→just_audio 循环方式。顺序/随机播到队列末尾就停住
-  /// （LoopMode.off，just_audio 队列内自动切下一首），
-  /// 不整队循环；只有单曲循环才 LoopMode.one。
-  static LoopMode loopModeFor(PlayMode mode) =>
-      mode == PlayMode.repeatOne ? LoopMode.one : LoopMode.off;
+  /// 模式→just_audio 循环方式。顺序/随机播到队列末尾停住，
+  /// 列表循环整队 LoopMode.all，单曲循环 LoopMode.one。
+  static LoopMode loopModeFor(PlayMode mode) => switch (mode) {
+    PlayMode.repeatOne => LoopMode.one,
+    PlayMode.repeatAll => LoopMode.all,
+    _ => LoopMode.off,
+  };
 
   Future<void> _applyMode() async {
     await _player.setShuffleModeEnabled(_mode == PlayMode.shuffle);
@@ -421,9 +433,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (i < 0 || i >= _queue.length) return false;
     final target = playNextTarget(current: _index, from: i);
     if (target == null) return false;
-    final switched = _mode != PlayMode.sequential;
+    final switched = _mode == PlayMode.shuffle || _mode == PlayMode.repeatOne;
     // moveInQueue 只处理随机切换，这里先把单曲循环也归到顺序，
     // 再走统一移动（其内部随机判断此时已是顺序，不重复切换）。
+    // 列表循环仍按队列顺序走，不切换。
     if (_mode == PlayMode.repeatOne) {
       _mode = PlayMode.sequential;
       try {

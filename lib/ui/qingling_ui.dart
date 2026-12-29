@@ -32,6 +32,7 @@ class QIcons {
   static const chart = MingCuteFilledConst.chart_pie;
   static const list = MingCuteFilledConst.list_check;
   static const repeat = MingCuteFilledConst.repeat;
+  static const repeatOne = MingCuteFilledConst.repeat_one;
   static const shuffle = MingCuteFilledConst.shuffle;
   static const radar = MingCuteFilledConst.radar;
   static const clock = MingCuteFilledConst.clock_2;
