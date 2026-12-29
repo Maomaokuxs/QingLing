@@ -392,7 +392,7 @@ class _LibraryPageState extends State<_LibraryPage>
   Object? _resolvedKey;
   Set<String>? _cachedPresent;
 
-  static const _rowHeight = 74.0;
+  static const _rowHeight = 60.0;
 
   static const _letters = nameInitialOrder;
 
@@ -1075,17 +1075,17 @@ class _LibraryPageState extends State<_LibraryPage>
                                                   padding:
                                                       const EdgeInsets.fromLTRB(
                                                         20,
-                                                        11,
+                                                        8,
                                                         48,
-                                                        11,
+                                                        8,
                                                       ),
                                                   child: Row(
                                                     children: [
                                                       QSongCover(
                                                         song: s,
-                                                        size: 52,
+                                                        size: 44,
                                                       ),
-                                                      const SizedBox(width: 14),
+                                                      const SizedBox(width: 12),
                                                       Expanded(
                                                         child: Column(
                                                           mainAxisAlignment:
