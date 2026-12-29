@@ -337,6 +337,21 @@ class PlaylistService {
     return true;
   }
 
+  /// 批量加歌到歌单末尾（选歌多选加入）：已在歌单里的与
+  /// 批内重复的跳过，一次落盘。返回实际新加首数。
+  static Future<int> addSongs(String playlistId, List<SongFile> songs) async {
+    final target = byId(playlistId);
+    if (target == null || songs.isEmpty) return 0;
+    final seen = {for (final e in target.entries) e.path};
+    final fresh = [
+      for (final song in songs)
+        if (seen.add(song.path)) PlaylistEntry.fromSong(song),
+    ];
+    if (fresh.isEmpty) return 0;
+    await _replace(target.copyWith(entries: [...target.entries, ...fresh]));
+    return fresh.length;
+  }
+
   /// 从歌单移除一首。返回是否移除了。
   static Future<bool> removeSong(String playlistId, String path) async {
     final target = byId(playlistId);
@@ -429,6 +444,60 @@ class PlaylistService {
         current.add(p);
         playlistsAdded++;
       }
+    }
+    playlists.value = normalizePlaylists(current);
+    await _save();
+    return (playlistsAdded: playlistsAdded, favoritesAdded: favoritesAdded);
+  }
+
+  /// 歌单文件导入：我喜欢按路径并入（不丢本机收藏），
+  /// 自建歌单一律新建（同名加「（导入）」后缀区分），
+  /// 不覆盖已有歌单。返回新建歌单数与我喜欢并入首数。
+  static Future<({int playlistsAdded, int favoritesAdded})> importTransfer(
+    List<Playlist> incoming,
+  ) async {
+    final current = [...playlists.value];
+    final names = current.map((p) => p.name).toSet();
+    var playlistsAdded = 0;
+    var favoritesAdded = 0;
+    for (final p in incoming) {
+      if (p.isFavorites) {
+        final favIndex = current.indexWhere((e) => e.isFavorites);
+        final fav = favIndex >= 0 ? current[favIndex] : _emptyFavorites();
+        final have = fav.entries.map((e) => e.path).toSet();
+        final extra = p.entries.where((e) => have.add(e.path)).toList();
+        if (extra.isNotEmpty) {
+          favoritesAdded += extra.length;
+          final merged = fav.copyWith(entries: [...fav.entries, ...extra]);
+          if (favIndex >= 0) {
+            current[favIndex] = merged;
+          } else {
+            current.insert(0, merged);
+          }
+        }
+        continue;
+      }
+      if (p.entries.isEmpty) continue;
+      var name = _cleanName(p.name) ?? '导入歌单';
+      if (names.contains(name)) {
+        var candidate = '$name（导入）';
+        var n = 2;
+        while (names.contains(candidate)) {
+          candidate = '$name（导入$n）';
+          n++;
+        }
+        name = candidate;
+      }
+      names.add(name);
+      current.add(
+        Playlist(
+          id: 'pl_${DateTime.now().microsecondsSinceEpoch}_$playlistsAdded',
+          name: name,
+          createdAt: DateTime.now(),
+          entries: p.entries,
+        ),
+      );
+      playlistsAdded++;
     }
     playlists.value = normalizePlaylists(current);
     await _save();

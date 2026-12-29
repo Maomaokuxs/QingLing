@@ -14,7 +14,7 @@ void main() {
     await SettingsService.load();
     expect(SettingsService.themeModeNotifier.value, ThemeMode.system);
     expect(SettingsService.fingerprintEnabledNotifier.value, isTrue);
-    expect(SettingsService.crossLingualEnabledNotifier.value, isFalse);
+    expect(SettingsService.crossLingualEnabledNotifier.value, isTrue);
     expect(SettingsService.scanAllDirsNotifier.value, isTrue);
     expect(SettingsService.scanDirsNotifier.value, isEmpty);
     expect(SettingsService.includeShortSongsNotifier.value, isFalse);
@@ -63,7 +63,7 @@ void main() {
       'theme_mode': 'sepia',
       'keep_best': 9,
       'keep_rule': 'newest',
-      'auto_scan_days': 3,
+      'auto_scan_days': 5,
       'trash_retention_days': -5,
       'accent_color': 'not-a-color',
       'font_family': 'serif',
@@ -117,10 +117,10 @@ void main() {
     expect(prefs.getString('font_family'), 'system');
   });
 
-  test('备份导出 21 键全写出、缺失补默认', () async {
+  test('备份导出 23 键全写出、缺失补默认', () async {
     SharedPreferences.setMockInitialValues({'keep_best': 2});
     final settings = await SettingsService.exportSettings();
-    expect(settings.length, 21);
+    expect(settings.length, 23);
     expect(settings['keep_best'], 2);
     expect(settings['fingerprint_enabled'], isTrue);
     expect(settings['scan_dirs'], isEmpty);
@@ -137,7 +137,7 @@ void main() {
       'keep_best': 2,
       'theme_mode': 'dark',
     });
-    expect(applied, 21);
+    expect(applied, 23);
     await SettingsService.reload();
     expect(SettingsService.keepBestNotifier.value, 2);
     expect(SettingsService.themeModeNotifier.value, ThemeMode.dark);

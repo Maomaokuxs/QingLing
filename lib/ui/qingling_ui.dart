@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
@@ -35,6 +36,7 @@ class QIcons {
   static const repeat = MingCuteFilledConst.repeat;
   static const repeatOne = MingCuteFilledConst.repeat_one;
   static const shuffle = MingCuteFilledConst.shuffle;
+  static const shield = MingCuteFilledConst.shield;
   static const radar = MingCuteFilledConst.radar;
   static const clock = MingCuteFilledConst.clock_2;
   static const settings = MingCuteFilledConst.settings_1;
@@ -76,7 +78,11 @@ class QIcons {
   static const queue = MingCuteFilledConst.playlist;
   static const playlist = MingCuteFilledConst.playlist;
   static const add = MingCuteFilledConst.add;
-  static const dragHandle = MingCuteFilledConst.rows_3;
+  static const album = MingCuteFilledConst.album;
+  static const artist = MingCuteFilledConst.user_3;
+  // 队列拖拽手柄选 A 细线版（Regular），不用 Filled 粗版；
+  // 全应用图标实心口径的唯一例外。
+  static const dragHandle = MingCuteRegularConst.rows_3;
 }
 
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
@@ -288,11 +294,14 @@ class _QPressShadowPainter extends CustomPainter {
       const Radius.circular(QTokens.rowRadius),
     );
     canvas.saveLayer(rect.inflate(48), Paint());
+    // 阴影与行同心、不向下偏移：我的页等行嵌在白卡内，
+    // 下偏会让阴影堆在卡内底部留白里，与卡片自身底影叠成
+    // 一条过重的底影；同心时四边均匀只露一圈。
     canvas.drawRRect(
-      rrect.shift(Offset(0, 6 * glow)).inflate(-2),
+      rrect.inflate(-2),
       Paint()
-        ..color = const Color(0xFF444444).withValues(alpha: 0.18 * glow)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 18 * glow),
+        ..color = const Color(0xFF444444).withValues(alpha: 0.16 * glow)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 16 * glow),
     );
     canvas.drawRRect(rrect, Paint()..blendMode = BlendMode.clear);
     canvas.restore();
@@ -433,6 +442,79 @@ class QTokens {
 const qSpring = Cubic(0.2, 1.35, 0.28, 1);
 
 /// 页面壳：mock 页面底色 + 16 边距；子页带返回与标题。
+/// 右侧整页堆叠滑入路由（参考 RuleSearch）：新页从右侧
+/// 整页滑入盖住旧页，旧页同步左移约三成并变暗，形成堆叠
+/// 层次；返回时反向滑出。不走默认 Zoom 直接弹出。
+class QSlidePageRoute<T> extends PageRouteBuilder<T> {
+  QSlidePageRoute({required WidgetBuilder builder, super.settings})
+    : super(
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            builder(context),
+        transitionDuration: const Duration(milliseconds: 340),
+        reverseTransitionDuration: const Duration(milliseconds: 300),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final enter = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          final stack = CurvedAnimation(
+            parent: secondaryAnimation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return AnimatedBuilder(
+            animation: Listenable.merge([enter, stack]),
+            builder: (context, child) {
+              final dx = (1 - enter.value) - 0.28 * stack.value;
+              return FractionalTranslation(
+                translation: Offset(dx, 0),
+                child: Stack(
+                  fit: StackFit.expand,
+                  // 投影落在页外左侧的旧页上，不能被本页裁掉。
+                  clipBehavior: Clip.none,
+                  children: [
+                    child!,
+                    // 被新页盖住时变暗，堆叠层次分明。
+                    if (stack.value > 0)
+                      ColoredBox(
+                        color: Colors.black.withValues(
+                          alpha: 0.18 * stack.value,
+                        ),
+                      ),
+                    // 滑入页左缘投影：投在页外左侧旧页上，
+                    // 靠页缘最深、向左淡出；旧实现画在页内左缘，
+                    // 成了一条压在新页上的深带，底部尤其明显。
+                    // 透明度随滑入进度长，页未进屏时不在右缘留痕。
+                    if (enter.value > 0 && enter.value < 1)
+                      Positioned(
+                        left: -24,
+                        top: 0,
+                        bottom: 0,
+                        width: 24,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(
+                                  alpha: 0.22 * enter.value,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+            child: child,
+          );
+        },
+      );
+}
+
 class QPage extends StatelessWidget {
   const QPage({
     super.key,
@@ -701,6 +783,7 @@ class QRow extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.onTap,
+    this.onLongPress,
     this.selected = false,
     this.titleColor,
     this.pressable = false,
@@ -710,6 +793,9 @@ class QRow extends StatelessWidget {
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
+
+  /// 长按回调（设置页晦涩选项长按看用途说明）。
+  final VoidCallback? onLongPress;
   final bool selected;
   final Color? titleColor;
 
@@ -758,12 +844,13 @@ class QRow extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null && !pressable) return row;
+    if (onTap == null && onLongPress == null && !pressable) return row;
     return QPress(
-      child: onTap == null
+      child: onTap == null && onLongPress == null
           ? row
           : GestureDetector(
               onTap: onTap,
+              onLongPress: onLongPress,
               behavior: HitTestBehavior.opaque,
               child: row,
             ),
@@ -1295,6 +1382,7 @@ class QEmpty extends StatelessWidget {
     this.actionLabel,
     this.onAction,
     this.compact = false,
+    this.height,
   });
   final String text;
   final IconData? icon;
@@ -1304,31 +1392,36 @@ class QEmpty extends StatelessWidget {
   final String? actionLabel;
   final VoidCallback? onAction;
 
-  /// 轻提示变体：一行灰字（如整理页「曲库很干净」定版长相，只收口）。
+  /// 轻提示变体：卡片内空状态，图标与文字一行居中对齐。
   final bool compact;
+
+  /// compact 时的最小高度（回收站等卡片加高用）；默认 88。
+  final double? height;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     if (compact) {
-      // 轻提示：给了图标就图标+文字一行（如曲库干净对勾），没给纯文字。
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16, color: t.neutralBadgeText),
-              const SizedBox(width: 6),
-            ],
-            Flexible(
-              child: Text(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: t.muted),
+      return SizedBox(
+        width: double.infinity,
+        height: height ?? 88,
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 20, color: t.neutralBadgeText),
+                const SizedBox(width: 8),
+              ],
+              Flexible(
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, height: 1.35, color: t.muted),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
@@ -1337,11 +1430,13 @@ class QEmpty extends StatelessWidget {
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             // 空状态各自图标，灰色简单风（与无封面 A 同色对）。
             Container(
               width: title == null ? 64 : 72,
               height: title == null ? 64 : 72,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: t.neutralBadgeBg,
                 borderRadius: BorderRadius.circular(
@@ -1480,6 +1575,256 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
   }
 }
 
+/// 标签栏胶囊运动，底栏直接套用同一套：
+/// 行进时加速且不变形、不拉长尾巴；到达后只过冲一次，
+/// 像水撞到边界那样前缘停住、横向收窄、纵向膨大，
+/// 随后恢复落位，不反复抖动。
+class _CapsuleMotion {
+  _CapsuleMotion(this.from, this.to);
+  final double from;
+  final double to;
+  double get dir => (to - from).sign;
+
+  Animatable<double> animatable(AnimationController controller) {
+    // 标签栏速度，距离越远运动越快：1 格 500ms、
+    // 2 格 600ms、3 格 700ms，不按距离等比拉长。
+    // 曲线前段加速、末段只过冲一次，惯性只出现在急停时。
+    final dist = (to - from).abs();
+    controller.duration = Duration(milliseconds: (400 + 100 * dist).round());
+    return Tween<double>(
+      begin: from,
+      end: to,
+    ).chain(CurveTween(curve: const Cubic(0.55, 0, 0.25, 1.3)));
+  }
+
+  /// 已越过目标的距离（格）：未到达为 0，急停过冲时为正，
+  /// 回落到目标后归零。形变只由它驱动，行进中不变形。
+  double overshoot(double pos) {
+    if (dir > 0) return math.max(0, pos - to);
+    if (dir < 0) return math.max(0, to - pos);
+    return 0;
+  }
+}
+
+/// 标签栏胶囊：底栏 QFloatingNav 直接共用这一套运动。
+/// 加速行进不变形，急停时一次惯性压缩；撞到左右边界时
+/// 前缘钉住边界、两头向中间收并纵向膨大，不穿透轮廓。
+/// 曲库顶部、搜索顶部与底栏共用；点按走 ElasticPress 膨大。
+class QElasticTabs extends StatefulWidget {
+  const QElasticTabs({
+    super.key,
+    required this.labels,
+    required this.index,
+    required this.onChanged,
+    required this.capsuleColor,
+    this.height = 38,
+    this.fontSize = 14,
+    this.capsuleVerticalInset = 0,
+    this.itemBuilder,
+  });
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> onChanged;
+  final Color capsuleColor;
+  final double height;
+  final double fontSize;
+
+  /// 胶囊上下内缩（底栏胶囊不占满选项卡行高时用）。
+  final double capsuleVerticalInset;
+
+  /// 自定义每项内容（底栏图标加文字）；空则纯文字标签。
+  /// 底栏直接套标签栏同一套胶囊运动，不另做一套。
+  final Widget Function(BuildContext context, int index, bool selected)?
+  itemBuilder;
+
+  @override
+  State<QElasticTabs> createState() => _QElasticTabsState();
+}
+
+class _QElasticTabsState extends State<QElasticTabs>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _capsule = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 760),
+  );
+  late Animation<double> _pos = AlwaysStoppedAnimation(widget.index.toDouble());
+  late _CapsuleMotion _motion = _CapsuleMotion(
+    widget.index.toDouble(),
+    widget.index.toDouble(),
+  );
+
+  @override
+  void didUpdateWidget(QElasticTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index == widget.index) return;
+    _motion = _CapsuleMotion(_pos.value, widget.index.toDouble());
+    _pos = _motion.animatable(_capsule).animate(_capsule);
+    _capsule.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _capsule.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return SizedBox(
+      height: widget.height,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final itemW = constraints.maxWidth / widget.labels.length;
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              AnimatedBuilder(
+                animation: _pos,
+                builder: (context, _) {
+                  final pos = _pos.value;
+                  // 行进中保持一格宽，不拉尾巴；只有急停
+                  // 过冲后才压缩一次。压缩时前缘钉在目标
+                  // 前缘——目标在最左/最右时即钉住边界，
+                  // 尾端向中间收，纵向膨大，前缘略压平，
+                  // 像水撞到边界；回落即恢复，不再抖动。
+                  final overshoot = _motion.overshoot(pos);
+                  final shrink = math.min(0.18, overshoot * 2.6);
+                  final width = itemW * (1 - shrink);
+                  final left = overshoot == 0
+                      ? itemW * pos
+                      : _motion.dir > 0
+                      ? itemW * (_motion.to + 1) - width
+                      : itemW * _motion.to;
+                  final capsuleH =
+                      widget.height - widget.capsuleVerticalInset * 2;
+                  final bulge = capsuleH * 0.10 * (shrink / 0.18);
+                  final frontRadius = 999 - 985 * (shrink / 0.18);
+                  final leftRadius = _motion.dir < 0 ? frontRadius : 999.0;
+                  final rightRadius = _motion.dir > 0 ? frontRadius : 999.0;
+                  return Positioned(
+                    left: left,
+                    top: widget.capsuleVerticalInset - bulge,
+                    bottom: widget.capsuleVerticalInset - bulge,
+                    width: width,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: widget.capsuleColor,
+                        borderRadius: BorderRadius.horizontal(
+                          left: Radius.circular(leftRadius.clamp(10.0, 999.0)),
+                          right: Radius.circular(
+                            rightRadius.clamp(10.0, 999.0),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              Row(
+                children: [
+                  for (var i = 0; i < widget.labels.length; i++)
+                    Expanded(
+                      child: prism.ElasticPress(
+                        maxPull: 0,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => widget.onChanged(i),
+                          child: Container(
+                            height: widget.height,
+                            alignment: Alignment.center,
+                            child:
+                                widget.itemBuilder?.call(
+                                  context,
+                                  i,
+                                  i == widget.index,
+                                ) ??
+                                Text(
+                                  widget.labels[i],
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: widget.fontSize,
+                                    fontWeight: FontWeight.w800,
+                                    color: i == widget.index
+                                        ? t.primary
+                                        : t.muted,
+                                  ),
+                                ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 标签内容切换动画：新内容按标签顺序方向滑入并淡入
+/// （向右切从右侧来、向左切从左侧来），只动新内容，
+/// 不保留旧内容，避免双列表共用滚动控制器等问题。
+class QTabContentTransition extends StatefulWidget {
+  const QTabContentTransition({
+    super.key,
+    required this.switchKey,
+    required this.direction,
+    required this.child,
+  });
+  final Object switchKey;
+
+  /// 1 向右切（新内容从右侧滑入），-1 向左切。
+  final int direction;
+  final Widget child;
+
+  @override
+  State<QTabContentTransition> createState() => _QTabContentTransitionState();
+}
+
+class _QTabContentTransitionState extends State<QTabContentTransition>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 340),
+    value: 1,
+  );
+
+  @override
+  void didUpdateWidget(QTabContentTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.switchKey != widget.switchKey) {
+      _c.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (context, child) {
+        final v = Curves.easeOutCubic.transform(_c.value);
+        return Opacity(
+          opacity: v,
+          child: FractionalTranslation(
+            translation: Offset((1 - v) * 0.055 * widget.direction, 0),
+            child: child,
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
+}
+
 /// 一体底栏（Poweramp 式 A）：播放行（[header]）与曲库/整理/我的
 /// 选项卡共用一张玻璃卡，播放行在上、选项卡在下；播放行底部的
 /// 胶囊分割条即歌曲进度条（见 QDockPlayRow）。无播放时播放行
@@ -1498,11 +1843,13 @@ class QFloatingNav extends StatelessWidget {
   /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
   /// 无播放时传占位播放行。
   final Widget? header;
+
   static const _items = [
     (QIcons.library, '曲库'),
     (QIcons.organize, '整理'),
     (QIcons.mine, '我的'),
   ];
+
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -1528,71 +1875,35 @@ class QFloatingNav extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ?header,
-                SizedBox(
-                  height: QTokens.dockTabHeight,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final itemW = constraints.maxWidth / _items.length;
-                        return Stack(
-                          children: [
-                            AnimatedPositioned(
-                              duration: const Duration(milliseconds: 580),
-                              curve: qSpring,
-                              left: itemW * index,
-                              top: 0,
-                              bottom: 0,
-                              width: itemW,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: t.accentSoft,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
-                            ),
-                            Row(
-                              children: [
-                                for (var i = 0; i < _items.length; i++)
-                                  Expanded(
-                                    child: prism.ElasticPress(
-                                      maxPull: 0,
-                                      child: GestureDetector(
-                                        onTap: () => onChanged(i),
-                                        behavior: HitTestBehavior.opaque,
-                                        child: Column(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            Icon(
-                                              _items[i].$1,
-                                              size: 23,
-                                              color: i == index
-                                                  ? t.primary
-                                                  : t.muted,
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              _items[i].$2,
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                height: 1.15,
-                                                fontWeight: FontWeight.w800,
-                                                color: i == index
-                                                    ? t.primary
-                                                    : t.muted,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        );
-                      },
+                // 底栏直接套标签栏 QElasticTabs，同一套运动。
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: QElasticTabs(
+                    labels: [for (final item in _items) item.$2],
+                    index: index,
+                    onChanged: onChanged,
+                    capsuleColor: t.accentSoft,
+                    height: QTokens.dockTabHeight,
+                    capsuleVerticalInset: 7,
+                    itemBuilder: (context, i, selected) => Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          _items[i].$1,
+                          size: 23,
+                          color: selected ? t.primary : t.muted,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _items[i].$2,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.15,
+                            fontWeight: FontWeight.w800,
+                            color: selected ? t.primary : t.muted,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

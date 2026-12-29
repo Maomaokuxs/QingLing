@@ -35,6 +35,12 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
   List<SongFile>? _frozenSongs;
   int _frozenIndex = -1;
 
+  /// 整表缓存：播放进度每 400ms 通知一次，队列/当前曲/
+  /// 播放态/模式没变时直接返回同一棵子树，几千首的列表
+  /// 不跟着进度反复重建（展开卡、拖拽卡的主因之一）。
+  Object? _sheetKey;
+  Widget? _sheetCache;
+
   late final ScrollController _scroll = ScrollController(
     // 打开即定位当前歌为首行；超出可滚范围时由滚动位置钳制。
     initialScrollOffset:
@@ -71,7 +77,22 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
               ? _frozenSongs!
               : player.songs;
           final height = MediaQuery.sizeOf(context).height * 0.62;
-          return Column(
+          final key = (
+            identityHashCode(songs),
+            songs.length,
+            player.index,
+            player.playing,
+            player.mode,
+            _dragging,
+            _frozenIndex,
+            height,
+            t.dark,
+            QTokens.accent,
+          );
+          if (_sheetKey == key && _sheetCache != null) {
+            return _sheetCache!;
+          }
+          final sheet = Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -100,6 +121,14 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                       scrollController: _scroll,
                       buildDefaultDragHandles: false,
                       itemCount: songs.length,
+                      // 定高懒加载：行高固定后定位当前曲是
+                      // O(1) 偏移，只建可见行加前后各 4 行；
+                      // 此前无 itemExtent，initialScrollOffset
+                      // 定位要逐行量高，歌多时展开直接卡住。
+                      itemExtent: _rowHeight,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(
+                        _rowHeight * 4,
+                      ),
                       // onReorderItem 的 newIndex 已按移除旧项调整，
                       // 即移动后的最终索引，与 moveInQueue 口径一致。
                       onReorderStart: (_) {
@@ -121,31 +150,34 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                           }
                         });
                       },
-                      proxyDecorator: (child, _, animation) => AnimatedBuilder(
-                        animation: animation,
-                        builder: (context, child) => Transform.scale(
-                          scale: 1 + 0.02 * animation.value,
-                          child: Material(
-                            color: t.card,
-                            elevation: 4 + 8 * animation.value,
-                            shadowColor: Colors.black.withValues(
-                              alpha: t.dark ? 0.4 : 0.18,
-                            ),
-                            borderRadius: BorderRadius.circular(
-                              QTokens.rowRadius,
-                            ),
-                            child: child,
+                      // 拖拽代理固定缩放与阴影，不逐帧动画
+                      // elevation/缩放，拖动不卡。
+                      proxyDecorator: (child, _, _) => Transform.scale(
+                        scale: 1.02,
+                        child: Material(
+                          color: t.card,
+                          elevation: 8,
+                          shadowColor: Colors.black.withValues(
+                            alpha: t.dark ? 0.4 : 0.18,
                           ),
+                          borderRadius: BorderRadius.circular(
+                            QTokens.rowRadius,
+                          ),
+                          child: child,
                         ),
-                        child: child,
                       ),
-                      itemBuilder: (context, i) =>
-                          _row(context, songs[i], i, player, t),
+                      itemBuilder: (context, i) => RepaintBoundary(
+                        key: ValueKey('queue-${songs[i].path}'),
+                        child: _row(context, songs[i], i, player, t),
+                      ),
                     ),
                   ),
                 ),
             ],
           );
+          _sheetKey = key;
+          _sheetCache = sheet;
+          return sheet;
         },
       ),
     );

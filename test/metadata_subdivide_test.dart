@@ -121,6 +121,42 @@ void main() {
       );
     });
 
+    test('语言版别名归一：国语版=中文版、广东话版=粤语版', () {
+      expect(
+        SimilarityService.versionTagOf(mkSong('/a.flac', title: '夜曲 国语版')),
+        '中文版',
+      );
+      expect(
+        SimilarityService.versionTagOf(mkSong('/a.flac', title: '夜曲 广东话版')),
+        '粤语版',
+      );
+      expect(
+        SimilarityService.versionTagOf(mkSong('/a.flac', title: '夜曲 韩语版')),
+        '韩文版',
+      );
+      expect(
+        SimilarityService.versionTagOf(mkSong('/a.flac', title: '夜曲 闽南语版')),
+        '闽南语版',
+      );
+    });
+
+    test('英文语言名与无版后缀也认，通用版本被消解', () {
+      expect(
+        SimilarityService.versionTagOf(
+          mkSong('/a.flac', title: 'Song (Chinese Version)'),
+        ),
+        '中文版',
+      );
+      expect(
+        SimilarityService.versionTagOf(mkSong('/a.flac', title: 'Song - Korean')),
+        '韩文版',
+      );
+      expect(
+        SimilarityService.versionTagOf(mkSong('/a.flac', title: '夜曲中文')),
+        '中文版',
+      );
+    });
+
     test('inst 不误伤 Instinct', () {
       expect(
         SimilarityService.versionTagOf(mkSong('/a.flac', title: 'Instinct')),

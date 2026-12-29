@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import '../models/duplicate_group.dart';
 import '../services/backup_service.dart';
 import '../services/cache_service.dart';
@@ -5,6 +8,10 @@ import '../services/data_dir.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../services/player_service.dart';
+import '../services/playlist_service.dart';
+import '../services/playlist_transfer_service.dart';
+import '../services/scan_coordinator.dart';
 import '../services/settings_service.dart';
 import '../ui/qingling_ui.dart';
 import '../services/ignore_service.dart';
@@ -22,11 +29,11 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return QPage(
-      title: '扫描设置',
+      title: '设置',
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          _SectionHeader(title: '扫描设置'),
+          _SectionHeader(title: '扫描'),
           ValueListenableBuilder<bool>(
             valueListenable: SettingsService.autoScanNotifier,
             builder: (context, autoOn, _) => _QSettingsCard(
@@ -39,7 +46,7 @@ class SettingsScreen extends StatelessWidget {
               ],
             ),
           ),
-          _SectionHeader(title: '识别设置'),
+          _SectionHeader(title: '识别'),
           _QSettingsCard(
             children: [
               _fingerprintRow(),
@@ -48,10 +55,10 @@ class SettingsScreen extends StatelessWidget {
               _spectralRow(),
             ],
           ),
-          _SectionHeader(title: '回收站'),
-          _QSettingsCard(children: [_trashRetentionRow()]),
-          _SectionHeader(title: '缓存'),
-          _QSettingsCard(children: [const _CacheTile()]),
+          _SectionHeader(title: '通用'),
+          _QSettingsCard(
+            children: [const PredictiveBackTile(), _trashRetentionRow()],
+          ),
         ],
       ),
     );
@@ -87,9 +94,9 @@ class SettingsScreen extends StatelessWidget {
       builder: (context, keepN, _) => _Row(
         title: '每组保留最佳',
         subtitle: '自动勾选时，每组保留 $keepN 个音质最好的版本',
-        trailing: QSegmented<int>(
-          segments: const [(1, '1'), (2, '2'), (3, '3')],
+        trailing: QDropdown<int>(
           value: keepN,
+          options: const {1: '1个', 2: '2个', 3: '3个'},
           onChanged: (v) => SettingsService.keepBestNotifier.value = v,
         ),
       ),
@@ -156,9 +163,17 @@ class SettingsScreen extends StatelessWidget {
       valueListenable: SettingsService.autoScanDaysNotifier,
       builder: (context, days, _) => _Row(
         title: '扫描间隔',
-        trailing: QSegmented<int>(
-          segments: const [(7, '7天'), (14, '14天'), (30, '30天')],
+        trailing: QDropdown<int>(
           value: days,
+          options: const {
+            1: '每天',
+            3: '3天',
+            7: '7天',
+            14: '14天',
+            30: '30天',
+            60: '60天',
+            90: '90天',
+          },
           onChanged: (v) => SettingsService.autoScanDaysNotifier.value = v,
         ),
       ),
@@ -293,7 +308,73 @@ class _Row extends StatelessWidget {
     '目录统计' => QIcons.chart,
     '歌词去重' => QIcons.lyrics,
     '关于' => QIcons.info,
+    '数据' => QIcons.backup,
+    '播放' || '响度标准化' => QIcons.waveform,
+    '不被打断' => QIcons.shield,
+    '睡眠定时' => QIcons.timer,
+    '导入歌单' => QIcons.download,
+    '导出全部歌单' || '导出单个歌单' => QIcons.share,
+    '封面光效' => QIcons.image,
+    '流光背景' => QIcons.organize,
     _ => QIcons.settings,
+  };
+
+  /// 晦涩选项长按说明：只写用途——开它能解决什么问题、
+  /// 什么情况该开/该关，不堆术语。没收录的选项长按无反应。
+  String? get _help => switch (title) {
+    '扫描范围' =>
+      '用途：限定去哪些文件夹找歌。游戏音频、录音、缓存等不想进曲库的目录，'
+          '勾选「以下目录」只扫你选的几处，其余一律不碰。',
+    '自动扫描' =>
+      '用途：隔一段时间没扫时，启动应用自动扫一遍，把新加的歌收进曲库、'
+          '更新重复结果，不用手动点。间隔在下面选。',
+    '每组保留最佳' =>
+      '用途：重复歌曲自动勾选时，每组留几首不勾。默认留 1 首最好的；'
+          '想多留一个版本当保险（比如怕最好的那首其实有问题），选 2 或 3。',
+    '保留规则' =>
+      '用途：决定重复组里哪一首被留下来、不进删除项。音质优先按音质分留；'
+          '优先无损先保 FLAC/WAV；优先目录保你指定文件夹里的那份，'
+          '适合音乐都整理在一个目录、别处是散落副本的情况。',
+    '文件指纹匹配' =>
+      '用途：文件名、标签全都不同但内容一模一样的副本，靠文件内容比对找出来。'
+          '关掉扫描更快，但这类改过名的副本会漏掉。',
+    '组内版本细分' =>
+      '用途：同名同歌手、其实是不同版本或不同语言（现场版、中文版、韩文版）的歌，'
+          '拆开单独成组且不自动勾选，防止把想要的版本当重复删掉。'
+          '默认开启；扫描明显变慢时可以关。',
+    '扫描 30 秒以下短音频' =>
+      '用途：默认不扫 30 秒以下的音频，免得游戏音效、铃声、片段混进曲库。'
+          '你的短歌/间奏被漏掉时再打开。',
+    '假无损检测' =>
+      '用途：抓低码率音频转成 FLAC 冒充无损的文件，判出来后音质分降级，'
+          '重复组里不会优先保留它。只查组内无损文件，扫描会变慢。',
+    '忽略的分组' =>
+      '用途：你判定不是重复、点了忽略的分组存放在这里，以后扫描不再出现。'
+          '想反悔时进来逐条恢复。',
+    '清除扫描缓存' =>
+      '用途：扫描结果不对劲、或想让指纹全部重算时清掉缓存，下次扫描从头算。'
+          '只清缓存，不动歌曲、回收站和设置。',
+    '数据目录' =>
+      '用途：回收站、备份、清单存放在哪。默认在 Download/清聆，卸载不丢；'
+          '想换到别的目录（比如空间大的位置）时改这里，可一并搬移。',
+    '响度标准化' =>
+      '用途：把每首歌的音量拉平，安静的歌抬一点、响的歌压一点，'
+          '切歌不用反复调音量。不改文件本身，只是播放时调整。',
+    '不被打断' =>
+      '用途：开着时，其他应用出声（视频、导航播报、来电铃声）不会把音乐暂停或压低，'
+          '两个声音一起响，适合边听歌边刷视频。关掉则按系统惯例：'
+          '对方出声时音乐暂停，对方结束自动续播。',
+    '预测性返回' =>
+      '用途：侧滑返回时，手指滑多少、上一页就露出多少，松手前能反悔。'
+          '关掉则是普通的整页返回动画。',
+    '封面加歌词' =>
+      '用途：决定点播放页封面时进哪种歌词样式。开：封面缩小、歌词在旁；'
+          '关：直接全屏歌词。横滑进全屏歌词不受影响。',
+    '封面光效' =>
+      '用途：手指拖动封面倾斜时反光的样子。镜面是一束斜光，柔和多光是几处柔光，'
+          '纯外观，选顺眼的。',
+    '流光背景' => '用途：播放页背景按封面颜色流动取色。关掉是纯色背景，更省电也更安静。',
+    _ => null,
   };
 
   @override
@@ -303,6 +384,16 @@ class _Row extends StatelessWidget {
     subtitle: subtitle,
     trailing: trailing ?? (onTap != null ? const QChevron() : null),
     onTap: onTap,
+    onLongPress: _help == null
+        ? null
+        : () => showDialog<void>(
+            context: context,
+            builder: (c) => QDialog(
+              title: Text(title),
+              content: Text(_help!),
+              actions: [QButton(label: '知道了', onTap: () => Navigator.pop(c))],
+            ),
+          ),
     pressable: pressable ?? trailing != null,
   );
 }
@@ -422,7 +513,7 @@ Future<void> _showIgnoredGroupsDialog(BuildContext context) async {
                 builder: (context, labels, _) {
                   if (ignored.isEmpty) {
                     return const QEmpty(
-                      '没有被忽略的分组。',
+                      '没有忽略的分组',
                       icon: QIcons.list,
                       compact: true,
                     );
@@ -505,15 +596,16 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
   }
 }
 
-/// 扫描范围：顶部"全部目录"总开关 + 目录清单。
-/// 勾上就是扫，不勾就是不扫；可通过系统文件夹选择器添加预设之外的目录。
+/// 扫描范围：顶部"以下目录"勾选 + 目录清单。
+/// 勾选后仅扫描下方勾选的目录；不勾选则扫描全部目录。
+/// 可通过系统文件夹选择器添加预设之外的目录。
 Future<void> _showScanDirDialog(BuildContext context) async {
   final presets = [
     '/storage/emulated/0/Music',
     '/storage/emulated/0/Download',
     '/storage/emulated/0/Documents',
   ];
-  var scanAll = SettingsService.scanAllDirsNotifier.value;
+  var onlyBelow = !SettingsService.scanAllDirsNotifier.value;
   final selected = <String>{}..addAll(SettingsService.scanDirsNotifier.value);
 
   await showDialog(
@@ -526,24 +618,24 @@ Future<void> _showScanDirDialog(BuildContext context) async {
             mainAxisSize: MainAxisSize.min,
             children: [
               QRow(
-                title: '全部目录',
-                subtitle: '关闭后仅扫描下方勾选的目录',
-                selected: scanAll,
-                onTap: () => setState(() => scanAll = !scanAll),
+                title: '以下目录',
+                subtitle: '勾选后仅扫描下方目录，不勾选扫描全部目录',
+                selected: onlyBelow,
+                onTap: () => setState(() => onlyBelow = !onlyBelow),
                 trailing: QCheckbox(
-                  checked: scanAll,
-                  onTap: () => setState(() => scanAll = !scanAll),
+                  checked: onlyBelow,
+                  onTap: () => setState(() => onlyBelow = !onlyBelow),
                 ),
               ),
               const SizedBox(height: 8),
               for (final p in presets)
                 Opacity(
-                  opacity: scanAll ? 0.45 : 1,
+                  opacity: onlyBelow ? 1 : 0.45,
                   child: QRow(
                     title: p.split('/').last.isEmpty ? p : p.split('/').last,
                     subtitle: p,
                     selected: selected.contains(p),
-                    onTap: scanAll
+                    onTap: !onlyBelow
                         ? null
                         : () => setState(() {
                             selected.contains(p)
@@ -552,7 +644,7 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                           }),
                     trailing: QCheckbox(
                       checked: selected.contains(p),
-                      onTap: scanAll
+                      onTap: !onlyBelow
                           ? () {}
                           : () => setState(() {
                               selected.contains(p)
@@ -565,17 +657,17 @@ Future<void> _showScanDirDialog(BuildContext context) async {
               for (final p
                   in selected.where((e) => !presets.contains(e)).toList())
                 Opacity(
-                  opacity: scanAll ? 0.45 : 1,
+                  opacity: onlyBelow ? 1 : 0.45,
                   child: QRow(
                     title: p.split('/').last.isEmpty ? p : p.split('/').last,
                     subtitle: p,
                     selected: true,
-                    onTap: scanAll
+                    onTap: !onlyBelow
                         ? null
                         : () => setState(() => selected.remove(p)),
                     trailing: QCheckbox(
                       checked: true,
-                      onTap: scanAll
+                      onTap: !onlyBelow
                           ? () {}
                           : () => setState(() => selected.remove(p)),
                     ),
@@ -588,7 +680,7 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                   label: '添加目录…',
                   secondary: true,
                   icon: QIcons.newFolder,
-                  onTap: scanAll
+                  onTap: !onlyBelow
                       ? null
                       : () async {
                           final dir = await FilePicker.platform
@@ -611,10 +703,10 @@ Future<void> _showScanDirDialog(BuildContext context) async {
           QButton(
             label: '确定',
             onTap: () {
-              SettingsService.scanAllDirsNotifier.value = scanAll;
-              SettingsService.scanDirsNotifier.value = scanAll
-                  ? []
-                  : selected.toList();
+              SettingsService.scanAllDirsNotifier.value = !onlyBelow;
+              SettingsService.scanDirsNotifier.value = onlyBelow
+                  ? selected.toList()
+                  : [];
               Navigator.pop(ctx);
             },
           ),
@@ -737,15 +829,16 @@ class _DataDirTileState extends State<DataDirTile> {
   }
 }
 
-/// 备份与恢复行：标准备份单 JSON，存数据目录/备份/。
-class BackupTile extends StatefulWidget {
-  const BackupTile({super.key});
+/// 数据入口：备份与恢复、歌单导入导出、存放位置与缓存。
+class DataTile extends StatefulWidget {
+  const DataTile({super.key, required this.coordinator});
+  final ScanCoordinator coordinator;
 
   @override
-  State<BackupTile> createState() => _BackupTileState();
+  State<DataTile> createState() => _DataTileState();
 }
 
-class _BackupTileState extends State<BackupTile> {
+class _DataTileState extends State<DataTile> {
   bool _busy = false;
 
   void _snack(String msg) {
@@ -873,21 +966,139 @@ class _BackupTileState extends State<BackupTile> {
     }
   }
 
+  String _safeFileName(String name) =>
+      name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+
+  Future<void> _saveTextFile(String fileName, String content) async {
+    final path = await FilePicker.platform.saveFile(
+      dialogTitle: '保存文件',
+      fileName: fileName,
+      bytes: Uint8List.fromList(utf8.encode(content)),
+    );
+    if (path != null) _snack('已保存 $fileName');
+  }
+
+  Future<void> _exportAllPlaylists() async {
+    try {
+      await _saveTextFile(
+        '清聆歌单.json',
+        PlaylistTransferService.exportJson(PlaylistService.playlists.value),
+      );
+    } catch (e) {
+      AppLog.warn('playlist export all failed', e);
+      _snack('导出失败');
+    }
+  }
+
+  Future<void> _exportOnePlaylist() async {
+    final playlists = PlaylistService.playlists.value;
+    final picked = await showDialog<Playlist>(
+      context: context,
+      builder: (c) => QDialog(
+        title: const Text('导出歌单'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 420),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final pl in playlists)
+                  QRow(
+                    title: pl.name,
+                    subtitle: '${pl.entries.length} 首 · M3U8',
+                    onTap: () => Navigator.pop(c, pl),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          QButton(label: '取消', secondary: true, onTap: () => Navigator.pop(c)),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await _saveTextFile(
+        '${_safeFileName(picked.name)}.m3u8',
+        PlaylistTransferService.exportM3u8(picked),
+      );
+    } catch (e) {
+      AppLog.warn('playlist export one failed', e);
+      _snack('导出失败');
+    }
+  }
+
+  Future<void> _importPlaylist() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['m3u8', 'm3u', 'json', 'txt'],
+    );
+    final path = result?.files.single.path;
+    if (path == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final parsed = await PlaylistTransferService.parseFile(
+        path,
+        widget.coordinator.allSongs,
+      );
+      if (!mounted) return;
+      final names = parsed.playlists.map((p) => p.name).join('、');
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => QDialog(
+          title: const Text('导入歌单'),
+          content: Text(
+            '$names\n共 ${parsed.songCount} 首'
+            '${parsed.skipped > 0 ? '，${parsed.skipped} 首未找到将跳过' : ''}\n'
+            '「我喜欢」会并入现有收藏，自建歌单新建不覆盖。',
+          ),
+          actions: [
+            QButton(
+              label: '取消',
+              secondary: true,
+              onTap: () => Navigator.pop(c, false),
+            ),
+            QButton(label: '导入', onTap: () => Navigator.pop(c, true)),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      final r = await PlaylistService.importTransfer(parsed.playlists);
+      _snack(
+        '导入完成：新建歌单 ${r.playlistsAdded} 个'
+        '${r.favoritesAdded > 0 ? '，我喜欢并入 ${r.favoritesAdded} 首' : ''}'
+        '${parsed.skipped > 0 ? '，跳过 ${parsed.skipped} 首' : ''}',
+      );
+    } on FormatException catch (e) {
+      _snack(e.message);
+    } catch (e) {
+      AppLog.warn('playlist import failed', e);
+      _snack('导入失败，文件可能已损坏');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return _Row(
-      title: '备份与恢复',
-      subtitle: _busy ? '正在处理…' : '导出或恢复设置、忽略分组、清单与回收站记录',
+      title: '数据',
+      subtitle: _busy ? '正在处理…' : '备份、歌单导入导出、存放位置与缓存',
       trailing: const QChevron(),
       onTap: _busy
           ? null
           : () => Navigator.push(
               context,
-              MaterialPageRoute(
-                builder: (_) => BackupScreen(
+              QSlidePageRoute(
+                builder: (_) => DataScreen(
                   onExport: _export,
                   onImportList: _importFromList,
                   onImportFile: _importFromFile,
+                  onImportPlaylist: _importPlaylist,
+                  onExportAllPlaylists: _exportAllPlaylists,
+                  onExportOnePlaylist: _exportOnePlaylist,
                 ),
               ),
             ),
@@ -895,21 +1106,27 @@ class _BackupTileState extends State<BackupTile> {
   }
 }
 
-/// 备份与恢复二级页：导出/恢复四入口 + 数据目录，我的页只留入口。
-class BackupScreen extends StatelessWidget {
-  const BackupScreen({
+/// 数据二级页：备份与恢复、歌单、存放位置、缓存，小标题分组。
+class DataScreen extends StatelessWidget {
+  const DataScreen({
     super.key,
     required this.onExport,
     required this.onImportList,
     required this.onImportFile,
+    required this.onImportPlaylist,
+    required this.onExportAllPlaylists,
+    required this.onExportOnePlaylist,
   });
   final Future<void> Function() onExport;
   final Future<void> Function() onImportList;
   final Future<void> Function() onImportFile;
+  final Future<void> Function() onImportPlaylist;
+  final Future<void> Function() onExportAllPlaylists;
+  final Future<void> Function() onExportOnePlaylist;
   @override
   Widget build(BuildContext context) {
     return QPage(
-      title: '备份与恢复',
+      title: '数据',
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
         children: [
@@ -917,7 +1134,7 @@ class BackupScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const QSection('备份'),
+                const QSection('备份与恢复'),
                 _Row(
                   title: '导出备份',
                   subtitle: '全部设置、忽略分组、导出清单与回收站记录',
@@ -940,7 +1157,38 @@ class BackupScreen extends StatelessWidget {
           QCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('歌单'),
+                _Row(
+                  title: '导入歌单',
+                  subtitle: 'M3U8 / M3U / 清聆 JSON，按曲库自动对齐',
+                  onTap: onImportPlaylist,
+                ),
+                _Row(
+                  title: '导出全部歌单',
+                  subtitle: '清聆 JSON，含「我喜欢」，可完整导入回来',
+                  onTap: onExportAllPlaylists,
+                ),
+                _Row(
+                  title: '导出单个歌单',
+                  subtitle: 'M3U8，其他播放器也能打开',
+                  onTap: onExportOnePlaylist,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [const QSection('存放位置'), const DataDirTile()],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [const QSection('缓存'), const _CacheTile()],
             ),
           ),
         ],
@@ -955,15 +1203,15 @@ class AppearanceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _Row(
     title: '外观',
-    subtitle: '高亮色、昼夜、字体、仪表盘样式与返回',
+    subtitle: '高亮色、昼夜、字体、封面与流光',
     onTap: () => Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const AppearanceScreen()),
+      QSlidePageRoute(builder: (_) => const AppearanceScreen()),
     ),
   );
 }
 
-/// 外观二级页：高亮色/昼夜/字体/仪表盘样式/预测性返回/封面加歌词。
+/// 外观二级页：主题 / 播放页 / 整理页，小标题分组。
 class AppearanceScreen extends StatelessWidget {
   const AppearanceScreen({super.key});
   @override
@@ -977,16 +1225,174 @@ class AppearanceScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const QSection('外观'),
+                const QSection('主题'),
                 const AccentColorTile(),
                 const ThemeModeTile(),
                 const FontFamilyTile(),
-                const DashboardStyleTile(),
-                const PredictiveBackTile(),
-                const CoverLyricsTile(),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('播放页'),
                 const CoverLightTile(),
                 const FluidBackgroundTile(),
               ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [const QSection('整理页'), const DashboardStyleTile()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 睡眠定时选择：关闭 / 播完本首 / 10~90 分钟。
+Future<void> showSleepTimerMenu(BuildContext context) async {
+  final player = PlayerService.instance;
+  final choice = await qShowMenu<String>(
+    context,
+    items: [
+      if (player.sleepTimerActive) const QMenuItem('off', '关闭定时', danger: true),
+      const QMenuItem('after', '播完本首'),
+      for (final m in [10, 20, 30, 45, 60, 90]) QMenuItem('$m', '$m 分钟后'),
+    ],
+  );
+  if (choice == null || !context.mounted) return;
+  if (choice == 'off') {
+    player.cancelSleepTimer();
+    qSnack(context, '睡眠定时已关闭');
+  } else if (choice == 'after') {
+    player.setSleepTimer(afterCurrent: true);
+    qSnack(context, '播完本首后暂停');
+  } else {
+    final minutes = int.parse(choice);
+    player.setSleepTimer(after: Duration(minutes: minutes));
+    qSnack(context, '$minutes 分钟后暂停');
+  }
+}
+
+String sleepTimerLabel(PlayerService player) {
+  if (player.sleepAfterCurrent) return '本首后';
+  final left = player.sleepRemaining;
+  if (left == null) return '';
+  final minutes = (left.inSeconds / 60).ceil();
+  return minutes >= 60 ? '${minutes ~/ 60}时${minutes % 60}分' : '$minutes分';
+}
+
+/// 我的页播放入口：响度、睡眠定时、歌词。
+class PlaybackTile extends StatelessWidget {
+  const PlaybackTile({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: SettingsService.loudnessNormalizationNotifier,
+    builder: (context, loudness, _) => ListenableBuilder(
+      listenable: PlayerService.instance,
+      builder: (context, _) {
+        final player = PlayerService.instance;
+        return _Row(
+          title: '播放',
+          subtitle: [
+            '响度标准化${loudness ? '开' : '关'}',
+            if (player.sleepTimerActive) '睡眠定时 ${sleepTimerLabel(player)}',
+            '封面加歌词',
+          ].join(' · '),
+          trailing: const QChevron(),
+          onTap: () => Navigator.push(
+            context,
+            QSlidePageRoute(builder: (_) => const PlaybackScreen()),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// 播放二级页：声音 / 定时 / 歌词，小标题分组。
+class PlaybackScreen extends StatelessWidget {
+  const PlaybackScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return QPage(
+      title: '播放',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        children: [
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('声音'),
+                ValueListenableBuilder<bool>(
+                  valueListenable:
+                      SettingsService.loudnessNormalizationNotifier,
+                  builder: (context, enabled, _) => _Row(
+                    title: '响度标准化',
+                    subtitle: enabled ? '已开启：安静的歌抬、响的歌压，切歌音量更齐' : '已关闭：按原音量播放',
+                    trailing: QSwitch(
+                      value: enabled,
+                      onChanged: (v) =>
+                          SettingsService.loudnessNormalizationNotifier.value =
+                              v,
+                    ),
+                  ),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: SettingsService.uninterruptedNotifier,
+                  builder: (context, enabled, _) => _Row(
+                    title: '不被打断',
+                    subtitle: enabled
+                        ? '已开启：其他应用出声时音乐不暂停、不压低'
+                        : '已关闭：被其他应用打断时暂停，结束后自动续播',
+                    trailing: QSwitch(
+                      value: enabled,
+                      onChanged: (v) =>
+                          SettingsService.uninterruptedNotifier.value = v,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('定时'),
+                ListenableBuilder(
+                  listenable: PlayerService.instance,
+                  builder: (context, _) {
+                    final player = PlayerService.instance;
+                    return Builder(
+                      builder: (btnContext) => _Row(
+                        title: '睡眠定时',
+                        subtitle: player.sleepTimerActive
+                            ? '将在${player.sleepAfterCurrent ? '本首播完' : '${sleepTimerLabel(player)}后'}暂停'
+                            : '到时自动暂停播放',
+                        trailing: const QChevron(),
+                        onTap: () => showSleepTimerMenu(btnContext),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [const QSection('歌词'), const CoverLyricsTile()],
             ),
           ),
         ],

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
@@ -13,7 +14,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song_file.dart';
 import 'app_log.dart';
 import 'cache_service.dart';
+import 'loudness_service.dart';
 import 'media_tags_service.dart';
+import 'settings_service.dart';
 
 /// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
 enum PlayMode { sequential, shuffle, repeatAll, repeatOne }
@@ -59,16 +62,44 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     );
     _player.currentIndexStream.listen((i) {
       if (i != null && i >= 0 && i < _queue.length && i != _index) {
+        final wasAfterCurrent = _sleepAfterCurrent;
         _index = i;
         _publishMediaItem(_queue[i]);
         _persistSoon();
+        _applyLoudnessForCurrent();
+        if (wasAfterCurrent) {
+          // 播完本首自动切下一首才停；手动跳歌（上一首远未播完）
+          // 视为改主意，取消定时不打断新歌。
+          final remaining = _sleepTrackDuration - _sleepTrackPosition;
+          if (remaining <= const Duration(seconds: 3)) {
+            _clearSleepTimer();
+            unawaited(pause());
+          } else {
+            _clearSleepTimer();
+          }
+        }
       }
       notifyListeners();
     });
+    SettingsService.loudnessNormalizationNotifier.addListener(
+      _applyLoudnessForCurrent,
+    );
+    SettingsService.uninterruptedNotifier.addListener(_onUninterruptedChanged);
     _player.playerStateStream.listen((_) => notifyListeners());
+    // 播放/暂停的每一次变化都重播通知栏状态：音频焦点被抢时
+    // 引擎自己停下，只靠 playbackEventStream 广播会漏掉这次变化，
+    // 通知栏还显示"播放中"与实际不同步。
+    _player.playingStream.listen((_) {
+      _broadcastState(_player.playbackEvent);
+      notifyListeners();
+    });
+    unawaited(_setupAudioFocus());
     // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
     // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
     _player.positionStream.listen((pos) {
+      _sleepTrackPosition = pos;
+      _sleepTrackDuration =
+          _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
       if ((pos - _lastNotifiedPosition).abs() >=
           const Duration(milliseconds: 400)) {
         _lastNotifiedPosition = pos;
@@ -103,12 +134,120 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     await _instance!._restore();
   }
 
-  final AudioPlayer _player = AudioPlayer();
+  // 中断与音频焦点自管（不被打断开关要能动态生效）：
+  // 关 just_audio 自带的中断处理与会话激活，改走下方监听。
+  final AudioPlayer _player = AudioPlayer(
+    handleInterruptions: false,
+    handleAudioSessionActivation: false,
+  );
+  AudioSession? _session;
+
+  /// 被音频焦点打断暂停后，对方结束是否自动续播。
+  bool _resumeAfterInterruption = false;
+
+  bool get _uninterrupted => SettingsService.uninterruptedNotifier.value;
+
+  Future<void> _setupAudioFocus() async {
+    try {
+      final session = await AudioSession.instance;
+      _session = session;
+      await session.configure(const AudioSessionConfiguration.music());
+      session.interruptionEventStream.listen((event) {
+        if (event.begin) {
+          if (event.type == AudioInterruptionType.duck) return;
+          // 不被打断：忽略焦点抢占，音乐照常播（与对方叠加）。
+          if (_uninterrupted) return;
+          if (_player.playing) {
+            _resumeAfterInterruption = true;
+            _intendedPlaying = false;
+            unawaited(_player.pause());
+            _broadcastState(_player.playbackEvent);
+            _persistSoon();
+            notifyListeners();
+          }
+        } else {
+          if (event.type == AudioInterruptionType.pause &&
+              _resumeAfterInterruption &&
+              !_uninterrupted) {
+            _resumeAfterInterruption = false;
+            _intendedPlaying = true;
+            unawaited(_playEngine());
+          } else if (event.type == AudioInterruptionType.unknown) {
+            // 永久失去焦点（对方开始长期播放）：不自动续播。
+            _resumeAfterInterruption = false;
+          }
+        }
+      });
+      session.becomingNoisyEventStream.listen((_) {
+        // 耳机拔出/蓝牙断开：无论不被打断开没开都暂停，防外放。
+        if (_player.playing) {
+          _resumeAfterInterruption = false;
+          _intendedPlaying = false;
+          unawaited(_player.pause());
+          _broadcastState(_player.playbackEvent);
+          _persistSoon();
+          notifyListeners();
+        }
+      });
+    } catch (e) {
+      AppLog.warn('player audio focus setup failed', e);
+    }
+  }
+
+  /// 开播前请求音频焦点；不被打断开时不请求，
+  /// 不抢别人的、也不被别人抢（两边叠加播放）。
+  Future<void> _requestFocus() async {
+    if (_uninterrupted) return;
+    try {
+      final session = _session ??= await AudioSession.instance;
+      await session.setActive(true);
+    } catch (e) {
+      AppLog.warn('player request focus failed', e);
+    }
+  }
+
+  Future<void> _abandonFocus() async {
+    try {
+      final session = _session ??= await AudioSession.instance;
+      await session.setActive(false);
+    } catch (e) {
+      AppLog.warn('player abandon focus failed', e);
+    }
+  }
+
+  Future<void> _playEngine() async {
+    await _requestFocus();
+    await _player.play();
+  }
+
+  /// 不被打断开关切换时即时生效：开→释放焦点不再被抢；
+  /// 关→正在播就重新请求焦点，恢复系统惯例。
+  void _onUninterruptedChanged() {
+    if (_uninterrupted) {
+      _resumeAfterInterruption = false;
+      unawaited(_abandonFocus());
+    } else if (_player.playing) {
+      unawaited(_requestFocus());
+    }
+  }
   List<SongFile> _queue = const [];
   int _index = -1;
   PlayMode _mode = PlayMode.sequential;
   bool _intendedPlaying = false;
   Duration _lastNotifiedPosition = Duration.zero;
+
+  // 睡眠定时：到时暂停；或播完本首暂停。进程在后台/锁屏时
+  // 前台服务保活，Timer 照常触发。
+  Timer? _sleepTimer;
+  Timer? _sleepTicker;
+  DateTime? _sleepEndsAt;
+  bool _sleepAfterCurrent = false;
+  Duration _sleepTrackPosition = Duration.zero;
+  Duration _sleepTrackDuration = Duration.zero;
+
+  // 响度标准化当前已应用增益与音量渐变代次（防旧渐变覆盖新歌）。
+  double? _appliedGainDb;
+  int _volumeFadeGen = 0;
 
   List<SongFile> get songs => _queue;
   int get index => _index;
@@ -120,6 +259,106 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Duration get duration =>
       _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
   Stream<Duration> get positionStream => _player.positionStream;
+
+  /// 睡眠定时结束时刻；播完本首模式或未设定时为 null。
+  DateTime? get sleepEndsAt => _sleepEndsAt;
+  bool get sleepAfterCurrent => _sleepAfterCurrent;
+  bool get sleepTimerActive => _sleepEndsAt != null || _sleepAfterCurrent;
+  Duration? get sleepRemaining {
+    final end = _sleepEndsAt;
+    if (end == null) return null;
+    final left = end.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  /// 设定睡眠定时：[after] 后暂停；[afterCurrent] 播完本首暂停；
+  /// 两者都空即取消。
+  void setSleepTimer({Duration? after, bool afterCurrent = false}) {
+    _clearSleepTimer();
+    if (afterCurrent) {
+      _sleepAfterCurrent = true;
+      _sleepTrackPosition = _player.position;
+      _sleepTrackDuration = duration;
+    } else if (after != null && after > Duration.zero) {
+      _sleepEndsAt = DateTime.now().add(after);
+      _sleepTimer = Timer(after, () {
+        _clearSleepTimer();
+        unawaited(pause());
+        notifyListeners();
+      });
+      _sleepTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        notifyListeners();
+      });
+    }
+    notifyListeners();
+  }
+
+  void cancelSleepTimer() {
+    _clearSleepTimer();
+    notifyListeners();
+  }
+
+  void _clearSleepTimer() {
+    _sleepTimer?.cancel();
+    _sleepTicker?.cancel();
+    _sleepTimer = null;
+    _sleepTicker = null;
+    _sleepEndsAt = null;
+    _sleepAfterCurrent = false;
+  }
+
+  /// 响度标准化：按当前歌增益渐变音量，并预取下一首。
+  /// 关闭时恢复满音量。分析未就绪先用基准音量，好了再渐变，
+  /// 切歌不爆音。
+  void _applyLoudnessForCurrent() {
+    final song = current;
+    if (!SettingsService.loudnessNormalizationNotifier.value) {
+      _appliedGainDb = null;
+      _fadeVolumeTo(1.0);
+      return;
+    }
+    if (song == null) return;
+    final next = _index + 1 < _queue.length ? _queue[_index + 1] : null;
+    LoudnessService.prefetch(next);
+    final cached = LoudnessService.cachedGain(song);
+    if (cached != null) {
+      _appliedGainDb = cached;
+      _fadeVolumeTo(LoudnessService.volumeForGain(cached));
+      return;
+    }
+    _fadeVolumeTo(LoudnessService.baseVolume);
+    unawaited(
+      LoudnessService.gainForSong(song).then((gain) {
+        if (gain == null || current?.path != song.path) return;
+        if (!SettingsService.loudnessNormalizationNotifier.value) return;
+        _appliedGainDb = gain;
+        _fadeVolumeTo(LoudnessService.volumeForGain(gain));
+      }),
+    );
+  }
+
+  double? get appliedGainDb => _appliedGainDb;
+
+  void _fadeVolumeTo(double target) {
+    final gen = ++_volumeFadeGen;
+    final from = _player.volume;
+    if ((from - target).abs() < 0.01) {
+      unawaited(_player.setVolume(target));
+      return;
+    }
+    const steps = 12;
+    var step = 0;
+    Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (gen != _volumeFadeGen) {
+        timer.cancel();
+        return;
+      }
+      step++;
+      final v = from + (target - from) * (step / steps);
+      unawaited(_player.setVolume(v.clamp(0.0, 1.0).toDouble()));
+      if (step >= steps) timer.cancel();
+    });
+  }
 
   static const _stateKey = 'playback_state_v1';
   DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -369,16 +608,34 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     playbackState.add(
       playbackState.value.copyWith(
         controls: [
+          // 左模式（点按轮换顺序/随机/列表循环/单曲循环，图标随模式变）、
+          // 中间上/播/下、右关闭（停播并收起通知栏）。
+          MediaControl(
+            androidIcon: switch (_mode) {
+              PlayMode.sequential => 'drawable/ic_stat_mode_sequential',
+              PlayMode.shuffle => 'drawable/ic_stat_mode_shuffle',
+              PlayMode.repeatAll => 'drawable/ic_stat_mode_repeat',
+              PlayMode.repeatOne => 'drawable/ic_stat_mode_repeat_one',
+            },
+            label: _mode.label,
+            action: MediaAction.custom,
+            customAction: const CustomMediaAction(name: 'cycle_mode'),
+          ),
           MediaControl.skipToPrevious,
           if (_player.playing) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
+          const MediaControl(
+            androidIcon: 'drawable/ic_stat_close',
+            label: '关闭',
+            action: MediaAction.stop,
+          ),
         ],
         systemActions: const {
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,
         },
-        androidCompactActionIndices: const [0, 1, 2],
+        androidCompactActionIndices: const [1, 2, 3],
         processingState: switch (_player.processingState) {
           ProcessingState.idle => AudioProcessingState.idle,
           ProcessingState.loading => AudioProcessingState.loading,
@@ -388,10 +645,15 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         },
         playing:
             _intendedPlaying &&
+            (_player.playing ||
+                _player.processingState == ProcessingState.loading ||
+                _player.processingState == ProcessingState.buffering) &&
             _player.processingState != ProcessingState.completed,
-        // 切歌 loading 期间 just_audio playing 会短暂变 false，
+        // 切歌 loading/buffering 期间 just_audio playing 短暂变 false，
         // 若如实广播，audio_service 会退出再进入前台服务，
-        // HyperOS 上该循环触发 ANR 杀进程；以意图为准。
+        // HyperOS 上该循环触发 ANR 杀进程；这段按意图广播。
+        // ready 后以实际为准：音频焦点被抢引擎停下时，
+        // 通知栏必须同步显示暂停，不能还报播放中。
         updatePosition: _player.position,
         bufferedPosition: _player.bufferedPosition,
         speed: _player.speed,
@@ -412,12 +674,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         for (final s in songs) AudioSource.file(s.path),
       ], initialIndex: _index);
       await _applyMode();
+      _applyLoudnessForCurrent();
       notifyListeners();
       AppLog.info(
         'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
       );
       _persistSoon();
-      await _player.play();
+      await _playEngine();
     } catch (e) {
       AppLog.warn('player playQueue failed', e);
       rethrow;
@@ -442,6 +705,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     await _applyMode();
     _persistSoon();
     notifyListeners();
+    if (current != null) _broadcastState(_player.playbackEvent);
+  }
+
+  @override
+  Future<void> customAction(String name, [Map<String, dynamic>? extras]) async {
+    if (name == 'cycle_mode') await cycleMode();
   }
 
   Future<void> setMode(PlayMode mode) async {
@@ -450,6 +719,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     await _applyMode();
     _persistSoon();
     notifyListeners();
+    if (current != null) _broadcastState(_player.playbackEvent);
   }
 
   /// 删除歌曲后同步播放队列：被删的从队列剔除；正在播的被删则
@@ -534,17 +804,68 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     return from < current ? current : current + 1;
   }
 
+  /// 搜索点歌的落点：当前曲之后一位；队列空为 0。
+  static int insertAfterCurrentTarget({
+    required int current,
+    required int length,
+  }) => length <= 0 ? 0 : (current + 1).clamp(0, length);
+
+  /// 搜索点歌：插入当前播放之后并立即播放，不清空原队列，
+  /// 播完接着原队列后面的歌。已在队列里的挪到当前之后
+  /// 不重复插入；点的就是当前曲则从头播。单曲循环下
+  /// 手动点歌即切回顺序，免得插入的歌一直循环。
+  Future<void> insertAndPlay(SongFile song) async {
+    if (_queue.isEmpty) {
+      await playQueue([song], 0);
+      return;
+    }
+    if (current?.path == song.path) {
+      await jumpTo(_index);
+      return;
+    }
+    if (_mode == PlayMode.repeatOne) {
+      _mode = PlayMode.sequential;
+      try {
+        await _applyMode();
+      } catch (e) {
+        AppLog.warn('player insertAndPlay mode failed', e);
+      }
+    }
+    final existing = _queue.indexWhere((s) => s.path == song.path);
+    if (existing >= 0) {
+      final target = playNextTarget(current: _index, from: existing);
+      if (target != null) await moveInQueue(existing, target);
+      await jumpTo(_index + 1);
+      return;
+    }
+    final target = insertAfterCurrentTarget(
+      current: _index,
+      length: _queue.length,
+    );
+    final list = List<SongFile>.of(_queue)..insert(target, song);
+    _queue = List.unmodifiable(list);
+    notifyListeners();
+    try {
+      await _player.insertAudioSource(target, AudioSource.file(song.path));
+    } catch (e) {
+      AppLog.warn('player insertAndPlay insert failed', e);
+      rethrow;
+    }
+    await jumpTo(target);
+  }
+
   /// 跳到队列第 [i] 首从头播放（点当前曲即重播）。
   Future<void> jumpTo(int i) async {
     if (i < 0 || i >= _queue.length) return;
     _intendedPlaying = true;
     _index = i;
     _publishMediaItem(_queue[i]);
+    _applyLoudnessForCurrent();
     notifyListeners();
     try {
       await _player.seek(Duration.zero, index: i);
       _persistSoon();
-      await _player.play();
+      await _playEngine();
     } catch (e) {
       AppLog.warn('player jumpTo failed', e);
     }
@@ -629,7 +950,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       } else if (wasCurrent) {
         await _player.seek(Duration.zero, index: _index);
         if (hasSuccessor && wasIntendedPlaying) {
-          await _player.play();
+          await _playEngine();
         } else {
           await _player.pause();
         }
@@ -645,10 +966,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (current == null) return;
     if (_player.playing) {
       _intendedPlaying = false;
+      _resumeAfterInterruption = false;
       AppLog.info(
         'player pause index=$_index posMs=${_player.position.inMilliseconds}',
       );
       await _player.pause();
+      unawaited(_abandonFocus());
       _persistSoon();
     } else {
       // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
@@ -656,7 +979,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         await _player.seek(Duration.zero, index: _index);
       }
       _intendedPlaying = true;
-      await _player.play();
+      await _playEngine();
     }
     notifyListeners();
   }
@@ -672,13 +995,15 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_player.processingState == ProcessingState.completed) {
       await _player.seek(Duration.zero, index: _index);
     }
-    await _player.play();
+    await _playEngine();
   }
 
   @override
   Future<void> pause() async {
     _intendedPlaying = false;
+    _resumeAfterInterruption = false;
     await _player.pause();
+    unawaited(_abandonFocus());
     _persistSoon();
   }
 
@@ -694,10 +1019,17 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   @override
   Future<void> skipToPrevious() => _player.seekToPrevious();
 
+  /// 通知栏右「关闭」：暂停并收起通知栏/前台服务，
+  /// 队列与进度保留，回应用点播放可续播（不销毁引擎）。
   @override
   Future<void> stop() async {
+    _clearSleepTimer();
     _intendedPlaying = false;
-    await _player.stop();
+    _resumeAfterInterruption = false;
+    await _player.pause();
+    unawaited(_abandonFocus());
+    _persistSoon();
     await super.stop();
+    notifyListeners();
   }
 }

@@ -15,6 +15,7 @@ const _groups = <String, List<_LicenseItem>>{
   'MIT': [
     _LicenseItem('just_audio', 'Ryan Heise', 'just_audio'),
     _LicenseItem('audio_service', 'Ryan Heise', 'audio_service'),
+    _LicenseItem('audio_session', 'Ryan Heise', 'audio_session'),
     _LicenseItem('audioplayers', 'Blue Fire', 'audioplayers'),
     _LicenseItem('permission_handler', 'Baseflow', 'permission_handler'),
     _LicenseItem('file_picker', 'Miguel Ruivo', 'file_picker'),
@@ -70,7 +71,7 @@ class LicensesScreen extends StatelessWidget {
                         if (!context.mounted) return;
                         Navigator.push(
                           context,
-                          MaterialPageRoute(
+                          QSlidePageRoute(
                             builder: (_) => QPage(
                               title: item.name,
                               child: ListView(

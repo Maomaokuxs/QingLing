@@ -83,3 +83,22 @@ int compareByNameInitial(String a, String b) {
   if (ka != kb) return ka.compareTo(kb);
   return a.toLowerCase().compareTo(b.toLowerCase());
 }
+
+/// 整串拼音首字母（小写）：中文取拼音首字母，英文/数字取自身，
+/// 符号空格跳过。搜索用，如「夜色练习曲」→ yslxq。
+String pinyinInitials(String text) {
+  final buf = StringBuffer();
+  for (final rune in text.runes) {
+    final ch = String.fromCharCode(rune);
+    final code = rune;
+    if ((code >= 0x41 && code <= 0x5A) || (code >= 0x61 && code <= 0x7A)) {
+      buf.write(ch.toLowerCase());
+    } else if (code >= 0x30 && code <= 0x39) {
+      buf.write(ch);
+    } else {
+      final initial = _initialByCode[code];
+      if (initial != null) buf.write(initial.toLowerCase());
+    }
+  }
+  return buf.toString();
+}

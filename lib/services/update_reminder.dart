@@ -3,9 +3,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'update_service.dart';
 
 /// 自动更新提醒节流（RuleSearch 式）：
-/// 同一远程版本+构建每天最多自动弹一次；累计点「稍后」或关闭 3 次后，
-/// 该版本不再自动弹；远程换新版本或新构建后重新计数。
-/// 手动检查更新不走这里，永远照常弹。
+/// 只有真有新版本才自动弹；同版本热修复（构建号不同）不自动弹，
+/// 避免测试包/重装后每次启动都弹「此版本已修复」。
+/// 同一远程版本每天最多自动弹一次；累计点「稍后」或关闭 3 次后，
+/// 该版本不再自动弹；远程换新版本后重新计数。
+/// 手动检查更新不走这里，永远照常弹（含同版本热修复）。
 ///
 /// 这是本机提醒记录、不是用户设置，单独落盘，不纳入标准备份。
 class UpdateReminder {
@@ -40,11 +42,12 @@ class UpdateReminder {
     return storedLastShownDate != today;
   }
 
-  /// 当前远程更新今天是否允许自动弹。
+  /// 当前远程更新今天是否允许自动弹。同版本热修复永不自动弹。
   static Future<bool> shouldShowAutomatic(
     UpdateInfo info, {
     DateTime? now,
   }) async {
+    if (info.isHotfix) return false;
     final prefs = await SharedPreferences.getInstance();
     return shouldShow(
       storedIdentity: prefs.getString(_identityKey) ?? '',

@@ -221,4 +221,52 @@ void main() {
     await tester.pump();
     expect(find.text('未在播放'), findsOneWidget);
   });
+
+  testWidgets('底栏直接套标签栏胶囊急停水撞边界', (tester) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var index = 0;
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => QFloatingNav(
+            index: index,
+            onChanged: (i) => setState(() => index = i),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    Positioned capsule() => tester.widget<Positioned>(
+      find
+          .descendant(
+            of: find.byType(QFloatingNav),
+            matching: find.byType(Positioned),
+          )
+          .first,
+    );
+    const itemW = (390 - 20) / 3;
+    expect(capsule().width, closeTo(itemW, 0.01));
+    await tester.tap(find.text('我的'));
+    // 加速经过中间「整理」时不变形、不拉长尾巴。
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(capsule().width, closeTo(itemW, 0.01));
+    expect(capsule().top, 7);
+    // 急停撞右边界：前缘钉住右端，横向收窄、纵向膨大。
+    for (var i = 0; i < 18; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final hit = capsule();
+    expect(hit.width, lessThan(itemW));
+    expect(hit.left! + hit.width!, closeTo(370, 0.01));
+    expect(hit.top, lessThan(7));
+    // 一次惯性后恢复一格宽落位。
+    await tester.pumpAndSettle();
+    expect(capsule().width, closeTo(itemW, 0.01));
+    expect(capsule().left, closeTo(itemW * 2, 0.01));
+    expect(capsule().top, 7);
+  });
 }

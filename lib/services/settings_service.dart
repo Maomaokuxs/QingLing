@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 设置服务：21 个设置项的唯一持有者。
+/// 设置服务：22 个设置项的唯一持有者。
 ///
 /// 界面、扫描服务、备份都从这里读写，不再各自 import main.dart
 /// 拿全局变量。每个设置是一个 [ValueNotifier]，改动自动落盘
@@ -49,14 +49,27 @@ class SettingsService {
     false,
   );
 
+  /// 响度标准化：默认关闭。开时按每首歌的响度自动调音量，
+  /// 安静的歌抬、响的歌压，切歌听感更齐。
+  static final ValueNotifier<bool> loudnessNormalizationNotifier =
+      ValueNotifier(false);
+
+  /// 不被打断：默认关闭。开时不请求音频焦点、忽略其他应用的
+  /// 焦点抢占，来电/视频/导航播报时音乐不暂停、不压低（与对方
+  /// 声音叠加）；关时按系统惯例被打断暂停、对方结束自动续播。
+  static final ValueNotifier<bool> uninterruptedNotifier = ValueNotifier(
+    false,
+  );
+
   /// 声纹开关（设置页可自由开启）
   static final ValueNotifier<bool> fingerprintEnabledNotifier = ValueNotifier(
     true,
   );
 
-  /// 跨语言版本匹配开关：默认关闭（chroma 计算重，扫描慢），需要时手动开。
+  /// 跨语言版本匹配开关：默认开启，防同名不同版本/语言被当重复误删；
+  /// chroma 计算重、扫描变慢，介意速度可手动关。用户显式关过则保持关。
   static final ValueNotifier<bool> crossLingualEnabledNotifier = ValueNotifier(
-    false,
+    true,
   );
 
   /// 扫描范围：true=扫描全部目录（默认）；false=仅扫描 scanDirs 中的目录（前缀匹配）。
@@ -116,6 +129,8 @@ class SettingsService {
     'predictive_back',
     'cover_lyrics',
     'fluid_background',
+    'loudness_normalization',
+    'uninterrupted_playback',
   ];
   static const intKeys = [
     'keep_best',
@@ -138,7 +153,7 @@ class SettingsService {
   /// 否则恢复时无值可覆盖、开关变不回去。
   static const defaultSettings = <String, dynamic>{
     'fingerprint_enabled': true,
-    'crosslingual_enabled': false,
+    'crosslingual_enabled': true,
     'include_short_songs': false,
     'spectral_enabled': false,
     'scan_all_dirs': true,
@@ -147,6 +162,8 @@ class SettingsService {
     'predictive_back': false,
     'cover_lyrics': true,
     'fluid_background': false,
+    'loudness_normalization': false,
+    'uninterrupted_playback': false,
     'keep_best': 1,
     'auto_scan_days': 7,
     'trash_retention_days': 30,
@@ -160,7 +177,7 @@ class SettingsService {
     'scan_dirs': <String>[],
   };
 
-  /// 备份导出：读落盘值，缺失的键补默认值，21 键全写出。
+  /// 备份导出：读落盘值，缺失的键补默认值，23 键全写出。
   static Future<Map<String, dynamic>> exportSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
@@ -247,7 +264,7 @@ class SettingsService {
     fingerprintEnabledNotifier.value =
         prefs.getBool('fingerprint_enabled') ?? true;
     crossLingualEnabledNotifier.value =
-        prefs.getBool('crosslingual_enabled') ?? false;
+        prefs.getBool('crosslingual_enabled') ?? true;
     includeShortSongsNotifier.value =
         prefs.getBool('include_short_songs') ?? false;
     spectralEnabledNotifier.value = prefs.getBool('spectral_enabled') ?? false;
@@ -292,7 +309,8 @@ class SettingsService {
     keepDirNotifier.value = prefs.getString('keep_dir') ?? '';
     autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
     final asd = prefs.getInt('auto_scan_days');
-    autoScanDaysNotifier.value = (asd == 7 || asd == 14 || asd == 30)
+    autoScanDaysNotifier.value =
+        (asd == 1 || asd == 3 || asd == 7 || asd == 14 || asd == 30 || asd == 60 || asd == 90)
         ? asd!
         : 7;
     final tr = prefs.getInt('trash_retention_days');
@@ -315,6 +333,10 @@ class SettingsService {
         ? 'soft'
         : 'mirror';
     fluidBackgroundNotifier.value = prefs.getBool('fluid_background') ?? false;
+    loudnessNormalizationNotifier.value =
+        prefs.getBool('loudness_normalization') ?? false;
+    uninterruptedNotifier.value =
+        prefs.getBool('uninterrupted_playback') ?? false;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {
@@ -435,6 +457,19 @@ class SettingsService {
     fluidBackgroundNotifier.addListener(() {
       SharedPreferences.getInstance().then(
         (p) => p.setBool('fluid_background', fluidBackgroundNotifier.value),
+      );
+    });
+    loudnessNormalizationNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool(
+          'loudness_normalization',
+          loudnessNormalizationNotifier.value,
+        ),
+      );
+    });
+    uninterruptedNotifier.addListener(() {
+      SharedPreferences.getInstance().then(
+        (p) => p.setBool('uninterrupted_playback', uninterruptedNotifier.value),
       );
     });
   }

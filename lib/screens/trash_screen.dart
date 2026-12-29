@@ -211,9 +211,10 @@ class _TrashScreenState extends State<TrashScreen> {
                       const QSection('回收站文件'),
                       if (records.isEmpty)
                         const QEmpty(
-                          '回收站为空\n删除的歌曲与歌词将移至此处，可恢复或永久删除',
+                          '回收站为空',
                           icon: QIcons.box,
                           compact: true,
+                          height: 116,
                         )
                       else
                         for (final r in records)
@@ -251,9 +252,10 @@ class _TrashScreenState extends State<TrashScreen> {
                       const QSection('删除记录'),
                       if (lists.isEmpty)
                         const QEmpty(
-                          '暂无删除记录\n删除歌曲或导出清单后，记录会留在这里',
+                          '暂无删除记录',
                           icon: QIcons.list,
                           compact: true,
+                          height: 116,
                         )
                       else
                         for (final list in lists)
@@ -269,7 +271,7 @@ class _TrashScreenState extends State<TrashScreen> {
                             ),
                             onTap: () => Navigator.push(
                               context,
-                              MaterialPageRoute(
+                              QSlidePageRoute(
                                 builder: (_) =>
                                     ExportListDetailScreen(list: list),
                               ),

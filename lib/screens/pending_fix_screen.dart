@@ -172,7 +172,7 @@ class _PendingFixScreenState extends State<PendingFixScreen> {
     Widget body;
     if (_coordinator.allSongs.isEmpty) {
       body = QEmpty(
-        '先在整理页开始整理扫描，扫完这里会列出待完善的歌曲。',
+        '先扫描曲库',
         title: '还没有扫描',
         icon: QIcons.radar,
         actionLabel: '去整理',
@@ -181,16 +181,11 @@ class _PendingFixScreenState extends State<PendingFixScreen> {
     } else if (pending.isEmpty) {
       body = pending.uncheckedCount > 0
           ? QEmpty(
-              '已检测的歌曲封面歌词都齐全，还有 ${pending.uncheckedCount} 首待检测，'
-              '检测完会自动更新。',
+              '还有 ${pending.uncheckedCount} 首待检测',
               title: '还在检测',
               icon: QIcons.radar,
             )
-          : const QEmpty(
-              '封面、歌词和标签没有待完善的歌曲。',
-              title: '都齐全了',
-              icon: QIcons.check,
-            );
+          : const QEmpty('没有待完善的歌曲', title: '都齐全了', icon: QIcons.check);
     } else {
       final items = <Widget Function(BuildContext)>[];
       final caption = StringBuffer(
