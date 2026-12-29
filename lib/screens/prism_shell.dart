@@ -545,43 +545,37 @@ class _PlayerExpandTransition extends StatelessWidget {
         safeBottom -
         QTokens.dockBottomMargin -
         QTokens.dockCardHeightPlaying;
-    final from = Rect.fromLTWH(
-      12,
-      miniTop,
-      size.width - 24,
-      QTokens.dockPlayHeight,
-    );
-    final to = Offset.zero & size;
     return AnimatedBuilder(
       animation: curved,
       builder: (context, child) {
         final v = curved.value.clamp(0.0, 1.0);
-        final rect = Rect.lerp(from, to, v)!;
         final t = QTokens.of(context);
+        // 整页一起收回简约播放器：页面整体缩小、下移向
+        // 播放行位置，圆角长出来，最后才淡出；展开反之。
+        // 大封面另有 Hero 飞回小封面，不只封面在动。
+        final scale = 0.82 + 0.18 * v;
+        final dy = (1 - v) * size.height * 0.62;
+        final miniCenterY = miniTop + QTokens.dockPlayHeight / 2;
         return Stack(
           children: [
-            // 页面底色随展开淡入、收回淡出，大封面靠 Hero
-            // 在简约播放器与大封面之间飞，不直接消失。
             Positioned.fill(
               child: ColoredBox(color: t.page.withValues(alpha: v)),
             ),
-            Positioned.fromRect(
-              rect: rect,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(
-                  QTokens.dockRadius * (1 - v),
-                ),
-                child: OverflowBox(
-                  alignment: Alignment.topLeft,
-                  minWidth: size.width,
-                  maxWidth: size.width,
-                  minHeight: size.height,
-                  maxHeight: size.height,
-                  child: SizedBox(
-                    width: size.width,
-                    height: size.height,
-                    child: Opacity(
-                      opacity: ((v - 0.2) / 0.8).clamp(0.0, 1.0),
+            Positioned.fill(
+              child: Opacity(
+                opacity: (v / 0.35).clamp(0.0, 1.0),
+                child: Transform.translate(
+                  offset: Offset(0, dy),
+                  child: Transform.scale(
+                    scale: scale,
+                    alignment: Alignment(
+                      0,
+                      (miniCenterY / size.height) * 2 - 1,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        QTokens.dockRadius * (1 - v),
+                      ),
                       child: child,
                     ),
                   ),
