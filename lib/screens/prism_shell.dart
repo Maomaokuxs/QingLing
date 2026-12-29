@@ -1903,7 +1903,7 @@ class QMiniPlayer extends StatelessWidget {
           song: song,
           playing: song != null && player.playing,
           progress: frac,
-          onOpen: song == null ? null : () => _pushPlayer(context, coordinator),
+          onOpen: () => _pushPlayer(context, coordinator),
           onPrevious: song == null ? null : player.skipToPrevious,
           onToggle: song == null ? null : player.toggle,
           onNext: song == null ? null : player.skipToNext,
@@ -2455,7 +2455,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
               listenable: player,
               builder: (context, _) {
                 final song = player.current;
-                if (song == null) return const QEmpty('没有正在播放的歌曲');
+                if (song == null) return _emptyPlayerPage(context, t);
                 _ensureLyrics(song);
                 final dur = player.duration;
                 final pos = player.position > dur ? dur : player.position;
@@ -2672,6 +2672,133 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                 );
               },
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 无音乐播放页 B 灰占位极简：灰音符大封面、未在播放、
+  /// 进度 0:00、控制禁用；底栏点播放行可进入。
+  Widget _emptyPlayerPage(BuildContext context, QTokens t) {
+    final disabled = t.muted.withValues(alpha: 0.45);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 80),
+      child: Column(
+        children: [
+          SizedBox(
+            height: 44,
+            child: Row(
+              children: [
+                GestureDetector(
+                  onTap: () => Navigator.pop(context),
+                  behavior: HitTestBehavior.opaque,
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: t.card,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(QIcons.arrowDown, color: t.text, size: 20),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    '正在播放',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: t.muted,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 40),
+              ],
+            ),
+          ),
+          const Spacer(),
+          const QCover(size: 280, radius: 14),
+          const SizedBox(height: 26),
+          Text(
+            '未在播放',
+            style: TextStyle(
+              fontSize: 25,
+              fontWeight: FontWeight.w900,
+              color: t.muted,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text('选择一首歌曲开始播放', style: TextStyle(color: t.muted, fontSize: 14)),
+          const Spacer(),
+          Container(
+            height: 4,
+            decoration: BoxDecoration(
+              color: t.text.withValues(alpha: t.dark ? 0.16 : 0.12),
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('0:00', style: TextStyle(color: t.muted, fontSize: 12)),
+              Text('0:00', style: TextStyle(color: t.muted, fontSize: 12)),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              SizedBox(
+                width: 56,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(QIcons.list, size: 24, color: disabled),
+                    const SizedBox(height: 2),
+                    Text(
+                      '顺序',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: disabled,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(QIcons.previous, size: 30, color: disabled),
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: t.neutralBadgeBg,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(QIcons.play, color: disabled, size: 30),
+              ),
+              Icon(QIcons.next, size: 30, color: disabled),
+              SizedBox(
+                width: 56,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(QIcons.queue, size: 24, color: disabled),
+                    const SizedBox(height: 2),
+                    Text(
+                      '队列',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: disabled,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
