@@ -126,6 +126,12 @@ class _SongDedupAppState extends State<SongDedupApp>
     if (state == AppLifecycleState.resumed) {
       DataDir.migrateLegacyTrash().then((_) => DataDir.ensureStructure());
     }
+    // 切后台/被杀前把播放队列与进度落盘，下次进入恢复暂停态。
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      PlayerService.instance.persistNow();
+    }
   }
 
   @override

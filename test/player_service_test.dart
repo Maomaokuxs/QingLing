@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:song_dedup/models/song_file.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:song_dedup/services/player_service.dart';
 
@@ -67,6 +70,56 @@ void main() {
       expect(PlayerService.playNextTarget(current: 2, from: 0), 2);
       // 当前是末尾时从前面挪：落点为末尾（当前之后一位）。
       expect(PlayerService.playNextTarget(current: 4, from: 0), 4);
+    });
+  });
+
+  group('播放状态持久化', () {
+    SongFile song(String path, int durMs) => SongFile(
+      id: 1,
+      path: path,
+      displayName: path,
+      title: path,
+      artist: '歌手',
+      album: '专辑',
+      durationMs: durMs,
+      sizeBytes: 1000,
+      extension: 'flac',
+    );
+
+    test('队列/当前歌/进度/模式往返一致', () {
+      final raw = jsonEncode(
+        PlayerService.encodePlaybackState(
+          queue: [song('/a.flac', 200000), song('/b.flac', 180000)],
+          index: 1,
+          position: const Duration(seconds: 42),
+          mode: PlayMode.repeatAll,
+        ),
+      );
+      final saved = PlayerService.decodePlaybackState(raw)!;
+      expect(saved.queue.map((e) => e.path), ['/a.flac', '/b.flac']);
+      expect(saved.index, 1);
+      expect(saved.position, const Duration(seconds: 42));
+      expect(saved.mode, PlayMode.repeatAll);
+    });
+
+    test('损坏/空状态返回 null，未知模式回退顺序，贴近结尾从头', () {
+      expect(PlayerService.decodePlaybackState(null), isNull);
+      expect(PlayerService.decodePlaybackState(''), isNull);
+      expect(PlayerService.decodePlaybackState('not json'), isNull);
+      expect(
+        PlayerService.decodePlaybackState('{"queue":[],"index":0}'),
+        isNull,
+      );
+      final raw = jsonEncode({
+        'queue': [song('/a.flac', 100000).toJson()],
+        'index': 9,
+        'positionMs': 99900,
+        'mode': 'unknown',
+      });
+      final saved = PlayerService.decodePlaybackState(raw)!;
+      expect(saved.index, 0);
+      expect(saved.position, Duration.zero);
+      expect(saved.mode, PlayMode.sequential);
     });
   });
 }

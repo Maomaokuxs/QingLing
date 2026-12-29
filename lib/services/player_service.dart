@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -7,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/song_file.dart';
 import 'app_log.dart';
@@ -56,9 +58,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       ),
     );
     _player.currentIndexStream.listen((i) {
-      if (i != null && i >= 0 && i < _queue.length) {
+      if (i != null && i >= 0 && i < _queue.length && i != _index) {
         _index = i;
         _publishMediaItem(_queue[i]);
+        _persistSoon();
       }
       notifyListeners();
     });
@@ -70,6 +73,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           const Duration(milliseconds: 400)) {
         _lastNotifiedPosition = pos;
         notifyListeners();
+      }
+      // 进度落盘节流：播放中最多每 5 秒写一次，暂停/切歌另有即时落盘。
+      if (_player.playing &&
+          DateTime.now().difference(_lastPersistAt) >=
+              const Duration(seconds: 5)) {
+        _persistSoon();
       }
     });
   }
@@ -91,6 +100,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         androidStopForegroundOnPause: false,
       ),
     );
+    await _instance!._restore();
   }
 
   final AudioPlayer _player = AudioPlayer();
@@ -110,6 +120,140 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Duration get duration =>
       _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
   Stream<Duration> get positionStream => _player.positionStream;
+
+  static const _stateKey = 'playback_state_v1';
+  DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _restoring = false;
+
+  /// 播放状态编码：队列全量（歌曲 JSON）、当前索引、进度、模式。
+  static Map<String, dynamic> encodePlaybackState({
+    required List<SongFile> queue,
+    required int index,
+    required Duration position,
+    required PlayMode mode,
+  }) => {
+    'queue': [for (final s in queue) s.toJson()],
+    'index': index,
+    'positionMs': position.inMilliseconds,
+    'mode': mode.name,
+  };
+
+  /// 解码落盘状态；损坏/空队列返回 null，模式未知回退顺序，
+  /// 索引与进度钳制到合法范围（贴近结尾视为已播完、从头恢复）。
+  static ({List<SongFile> queue, int index, Duration position, PlayMode mode})?
+  decodePlaybackState(Object? raw) {
+    try {
+      if (raw is! String || raw.isEmpty) return null;
+      final j = jsonDecode(raw);
+      if (j is! Map<String, dynamic>) return null;
+      final queue = <SongFile>[
+        for (final e in (j['queue'] as List? ?? const []))
+          if (e is Map<String, dynamic>) SongFile.fromJson(e),
+      ];
+      if (queue.isEmpty) return null;
+      final index = ((j['index'] as num?)?.toInt() ?? 0).clamp(
+        0,
+        queue.length - 1,
+      );
+      var positionMs = ((j['positionMs'] as num?)?.toInt() ?? 0).clamp(
+        0,
+        1 << 62,
+      );
+      final durMs = queue[index].durationMs;
+      if (durMs > 0 && positionMs >= durMs - 500) positionMs = 0;
+      final mode = PlayMode.values.firstWhere(
+        (m) => m.name == j['mode'],
+        orElse: () => PlayMode.sequential,
+      );
+      return (
+        queue: queue,
+        index: index,
+        position: Duration(milliseconds: positionMs),
+        mode: mode,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 落盘当前队列/当前歌/进度/模式；队列空则清掉旧状态。
+  Future<void> persistNow() async {
+    if (_restoring) return;
+    _lastPersistAt = DateTime.now();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_queue.isEmpty || current == null) {
+        await prefs.remove(_stateKey);
+        return;
+      }
+      await prefs.setString(
+        _stateKey,
+        jsonEncode(
+          encodePlaybackState(
+            queue: _queue,
+            index: _index,
+            position: _player.position,
+            mode: _mode,
+          ),
+        ),
+      );
+    } catch (e) {
+      AppLog.warn('player persist failed', e);
+    }
+  }
+
+  void _persistSoon() => unawaited(persistNow());
+
+  /// 启动恢复上次队列/当前歌/进度/模式，停在暂停态不自动播；
+  /// 文件已不存在的曲目剔除，当前歌被剔则指向顶上来的下一首从头。
+  Future<void> _restore() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = decodePlaybackState(prefs.getString(_stateKey));
+      if (saved == null) return;
+      final existing = <bool>[
+        for (final s in saved.queue) await File(s.path).exists(),
+      ];
+      final queue = <SongFile>[
+        for (var i = 0; i < saved.queue.length; i++)
+          if (existing[i]) saved.queue[i],
+      ];
+      if (queue.isEmpty) {
+        await prefs.remove(_stateKey);
+        return;
+      }
+      final currentKept = existing[saved.index];
+      final index = existing
+          .take(saved.index)
+          .where((e) => e)
+          .length
+          .clamp(0, queue.length - 1);
+      _restoring = true;
+      _queue = List.unmodifiable(queue);
+      _index = index;
+      _mode = saved.mode;
+      _intendedPlaying = false;
+      _publishMediaItem(current!);
+      await _player.setAudioSources(
+        [for (final s in queue) AudioSource.file(s.path)],
+        initialIndex: _index,
+        initialPosition: currentKept ? saved.position : Duration.zero,
+      );
+      await _applyMode();
+      await _player.pause();
+      _restoring = false;
+      notifyListeners();
+      AppLog.info(
+        'player restored index=$_index queue=${queue.length} '
+        'posMs=${_player.position.inMilliseconds} mode=${_mode.name}',
+      );
+      // 剔除过失效曲目时把清理后的队列写回。
+      if (queue.length != saved.queue.length) _persistSoon();
+    } catch (e) {
+      _restoring = false;
+      AppLog.warn('player restore failed', e);
+    }
+  }
 
   MediaItem _mediaItemOf(SongFile s, {Uri? artUri}) => MediaItem(
     id: s.path,
@@ -272,6 +416,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       AppLog.info(
         'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
       );
+      _persistSoon();
       await _player.play();
     } catch (e) {
       AppLog.warn('player playQueue failed', e);
@@ -295,6 +440,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> cycleMode() async {
     _mode = _mode.next;
     await _applyMode();
+    _persistSoon();
     notifyListeners();
   }
 
@@ -302,6 +448,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_mode == mode) return;
     _mode = mode;
     await _applyMode();
+    _persistSoon();
     notifyListeners();
   }
 
@@ -344,6 +491,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } else {
       _index -= removedBeforeCur;
     }
+    _persistSoon();
     notifyListeners();
   }
 
@@ -395,6 +543,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     notifyListeners();
     try {
       await _player.seek(Duration.zero, index: i);
+      _persistSoon();
       await _player.play();
     } catch (e) {
       AppLog.warn('player jumpTo failed', e);
@@ -422,6 +571,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } catch (e) {
       AppLog.warn('player moveInQueue failed', e);
     }
+    _persistSoon();
     notifyListeners();
     return switched;
   }
@@ -487,6 +637,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } catch (e) {
       AppLog.warn('player removeFromQueue failed', e);
     }
+    _persistSoon();
     notifyListeners();
   }
 
@@ -498,6 +649,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         'player pause index=$_index posMs=${_player.position.inMilliseconds}',
       );
       await _player.pause();
+      _persistSoon();
     } else {
       // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
       if (_player.processingState == ProcessingState.completed) {
@@ -509,7 +661,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> seekTo(Duration pos) => _player.seek(pos);
+  Future<void> seekTo(Duration pos) async {
+    await _player.seek(pos);
+    _persistSoon();
+  }
 
   @override
   Future<void> play() async {
@@ -521,13 +676,17 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   }
 
   @override
-  Future<void> pause() {
+  Future<void> pause() async {
     _intendedPlaying = false;
-    return _player.pause();
+    await _player.pause();
+    _persistSoon();
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    await _player.seek(position);
+    _persistSoon();
+  }
 
   @override
   Future<void> skipToNext() => _player.seekToNext();
