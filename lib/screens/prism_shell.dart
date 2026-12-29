@@ -2297,10 +2297,12 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     duration: const Duration(milliseconds: 460),
   );
 
-  /// 逐字高亮扫过需要细粒度位置：单独订阅位置流（50ms 节流），
-  /// 只重建当前行，不拖整页跟着高频重建。
+  /// 逐字高亮扫过需要细粒度位置：位置流事件间隔粗，
+  /// 播放中 33ms 轮询 just_audio 的插值位置，只重建当前行，
+  /// 不拖整页跟着高频重建；暂停/seek 靠位置流即时同步。
   final _pos = ValueNotifier<Duration>(Duration.zero);
   StreamSubscription<Duration>? _posSub;
+  Timer? _posTimer;
 
   static const _lyricRowHeight = 54.0;
   static const _coverLyricRowHeight = 46.0;
@@ -2311,14 +2313,20 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     final player = PlayerService.instance;
     _pos.value = player.position;
     _posSub = player.positionStream.listen((pos) {
-      if ((pos - _pos.value).abs() >= const Duration(milliseconds: 50)) {
+      if ((pos - _pos.value).abs() >= const Duration(milliseconds: 16)) {
         _pos.value = pos;
       }
+    });
+    _posTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+      if (!player.playing) return;
+      final pos = player.position;
+      if (pos != _pos.value) _pos.value = pos;
     });
   }
 
   @override
   void dispose() {
+    _posTimer?.cancel();
     _posSub?.cancel();
     _pos.dispose();
     _coverAnim.dispose();
@@ -2954,8 +2962,10 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     );
   }
 
-  /// 逐字当前行：已唱部分高亮色、未唱部分淡色，分界随播放
-  /// 位置从左向右扫过；位置流步进用短 Tween 抹平。
+  /// 逐字当前行：按词比例逐字上色，已唱高亮色、正在唱的
+  /// 字颜色连续插值、未唱淡色，分界平滑扫过不整字跳变；
+  /// 位置 33ms 轮询插值，不再叠 Tween 延迟。整行无逐字时
+  /// 走普通文本回退，译文小字灰色不扫。
   Widget _karaokeText(LyricLine line, int index, double fontSize, QTokens t) {
     final nextTime = index + 1 < _lyrics.length
         ? _lyrics[index + 1].time
@@ -2963,70 +2973,54 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     return ValueListenableBuilder<Duration>(
       valueListenable: _pos,
       builder: (context, pos, _) {
-        final progress = LyricsService.wordProgress(
+        final fractions = LyricsService.wordFractions(
           line,
           pos,
           nextTime: nextTime,
         );
-        return TweenAnimationBuilder<double>(
-          key: ValueKey('karaoke-$index'),
-          tween: Tween(end: progress),
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.linear,
-          builder: (context, value, _) {
-            final words = line.words;
-            final totalChars = words.fold<int>(
-              0,
-              (sum, w) => sum + w.text.length,
-            );
-            var sungLeft = value * totalChars;
-            final spans = <TextSpan>[];
-            for (var i = 0; i < words.length; i++) {
-              var text = words[i].text;
-              if (i == 0) text = text.trimLeft();
-              if (i == words.length - 1) text = text.trimRight();
-              if (text.isEmpty) continue;
-              if (sungLeft >= text.length) {
-                spans.add(
-                  TextSpan(
-                    text: text,
-                    style: TextStyle(color: t.primary),
-                  ),
-                );
-                sungLeft -= text.length;
-              } else if (sungLeft <= 0) {
-                spans.add(
-                  TextSpan(
-                    text: text,
-                    style: TextStyle(color: t.muted),
-                  ),
-                );
-              } else {
-                final cut = sungLeft.round().clamp(0, text.length);
-                spans.add(
-                  TextSpan(
-                    text: text.substring(0, cut),
-                    style: TextStyle(color: t.primary),
-                  ),
-                );
-                spans.add(
-                  TextSpan(
-                    text: text.substring(cut),
-                    style: TextStyle(color: t.muted),
-                  ),
-                );
-                sungLeft = 0;
-              }
-            }
-            return Text.rich(
-              TextSpan(children: spans),
-              style: TextStyle(
-                fontSize: fontSize,
-                fontWeight: FontWeight.w900,
-                height: 1.3,
+        final spans = <TextSpan>[];
+        for (var i = 0; i < line.words.length; i++) {
+          var text = line.words[i].text;
+          if (i == 0) text = text.trimLeft();
+          if (i == line.words.length - 1) text = text.trimRight();
+          if (text.isEmpty) continue;
+          final f = fractions[i];
+          if (f >= 1) {
+            spans.add(
+              TextSpan(
+                text: text,
+                style: TextStyle(color: t.primary),
               ),
             );
-          },
+          } else if (f <= 0) {
+            spans.add(
+              TextSpan(
+                text: text,
+                style: TextStyle(color: t.muted),
+              ),
+            );
+          } else {
+            // 词内逐字（rune）分配比例，正在唱的字颜色插值。
+            final runes = text.runes.toList();
+            final sung = f * runes.length;
+            for (var j = 0; j < runes.length; j++) {
+              final cf = (sung - j).clamp(0.0, 1.0);
+              spans.add(
+                TextSpan(
+                  text: String.fromCharCode(runes[j]),
+                  style: TextStyle(color: Color.lerp(t.muted, t.primary, cf)),
+                ),
+              );
+            }
+          }
+        }
+        return Text.rich(
+          TextSpan(children: spans),
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w900,
+            height: 1.3,
+          ),
         );
       },
     );
