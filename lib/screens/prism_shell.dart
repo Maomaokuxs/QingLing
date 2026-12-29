@@ -4619,8 +4619,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                           ],
                         ),
                       ),
-                      // 睡眠定时与收藏：进度条上方左右对称、往中间靠，
-                      // 等宽两格居中排布，裸图标不带圆底；进歌词页
+                      // 睡眠定时与收藏：进度条上方左右对称，落在
+                      // 左右四分位（约与上一首/下一首对齐），裸图标
+                      // 不带圆底；进歌词页
                       // 一起淡出隐藏，高度保留防布局跳变。
                       SizedBox(
                         height: 38,
@@ -4630,10 +4631,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                             opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
                             duration: const Duration(milliseconds: 220),
                             child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                SizedBox(
-                                  width: 104,
+                                Expanded(
                                   child: Center(
                                     child: Semantics(
                                       button: true,
@@ -4682,8 +4681,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                     ),
                                   ),
                                 ),
-                                SizedBox(
-                                  width: 104,
+                                Expanded(
                                   child: Center(
                                     child: ValueListenableBuilder<List<Playlist>>(
                                       valueListenable:
