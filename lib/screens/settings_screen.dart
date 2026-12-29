@@ -519,15 +519,16 @@ Future<void> _confirmClearIgnored(BuildContext context) async {
   }
 }
 
-/// 扫描范围：顶部"全部目录"总开关 + 目录清单。
-/// 勾上就是扫，不勾就是不扫；可通过系统文件夹选择器添加预设之外的目录。
+/// 扫描范围：顶部"以下目录"勾选 + 目录清单。
+/// 勾选后仅扫描下方勾选的目录；不勾选则扫描全部目录。
+/// 可通过系统文件夹选择器添加预设之外的目录。
 Future<void> _showScanDirDialog(BuildContext context) async {
   final presets = [
     '/storage/emulated/0/Music',
     '/storage/emulated/0/Download',
     '/storage/emulated/0/Documents',
   ];
-  var scanAll = SettingsService.scanAllDirsNotifier.value;
+  var onlyBelow = !SettingsService.scanAllDirsNotifier.value;
   final selected = <String>{}..addAll(SettingsService.scanDirsNotifier.value);
 
   await showDialog(
@@ -540,24 +541,24 @@ Future<void> _showScanDirDialog(BuildContext context) async {
             mainAxisSize: MainAxisSize.min,
             children: [
               QRow(
-                title: '全部目录',
-                subtitle: '关闭后仅扫描下方勾选的目录',
-                selected: scanAll,
-                onTap: () => setState(() => scanAll = !scanAll),
+                title: '以下目录',
+                subtitle: '勾选后仅扫描下方目录，不勾选扫描全部目录',
+                selected: onlyBelow,
+                onTap: () => setState(() => onlyBelow = !onlyBelow),
                 trailing: QCheckbox(
-                  checked: scanAll,
-                  onTap: () => setState(() => scanAll = !scanAll),
+                  checked: onlyBelow,
+                  onTap: () => setState(() => onlyBelow = !onlyBelow),
                 ),
               ),
               const SizedBox(height: 8),
               for (final p in presets)
                 Opacity(
-                  opacity: scanAll ? 0.45 : 1,
+                  opacity: onlyBelow ? 1 : 0.45,
                   child: QRow(
                     title: p.split('/').last.isEmpty ? p : p.split('/').last,
                     subtitle: p,
                     selected: selected.contains(p),
-                    onTap: scanAll
+                    onTap: !onlyBelow
                         ? null
                         : () => setState(() {
                             selected.contains(p)
@@ -566,7 +567,7 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                           }),
                     trailing: QCheckbox(
                       checked: selected.contains(p),
-                      onTap: scanAll
+                      onTap: !onlyBelow
                           ? () {}
                           : () => setState(() {
                               selected.contains(p)
@@ -579,17 +580,17 @@ Future<void> _showScanDirDialog(BuildContext context) async {
               for (final p
                   in selected.where((e) => !presets.contains(e)).toList())
                 Opacity(
-                  opacity: scanAll ? 0.45 : 1,
+                  opacity: onlyBelow ? 1 : 0.45,
                   child: QRow(
                     title: p.split('/').last.isEmpty ? p : p.split('/').last,
                     subtitle: p,
                     selected: true,
-                    onTap: scanAll
+                    onTap: !onlyBelow
                         ? null
                         : () => setState(() => selected.remove(p)),
                     trailing: QCheckbox(
                       checked: true,
-                      onTap: scanAll
+                      onTap: !onlyBelow
                           ? () {}
                           : () => setState(() => selected.remove(p)),
                     ),
@@ -602,7 +603,7 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                   label: '添加目录…',
                   secondary: true,
                   icon: QIcons.newFolder,
-                  onTap: scanAll
+                  onTap: !onlyBelow
                       ? null
                       : () async {
                           final dir = await FilePicker.platform
@@ -625,10 +626,10 @@ Future<void> _showScanDirDialog(BuildContext context) async {
           QButton(
             label: '确定',
             onTap: () {
-              SettingsService.scanAllDirsNotifier.value = scanAll;
-              SettingsService.scanDirsNotifier.value = scanAll
-                  ? []
-                  : selected.toList();
+              SettingsService.scanAllDirsNotifier.value = !onlyBelow;
+              SettingsService.scanDirsNotifier.value = onlyBelow
+                  ? selected.toList()
+                  : [];
               Navigator.pop(ctx);
             },
           ),
