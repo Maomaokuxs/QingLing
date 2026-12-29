@@ -278,25 +278,47 @@ class _PrismShellState extends State<PrismShell> {
               ),
             ),
             // 一体底栏悬浮层：只占卡片本身命中，卡外/下方空处
-            // 命中穿透到下面音乐列表。搜索状态下整栏下沉一截：
-            // 选项卡行沉到键盘/屏底之下，播放行留在搜索框下方
-            // 不消失、照常可控；键盘升起时播放行随之抬到键盘
-            // 上方。退出动画播完再升回原位，与搜索框同步。
+            // 命中穿透到下面音乐列表。搜索状态下整栏下沉一截
+            // 且裁切掉选项卡行：播放行留在搜索框下方可控，
+            // 选项卡的蓝色选中高亮不从屏底穿帮；键盘把搜索框
+            // 顶上去时播放行随之沉到键盘后，不透出简约播放器。
+            // 退出动画播完再升回原位，与搜索框同步。
             ValueListenableBuilder<bool>(
               valueListenable: _librarySearchOpen,
-              builder: (context, searching, child) => AnimatedPositioned(
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeOutCubic,
-                left: 12,
-                right: 12,
-                bottom: searching
-                    ? MediaQuery.viewInsetsOf(context).bottom +
-                          QTokens.dockBottomMargin -
-                          QTokens.dockTabHeight
-                    : MediaQuery.paddingOf(context).bottom +
-                          QTokens.dockBottomMargin,
-                child: child!,
-              ),
+              builder: (context, searching, child) {
+                final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+                // 键盘超过 89 后搜索框贴键盘升起，播放行等量下沉。
+                final sink = math.max(0.0, keyboard - 89);
+                return AnimatedPositioned(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  left: 12,
+                  right: 12,
+                  bottom: searching
+                      ? QTokens.dockBottomMargin - sink
+                      : MediaQuery.paddingOf(context).bottom +
+                            QTokens.dockBottomMargin,
+                  // 搜索时只露播放行：选项卡行整行裁切，
+                  // 蓝色高亮与胶囊进度不从底部边缘穿帮。
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    height: searching
+                        ? QTokens.dockPlayHeight
+                        : QTokens.dockCardHeightPlaying,
+                    child: ClipRect(
+                      // 只裁底部多出的选项卡行，左右/上方投影不切。
+                      clipper: const _DockBottomClipper(),
+                      child: OverflowBox(
+                        alignment: Alignment.topCenter,
+                        minHeight: QTokens.dockCardHeightPlaying,
+                        maxHeight: QTokens.dockCardHeightPlaying,
+                        child: child!,
+                      ),
+                    ),
+                  ),
+                );
+              },
               child: QFloatingNav(
                 index: _tab,
                 header: QMiniPlayer(coordinator: coordinator),
@@ -319,6 +341,17 @@ class _PrismShellState extends State<PrismShell> {
       ),
     );
   }
+}
+
+/// 底栏裁切：只切容器高度以下的选项卡行，
+/// 左右与上方留出投影空间不切边。
+class _DockBottomClipper extends CustomClipper<Rect> {
+  const _DockBottomClipper();
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTRB(-32, -32, size.width + 32, size.height);
+  @override
+  bool shouldReclip(_DockBottomClipper oldClipper) => false;
 }
 
 /// 三页保活：切页动画中不重建页面，避免掉帧看起来像没动画。
@@ -407,6 +440,10 @@ class _LibraryPageState extends State<_LibraryPage>
   bool _searchAllLibrary = false;
   bool _searchClosing = false;
 
+  /// 进入搜索先淡入面板：等底栏下沉裁切到位再显形，
+  /// 避免搜索框与简约播放器在动画中重叠穿帮。
+  bool _searchEntering = false;
+
   /// 搜索结果顶部标签：0 歌曲 / 1 歌手 / 2 专辑 / 3 歌单，
   /// 不再列表分组堆叠。点歌手/专辑/歌单进入其歌曲列表
   /// （drill），返回先退回标签列表，再按才退搜索。
@@ -467,13 +504,16 @@ class _LibraryPageState extends State<_LibraryPage>
     setState(() {
       _searchOpen = true;
       _searchClosing = false;
+      _searchEntering = true;
       _searchAllLibrary = false;
       _searchTab = 0;
       _searchDrillTitle = null;
       _searchDrillSongs = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _searchFocus.requestFocus();
+      if (!mounted) return;
+      setState(() => _searchEntering = false);
+      _searchFocus.requestFocus();
     });
   }
 
@@ -483,7 +523,10 @@ class _LibraryPageState extends State<_LibraryPage>
   void _closeSearch() {
     if (!_searchOpen || _searchClosing) return;
     _searchFocus.unfocus();
-    setState(() => _searchClosing = true);
+    setState(() {
+      _searchClosing = true;
+      _searchEntering = false;
+    });
     _searchCloseTimer?.cancel();
     _searchCloseTimer = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -1383,17 +1426,17 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   /// 搜索面板：顶部标签页（歌曲/歌手/专辑/歌单）切换结果，
-  /// 不再列表分组；输入框在底部、播放行下方保留可控，
-  /// 键盘升起时搜索框与播放行一起抬到键盘上方。
+  /// 不再列表分组；输入框在底部，键盘收起时停在播放行上方，
+  /// 键盘顶起时贴键盘升起、简约播放器沉到键盘后不透出。
   Widget _searchPanel(QTokens t) {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    // 播放行底边距键盘/屏底 12（选项卡行已沉出），
-    // 搜索框停在播放行上方 10，退出时随键盘落回此处淡出，
-    // 不跑到播放栏下面。
+    // 静止位：播放行（底边距 12、高 77，选项卡行已裁切）
+    // 上方 10。键盘升过静止位后搜索框贴键盘（上方 10），
+    // 与底栏下沉量同口径，两者不重叠穿帮。
     final restBottom = QTokens.dockBottomMargin + QTokens.dockPlayHeight + 10;
     final barBottom = _searchClosing
         ? restBottom
-        : (keyboard > 0 ? keyboard + restBottom : restBottom);
+        : math.max(restBottom, keyboard + 10);
     final query = _query.trim();
     final favorites = _favoriteSongs();
     final source = _searchSource();
@@ -1566,7 +1609,7 @@ class _LibraryPageState extends State<_LibraryPage>
     final headerHeight = drillSongs != null ? 108.0 : 52.0;
     return Positioned.fill(
       child: AnimatedOpacity(
-        opacity: _searchClosing ? 0 : 1,
+        opacity: (_searchClosing || _searchEntering) ? 0 : 1,
         duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
         child: Stack(
