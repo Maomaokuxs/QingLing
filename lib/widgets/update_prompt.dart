@@ -7,13 +7,15 @@ import 'service_error_text.dart';
 
 /// 新版提示弹窗：版本号 + 更新说明，点「下载更新」后下载 APK 并调系统安装器。
 /// 供关于页手动检查与启动自动检查共用。
-/// [automatic] 为启动自动提醒时走节流：同一远程版本+构建每天最多弹一次，
+/// [automatic] 为启动自动提醒时走节流：只有真有新版本才弹，
+/// 同版本热修复不自动弹；同一远程版本每天最多弹一次，
 /// 累计点「稍后」或关闭 3 次后该版本不再自动弹（手动检查不受影响）。
 Future<void> showUpdatePrompt(
   BuildContext context,
   UpdateInfo info, {
   bool automatic = false,
 }) async {
+  if (automatic && info.isHotfix) return;
   // 更新日志优先读 changelog.json（GitHub 失败切 Gitee 镜像），
   // 拉不到回退 Release 说明。
   var notes = info.notes;

@@ -3,14 +3,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:song_dedup/services/update_reminder.dart';
 import 'package:song_dedup/services/update_service.dart';
 
-UpdateInfo _info(String version, String build) => UpdateInfo(
-  tag: 'v$version',
-  name: '清聆 $version',
-  notes: '',
-  apkUrl: 'https://example.com/app.apk',
-  apkSizeBytes: 1,
-  buildId: build,
-);
+UpdateInfo _info(String version, String build, {bool isHotfix = false}) =>
+    UpdateInfo(
+      tag: 'v$version',
+      name: '清聆 $version',
+      notes: '',
+      apkUrl: 'https://example.com/app.apk',
+      apkSizeBytes: 1,
+      buildId: build,
+      isHotfix: isHotfix,
+    );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -144,17 +146,14 @@ void main() {
       expect(await UpdateReminder.shouldShowAutomatic(next, now: day2), isTrue);
     });
 
-    test('同版本热修复换构建也重置', () async {
-      final old = _info('0.3.1', 'abc');
-      final hotfix = _info('0.3.1', 'xyz');
-      await UpdateReminder.markAutomaticShown(old, now: day1);
-      for (var i = 0; i < 3; i++) {
-        await UpdateReminder.recordAutomaticLater(old);
-      }
+    test('同版本热修复不自动弹，真新版本才弹', () async {
+      final hotfix = _info('0.3.1', 'xyz', isHotfix: true);
       expect(
         await UpdateReminder.shouldShowAutomatic(hotfix, now: day1),
-        isTrue,
+        isFalse,
       );
+      final next = _info('0.3.2', 'xyz');
+      expect(await UpdateReminder.shouldShowAutomatic(next, now: day1), isTrue);
     });
   });
 }
