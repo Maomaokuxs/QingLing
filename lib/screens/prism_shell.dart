@@ -40,6 +40,10 @@ import 'trash_screen.dart';
 
 /// 新三页：曲库 / 整理 / 我的，严格对照当前 mock
 /// flclash-motion-optimized.html。旧页面只作功能入口。
+/// 曲库搜索打开状态：外壳据此把一体底栏（音乐栏）往下沉，
+/// 给搜索结果腾位置；搜索退出动画播完才升回。
+final _librarySearchOpen = ValueNotifier<bool>(false);
+
 class PrismShell extends StatefulWidget {
   const PrismShell({super.key});
   @override
@@ -273,13 +277,22 @@ class _PrismShellState extends State<PrismShell> {
               ),
             ),
             // 一体底栏悬浮层：只占卡片本身命中，卡外/下方空处
-            // 命中穿透到下面音乐列表。
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom:
-                  MediaQuery.paddingOf(context).bottom +
-                  QTokens.dockBottomMargin,
+            // 命中穿透到下面音乐列表。搜索状态下整栏往下沉出
+            // 屏幕给结果腾位置，退出动画播完再升回，与搜索框
+            // 位置同步，不压住搜索框。
+            ValueListenableBuilder<bool>(
+              valueListenable: _librarySearchOpen,
+              builder: (context, searching, child) => AnimatedPositioned(
+                duration: const Duration(milliseconds: 320),
+                curve: Curves.easeOutCubic,
+                left: 12,
+                right: 12,
+                bottom: searching
+                    ? -(QTokens.dockCardHeightPlaying + 48)
+                    : MediaQuery.paddingOf(context).bottom +
+                          QTokens.dockBottomMargin,
+                child: child!,
+              ),
               child: QFloatingNav(
                 index: _tab,
                 header: QMiniPlayer(coordinator: coordinator),
@@ -388,6 +401,8 @@ class _LibraryPageState extends State<_LibraryPage>
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
   bool _searchAllLibrary = false;
+  bool _searchClosing = false;
+  Timer? _searchCloseTimer;
   List<String> _recentSearches = const [];
   static const _recentKey = 'search_history_v1';
 
@@ -436,8 +451,11 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   void _openSearch() {
+    _searchCloseTimer?.cancel();
+    _librarySearchOpen.value = true;
     setState(() {
       _searchOpen = true;
+      _searchClosing = false;
       _searchAllLibrary = false;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -445,12 +463,23 @@ class _LibraryPageState extends State<_LibraryPage>
     });
   }
 
+  /// 退出搜索：先收键盘，搜索框随键盘下沉到屏底、面板淡出，
+  /// 动画播完才卸载面板并让音乐栏升回。两段同步，避免搜索框
+  /// 直接跑到播放栏下面被压住。
   void _closeSearch() {
+    if (!_searchOpen || _searchClosing) return;
     _searchFocus.unfocus();
-    setState(() {
-      _searchOpen = false;
-      _query = '';
-      _searchController.clear();
+    setState(() => _searchClosing = true);
+    _searchCloseTimer?.cancel();
+    _searchCloseTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      setState(() {
+        _searchOpen = false;
+        _searchClosing = false;
+        _query = '';
+        _searchController.clear();
+      });
+      _librarySearchOpen.value = false;
     });
   }
 
@@ -485,6 +514,8 @@ class _LibraryPageState extends State<_LibraryPage>
   @override
   void dispose() {
     PlaylistService.playlists.removeListener(_playlistsChanged);
+    _searchCloseTimer?.cancel();
+    _librarySearchOpen.value = false;
     _searchController.dispose();
     _searchFocus.dispose();
     _scroll.dispose();
@@ -1076,235 +1107,249 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 搜索面板：结果区在上，输入框在底部贴键盘上方升起。
   Widget _searchPanel(QTokens t) {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    final dockInset = PlayerService.instance.current == null
-        ? _idleDockInset(context)
-        : _playingDockInset(context);
-    final barBottom = keyboard > 0 ? keyboard + 10 : dockInset + 12;
+    // 音乐栏已下沉腾位：键盘收起/退出时搜索框沉到屏底安全区，
+    // 不再停在播放栏上方、更不会跑到播放栏下面。
+    final restBottom = MediaQuery.paddingOf(context).bottom + 12;
+    final barBottom = _searchClosing
+        ? restBottom
+        : (keyboard > 0 ? keyboard + 10 : restBottom);
     final query = _query.trim();
     final favorites = _favoriteSongs();
     final results = query.isEmpty
         ? null
         : SearchService.search(_searchSource(), query);
     return Positioned.fill(
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: Container(
-              color: t.card,
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  8,
-                  MediaQuery.paddingOf(context).top + 76,
-                  8,
-                  barBottom + 84,
-                ),
-                children: [
-                  if (query.isEmpty) ...[
-                    if (_recentSearches.isNotEmpty) ...[
-                      Row(
-                        children: [
-                          Expanded(child: _searchSectionTitle(t, '最近搜索')),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: _clearRecentSearches,
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(8, 18, 12, 6),
-                              child: Text(
-                                '清空',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: t.muted,
+      child: AnimatedOpacity(
+        opacity: _searchClosing ? 0 : 1,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Container(
+                color: t.card,
+                child: ListView(
+                  padding: EdgeInsets.fromLTRB(
+                    8,
+                    MediaQuery.paddingOf(context).top + 12,
+                    8,
+                    barBottom + 84,
+                  ),
+                  children: [
+                    if (query.isEmpty) ...[
+                      if (_recentSearches.isNotEmpty) ...[
+                        Row(
+                          children: [
+                            Expanded(child: _searchSectionTitle(t, '最近搜索')),
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _clearRecentSearches,
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  8,
+                                  18,
+                                  12,
+                                  6,
+                                ),
+                                child: Text(
+                                  '清空',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: t.muted,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final r in _recentSearches)
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  _searchController.text = r;
-                                  _searchController.selection =
-                                      TextSelection.collapsed(offset: r.length);
-                                  setState(() => _query = r);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: t.accentSofter,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    r,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                      color: t.text,
+                          ],
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final r in _recentSearches)
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {
+                                    _searchController.text = r;
+                                    _searchController.selection =
+                                        TextSelection.collapsed(
+                                          offset: r.length,
+                                        );
+                                    setState(() => _query = r);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: t.accentSofter,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      r,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: t.text,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                    if (favorites.isNotEmpty) ...[
-                      _searchSectionTitle(t, '我喜欢'),
-                      for (var i = 0; i < favorites.length && i < 20; i++)
-                        _searchSongRow(t, favorites[i], favorites, i),
-                    ],
-                    if (_recentSearches.isEmpty && favorites.isEmpty)
+                      ],
+                      if (favorites.isNotEmpty) ...[
+                        _searchSectionTitle(t, '我喜欢'),
+                        for (var i = 0; i < favorites.length && i < 20; i++)
+                          _searchSongRow(t, favorites[i], favorites, i),
+                      ],
+                      if (_recentSearches.isEmpty && favorites.isEmpty)
+                        SizedBox(
+                          height: MediaQuery.sizeOf(context).height * 0.4,
+                          child: const QEmpty(
+                            '输入歌名、歌手或专辑\n拼音首字母也可以',
+                            icon: QIcons.search,
+                          ),
+                        ),
+                    ] else if (results!.isEmpty)
                       SizedBox(
                         height: MediaQuery.sizeOf(context).height * 0.4,
-                        child: const QEmpty(
-                          '输入歌名、歌手或专辑\n拼音首字母也可以',
-                          icon: QIcons.search,
-                        ),
-                      ),
-                  ] else if (results!.isEmpty)
-                    SizedBox(
-                      height: MediaQuery.sizeOf(context).height * 0.4,
-                      child: const QEmpty('没有匹配的歌曲', icon: QIcons.search),
-                    )
-                  else ...[
-                    if (results.songs.isNotEmpty) ...[
-                      _searchSectionTitle(t, '歌曲'),
-                      for (var i = 0; i < results.songs.length; i++)
-                        _searchSongRow(t, results.songs[i], results.songs, i),
-                    ],
-                    if (results.artists.isNotEmpty) ...[
-                      _searchSectionTitle(t, '歌手'),
-                      for (final g in results.artists) _searchGroupRow(t, g),
-                    ],
-                    if (results.albums.isNotEmpty) ...[
-                      _searchSectionTitle(t, '专辑'),
-                      for (final g in results.albums) _searchGroupRow(t, g),
+                        child: const QEmpty('没有匹配的歌曲', icon: QIcons.search),
+                      )
+                    else ...[
+                      if (results.songs.isNotEmpty) ...[
+                        _searchSectionTitle(t, '歌曲'),
+                        for (var i = 0; i < results.songs.length; i++)
+                          _searchSongRow(t, results.songs[i], results.songs, i),
+                      ],
+                      if (results.artists.isNotEmpty) ...[
+                        _searchSectionTitle(t, '歌手'),
+                        for (final g in results.artists) _searchGroupRow(t, g),
+                      ],
+                      if (results.albums.isNotEmpty) ...[
+                        _searchSectionTitle(t, '专辑'),
+                        for (final g in results.albums) _searchGroupRow(t, g),
+                      ],
                     ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-          AnimatedPositioned(
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-            left: 12,
-            right: 12,
-            bottom: barBottom,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-              decoration: BoxDecoration(
-                color: t.card,
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: t.divider),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.16),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  if (_playlistId != null)
+            AnimatedPositioned(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              left: 12,
+              right: 12,
+              bottom: barBottom,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                decoration: BoxDecoration(
+                  color: t.card,
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(color: t.divider),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.16),
+                      blurRadius: 24,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    if (_playlistId != null)
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(
+                          () => _searchAllLibrary = !_searchAllLibrary,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.accentSofter,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _searchAllLibrary
+                                ? '全库'
+                                : (_currentPlaylist?.name ?? '当前歌单'),
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: t.primary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 4),
+                    Icon(QIcons.search, size: 22, color: t.muted),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: TextField(
+                        controller: _searchController,
+                        focusNode: _searchFocus,
+                        autofocus: true,
+                        textInputAction: TextInputAction.search,
+                        onChanged: (v) => setState(() => _query = v),
+                        onSubmitted: _recordSearch,
+                        style: TextStyle(fontSize: 16, color: t.text),
+                        decoration: InputDecoration(
+                          hintText: '搜索歌曲、歌手、专辑',
+                          hintStyle: TextStyle(fontSize: 15, color: t.muted),
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (query.isNotEmpty)
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                          _searchFocus.requestFocus();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(QIcons.delete, size: 20, color: t.muted),
+                        ),
+                      ),
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => setState(
-                        () => _searchAllLibrary = !_searchAllLibrary,
-                      ),
-                      child: Container(
+                      onTap: _closeSearch,
+                      child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: t.accentSofter,
-                          borderRadius: BorderRadius.circular(999),
+                          horizontal: 10,
+                          vertical: 8,
                         ),
                         child: Text(
-                          _searchAllLibrary
-                              ? '全库'
-                              : (_currentPlaylist?.name ?? '当前歌单'),
-                          maxLines: 1,
+                          '取消',
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 15,
                             fontWeight: FontWeight.w800,
                             color: t.primary,
                           ),
                         ),
                       ),
                     ),
-                  const SizedBox(width: 4),
-                  Icon(QIcons.search, size: 22, color: t.muted),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      focusNode: _searchFocus,
-                      autofocus: true,
-                      textInputAction: TextInputAction.search,
-                      onChanged: (v) => setState(() => _query = v),
-                      onSubmitted: _recordSearch,
-                      style: TextStyle(fontSize: 16, color: t.text),
-                      decoration: InputDecoration(
-                        hintText: '搜索歌曲、歌手、专辑',
-                        hintStyle: TextStyle(fontSize: 15, color: t.muted),
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          vertical: 10,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (query.isNotEmpty)
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        _searchController.clear();
-                        setState(() => _query = '');
-                        _searchFocus.requestFocus();
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Icon(QIcons.delete, size: 20, color: t.muted),
-                      ),
-                    ),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _closeSearch,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      child: Text(
-                        '取消',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: t.primary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
