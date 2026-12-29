@@ -41,7 +41,7 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
       child: versions == null
           ? const QLoading(text: '正在拉取更新日志…')
           : versions.isEmpty
-          ? const QEmpty('暂时拉不到更新日志，请检查网络。', icon: QIcons.update)
+          ? const QEmpty('更新日志加载失败', icon: QIcons.update)
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
               children: [

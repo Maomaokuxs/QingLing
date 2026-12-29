@@ -4975,7 +4975,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     if (_lyrics.isEmpty) {
       // 加载中不显示空状态，确认无歌词后才显示。
       if (_lyricsLoading) return const QLoading(text: '歌词加载中');
-      return const QEmpty('暂无歌词\n同目录 .lrc 或内嵌歌词会自动显示', icon: QIcons.lyrics);
+      return const QEmpty('暂无歌词', icon: QIcons.lyrics);
     }
     final heights = _heightsFor(cover: cover);
     return LayoutBuilder(

@@ -156,7 +156,7 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
                 child: loading
                     ? const QLoading()
                     : songs.isEmpty
-                    ? const QEmpty('这条清单里没有歌曲', icon: QIcons.list)
+                    ? const QEmpty('清单为空', icon: QIcons.list)
                     : ListView.builder(
                         itemCount: songs.length,
                         itemBuilder: (c, i) {

@@ -284,7 +284,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         if (playlist == null) {
           return const QPage(
             title: '歌单',
-            child: QEmpty('这个歌单已删除', icon: QIcons.playlist),
+            child: QEmpty('歌单已删除', icon: QIcons.playlist),
           );
         }
         final library = {
@@ -398,9 +398,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
               Expanded(
                 child: playlist.entries.isEmpty
                     ? QEmpty(
-                        playlist.isFavorites
-                            ? '还没有收藏\n在播放页或歌曲详情点心收藏'
-                            : '歌单是空的\n长按曲库歌曲进详情加入歌单',
+                        playlist.isFavorites ? '还没有收藏' : '歌单是空的',
                         icon: playlist.isFavorites
                             ? QIcons.heart
                             : QIcons.playlist,

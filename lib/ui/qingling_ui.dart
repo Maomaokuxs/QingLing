@@ -1376,6 +1376,7 @@ class QEmpty extends StatelessWidget {
     this.actionLabel,
     this.onAction,
     this.compact = false,
+    this.height,
   });
   final String text;
   final IconData? icon;
@@ -1385,31 +1386,36 @@ class QEmpty extends StatelessWidget {
   final String? actionLabel;
   final VoidCallback? onAction;
 
-  /// 轻提示变体：一行灰字（如整理页「曲库很干净」定版长相，只收口）。
+  /// 轻提示变体：卡片内空状态，图标与文字一行居中对齐。
   final bool compact;
+
+  /// compact 时的最小高度（回收站等卡片加高用）；默认 88。
+  final double? height;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     if (compact) {
-      // 轻提示：给了图标就图标+文字一行（如曲库干净对勾），没给纯文字。
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16, color: t.neutralBadgeText),
-              const SizedBox(width: 6),
-            ],
-            Flexible(
-              child: Text(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: t.muted),
+      return SizedBox(
+        width: double.infinity,
+        height: height ?? 88,
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 20, color: t.neutralBadgeText),
+                const SizedBox(width: 8),
+              ],
+              Flexible(
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, height: 1.35, color: t.muted),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
@@ -1418,11 +1424,13 @@ class QEmpty extends StatelessWidget {
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             // 空状态各自图标，灰色简单风（与无封面 A 同色对）。
             Container(
               width: title == null ? 64 : 72,
               height: title == null ? 64 : 72,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: t.neutralBadgeBg,
                 borderRadius: BorderRadius.circular(

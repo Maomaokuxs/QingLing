@@ -194,7 +194,7 @@ class _AddSongsSheetState extends State<_AddSongsSheet> {
                 ? SizedBox(
                     height: 180,
                     child: QEmpty(
-                      widget.allSongs.isEmpty ? '曲库为空，先下拉刷新扫描' : '没有匹配的歌曲',
+                      widget.allSongs.isEmpty ? '曲库为空' : '没有匹配的歌曲',
                       icon: QIcons.search,
                     ),
                   )
