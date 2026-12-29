@@ -313,9 +313,14 @@ class _PrismShellState extends State<PrismShell>
                 return ValueListenableBuilder<double>(
                   valueListenable: _playerExpandProgress,
                   builder: (context, expand, _) {
-                    // 播放页展开时底栏被挤出屏底，收回时升回。
+                    // 展开页未触底前简约播放器不提前退出：
+                    // 进度过半、页面盖住底部后底栏才被挤出，
+                    // 收回时页面快触底底栏才升回，避免残留闪烁。
+                    final squeezeK = Curves.easeInCubic.transform(
+                      ((expand - 0.55) / 0.45).clamp(0.0, 1.0),
+                    );
                     final squeeze =
-                        expand *
+                        squeezeK *
                         (QTokens.dockCardHeightPlaying +
                             QTokens.dockBottomMargin +
                             MediaQuery.paddingOf(context).bottom +
@@ -540,20 +545,49 @@ Widget _coverFlightShuttle(
   );
 }
 
-class _PlayerExpandTransition extends StatelessWidget {
+class _PlayerExpandTransition extends StatefulWidget {
   const _PlayerExpandTransition({required this.animation, required this.child});
   final Animation<double> animation;
   final Widget child;
 
   @override
+  State<_PlayerExpandTransition> createState() =>
+      _PlayerExpandTransitionState();
+}
+
+class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
+  late final CurvedAnimation curved = CurvedAnimation(
+    parent: widget.animation,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+
+  void _syncProgress() {
+    // 动画监听同步进度，不走 postFrame：晚一帧底栏位置
+    // 与展开页对不齐，收尾残留闪烁。
+    final v = curved.value.clamp(0.0, 1.0);
+    if (_playerExpandProgress.value != v) {
+      _playerExpandProgress.value = v;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    curved.addListener(_syncProgress);
+  }
+
+  @override
+  void dispose() {
+    curved.removeListener(_syncProgress);
+    curved.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final safeBottom = MediaQuery.paddingOf(context).bottom;
-    final curved = CurvedAnimation(
-      parent: animation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
     // 简约播放器矩形：底栏卡左右各留 12，播放行在卡上部。
     final miniTop =
         size.height -
@@ -564,12 +598,6 @@ class _PlayerExpandTransition extends StatelessWidget {
       animation: curved,
       builder: (context, child) {
         final v = curved.value.clamp(0.0, 1.0);
-        // 底栏挤出：进度同步给外壳，底栏随展开沉出屏底。
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_playerExpandProgress.value != v) {
-            _playerExpandProgress.value = v;
-          }
-        });
         // 整页覆盖顶部：裁切矩形从简约播放器长满全屏，
         // 页内整体缩放上移；封面另有 Hero 从简约播放器
         // 左侧飞到中央放大。收回整页反向收回。
@@ -600,10 +628,7 @@ class _PlayerExpandTransition extends StatelessWidget {
                     child: Transform.scale(
                       scale: 0.92 + 0.08 * v,
                       alignment: Alignment.bottomCenter,
-                      child: Opacity(
-                        opacity: (0.35 + 0.65 * v).clamp(0.0, 1.0),
-                        child: child,
-                      ),
+                      child: Opacity(opacity: 1, child: child),
                     ),
                   ),
                 ),
@@ -612,7 +637,7 @@ class _PlayerExpandTransition extends StatelessWidget {
           ],
         );
       },
-      child: child,
+      child: widget.child,
     );
   }
 }
