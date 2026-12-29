@@ -27,6 +27,14 @@ class _PlayQueueSheet extends StatefulWidget {
 class _PlayQueueSheetState extends State<_PlayQueueSheet> {
   static const _rowHeight = 68.0;
 
+  /// 拖拽中冻结列表快照：播放进度每 400ms 通知重建，
+  /// 拖拽中途重建会让被拖行脱手提前落位；冻结到松手后
+  /// 再同步真实队列。被拖行全程跟手、其余行平滑让位
+  /// 由 ReorderableListView 本体动画完成。
+  bool _dragging = false;
+  List<SongFile>? _frozenSongs;
+  int _frozenIndex = -1;
+
   late final ScrollController _scroll = ScrollController(
     // 打开即定位当前歌为首行；超出可滚范围时由滚动位置钳制。
     initialScrollOffset:
@@ -59,7 +67,9 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
       child: ListenableBuilder(
         listenable: player,
         builder: (context, _) {
-          final songs = player.songs;
+          final songs = _dragging && _frozenSongs != null
+              ? _frozenSongs!
+              : player.songs;
           final height = MediaQuery.sizeOf(context).height * 0.62;
           return Column(
             mainAxisSize: MainAxisSize.min,
@@ -92,15 +102,41 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                       itemCount: songs.length,
                       // onReorderItem 的 newIndex 已按移除旧项调整，
                       // 即移动后的最终索引，与 moveInQueue 口径一致。
+                      onReorderStart: (_) {
+                        _frozenSongs = player.songs;
+                        _frozenIndex = player.index;
+                        setState(() => _dragging = true);
+                      },
                       onReorderItem: (oldIndex, newIndex) =>
                           player.moveInQueue(oldIndex, newIndex),
-                      proxyDecorator: (child, _, _) => Material(
-                        color: t.card,
-                        elevation: 8,
-                        shadowColor: Colors.black.withValues(
-                          alpha: t.dark ? 0.4 : 0.18,
+                      onReorderEnd: (_) {
+                        // 等落位动画与队列同步通知过后再解冻，
+                        // 避免松手瞬间列表跳变。
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) {
+                            setState(() {
+                              _dragging = false;
+                              _frozenSongs = null;
+                            });
+                          }
+                        });
+                      },
+                      proxyDecorator: (child, _, animation) => AnimatedBuilder(
+                        animation: animation,
+                        builder: (context, child) => Transform.scale(
+                          scale: 1 + 0.02 * animation.value,
+                          child: Material(
+                            color: t.card,
+                            elevation: 4 + 8 * animation.value,
+                            shadowColor: Colors.black.withValues(
+                              alpha: t.dark ? 0.4 : 0.18,
+                            ),
+                            borderRadius: BorderRadius.circular(
+                              QTokens.rowRadius,
+                            ),
+                            child: child,
+                          ),
                         ),
-                        borderRadius: BorderRadius.circular(QTokens.rowRadius),
                         child: child,
                       ),
                       itemBuilder: (context, i) =>
@@ -122,8 +158,12 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
     PlayerService player,
     QTokens t,
   ) {
-    final isCurrent = i == player.index;
-    final isNext = player.mode == PlayMode.sequential && i == player.index + 1;
+    final curIndex = _dragging ? _frozenIndex : player.index;
+    final isCurrent = i == curIndex;
+    final isNext =
+        (player.mode == PlayMode.sequential ||
+            player.mode == PlayMode.repeatAll) &&
+        i == curIndex + 1;
     return Dismissible(
       key: ValueKey('queue-${song.path}'),
       direction: DismissDirection.endToStart,
@@ -138,65 +178,77 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
         child: const Icon(QIcons.delete, color: Colors.white, size: 22),
       ),
       onDismissed: (_) => player.removeFromQueue(i),
-      child: GestureDetector(
-        onTap: () => _onTapSong(i),
-        onLongPress: () => _onLongPressSong(i),
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          height: _rowHeight,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: isCurrent ? t.accentSofter : Colors.transparent,
-            borderRadius: BorderRadius.circular(QTokens.rowRadius),
-          ),
-          child: Row(
-            children: [
-              QSongCover(song: song, size: 46),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      // 点按/长按只覆盖内容区，拖手柄在手势区外：此前手柄
+      // 嵌在长按手势里，拖动中停顿会触发长按设为下一首，
+      // 列表在手下重排、被拖行脱手自动落位。
+      child: Container(
+        height: _rowHeight,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: isCurrent ? t.accentSofter : Colors.transparent,
+          borderRadius: BorderRadius.circular(QTokens.rowRadius),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: GestureDetector(
+                onTap: () => _onTapSong(i),
+                onLongPress: () => _onLongPressSong(i),
+                behavior: HitTestBehavior.opaque,
+                child: Row(
                   children: [
-                    Text(
-                      song.title.isEmpty ? song.displayName : song.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.rowTitle.copyWith(
-                        color: isCurrent ? t.primary : t.text,
+                    QSongCover(song: song, size: 46),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            song.title.isEmpty ? song.displayName : song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.rowTitle.copyWith(
+                              color: isCurrent ? t.primary : t.text,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            song.artist.isEmpty ? song.album : song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.rowSub,
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      song.artist.isEmpty ? song.album : song.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.rowSub,
-                    ),
+                    if (isNext) ...[
+                      const QBadge('下一首'),
+                      const SizedBox(width: 6),
+                    ],
+                    if (isCurrent) ...[
+                      if (player.playing)
+                        const QEqBars()
+                      else
+                        Icon(QIcons.pause, size: 18, color: t.primary),
+                      const SizedBox(width: 2),
+                    ],
                   ],
                 ),
               ),
-              if (isNext) ...[const QBadge('下一首'), const SizedBox(width: 6)],
-              if (isCurrent) ...[
-                if (player.playing)
-                  const QEqBars()
-                else
-                  Icon(QIcons.pause, size: 18, color: t.primary),
-                const SizedBox(width: 2),
-              ],
-              ReorderableDragStartListener(
-                index: i,
-                child: Semantics(
-                  label: '拖动排序',
-                  child: SizedBox(
-                    width: 40,
-                    height: _rowHeight,
-                    child: Icon(QIcons.dragHandle, size: 20, color: t.muted),
-                  ),
+            ),
+            ReorderableDragStartListener(
+              index: i,
+              child: Semantics(
+                label: '拖动排序',
+                child: SizedBox(
+                  width: 40,
+                  height: _rowHeight,
+                  child: Icon(QIcons.dragHandle, size: 20, color: t.muted),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
