@@ -2267,7 +2267,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
               line.subs.fold<double>(
                 0,
                 (sum, sub) =>
-                    sum + 4 + measure(sub, normalSize, FontWeight.w600, 1.35),
+                    sum +
+                    4 +
+                    measure(sub, normalSize - 2, FontWeight.w600, 1.35),
               ) +
               16,
         ),
@@ -2868,51 +2870,63 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                 : distance == 2
                 ? 0.48
                 : 0.32;
+            // 行高固定（heights 按当前行字号实测）；主行永远按
+            // currentSize 排版，只用 transform 缩放呈现大小，
+            // 动画逐帧不改排版、不换行，消除缩放抖动。字重与
+            // 颜色随同一 emphasis 连续插值，时长与滚动同步 420ms。
             return SizedBox(
               height: heights[i],
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: AnimatedScale(
-                  scale: isCurrent ? 1.0 : 0.97,
-                  alignment: Alignment.centerLeft,
-                  duration: const Duration(milliseconds: 380),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(end: isCurrent ? 1.0 : 0.0),
+                  duration: const Duration(milliseconds: 420),
                   curve: Curves.easeOutCubic,
-                  child: AnimatedOpacity(
+                  builder: (context, e, _) => AnimatedOpacity(
                     opacity: alpha,
-                    duration: const Duration(milliseconds: 380),
+                    duration: const Duration(milliseconds: 420),
+                    curve: Curves.easeOutCubic,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (isCurrent && line.hasWords)
-                            _karaokeText(line, i, currentSize, t)
-                          else
-                            AnimatedDefaultTextStyle(
-                              duration: const Duration(milliseconds: 380),
-                              curve: Curves.easeOutCubic,
-                              style: TextStyle(
-                                fontSize: isCurrent ? currentSize : normalSize,
-                                fontWeight: isCurrent
-                                    ? FontWeight.w900
-                                    : FontWeight.w500,
-                                color: isCurrent ? t.text : t.muted,
-                                height: 1.3,
-                              ),
-                              child: Text(line.text),
-                            ),
+                          Transform.scale(
+                            scale: _lerp(normalSize / currentSize, 1, e),
+                            // 底边锚定：缩放不改变与译文的组内间距。
+                            alignment: Alignment.bottomLeft,
+                            child: isCurrent && line.hasWords
+                                ? _karaokeText(line, i, currentSize, t)
+                                : Text(
+                                    line.text,
+                                    style: TextStyle(
+                                      fontSize: currentSize,
+                                      fontVariations: [
+                                        ui.FontVariation(
+                                          'wght',
+                                          _lerp(500, 900, e),
+                                        ),
+                                      ],
+                                      color: Color.lerp(t.muted, t.text, e),
+                                      height: 1.3,
+                                    ),
+                                  ),
+                          ),
                           for (final sub in line.subs)
                             Padding(
                               padding: const EdgeInsets.only(top: 4),
                               child: Text(
                                 sub,
                                 style: TextStyle(
-                                  fontSize: normalSize,
-                                  fontWeight: isCurrent
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: isCurrent ? t.primary : t.muted,
+                                  fontSize: normalSize - 2,
+                                  fontVariations: [
+                                    ui.FontVariation(
+                                      'wght',
+                                      _lerp(500, 600, e),
+                                    ),
+                                  ],
+                                  color: t.muted,
                                   height: 1.35,
                                 ),
                               ),
