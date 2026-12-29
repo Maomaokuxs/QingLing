@@ -497,6 +497,34 @@ void _push(BuildContext context, Widget page) =>
 /// 播放页从简约播放器处展开：起始矩形就是一体底栏的
 /// 播放行位置，向上长满全屏；收回时缩回简约播放器。
 /// 内容不缩放挤压，靠裁切矩形扩大露出。
+/// 大封面与简约播放器小封面之间的飞行体：全程同一张封面
+/// 缩放移动，圆角随大小过渡，收回时缩回简约播放器。
+Widget _coverFlightShuttle(
+  BuildContext context,
+  Animation<double> animation,
+  HeroFlightDirection direction,
+  BuildContext fromContext,
+  BuildContext toContext,
+) {
+  final song = PlayerService.instance.current;
+  if (song == null) return const SizedBox.shrink();
+  return AnimatedBuilder(
+    animation: animation,
+    builder: (context, _) {
+      final v = direction == HeroFlightDirection.push
+          ? animation.value
+          : 1 - animation.value;
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12 + 2 * v.clamp(0.0, 1.0)),
+        child: FittedBox(
+          fit: BoxFit.cover,
+          child: QSongCover(song: song, size: 320, radius: 14),
+        ),
+      );
+    },
+  );
+}
+
 class _PlayerExpandTransition extends StatelessWidget {
   const _PlayerExpandTransition({required this.animation, required this.child});
   final Animation<double> animation;
@@ -529,8 +557,14 @@ class _PlayerExpandTransition extends StatelessWidget {
       builder: (context, child) {
         final v = curved.value.clamp(0.0, 1.0);
         final rect = Rect.lerp(from, to, v)!;
+        final t = QTokens.of(context);
         return Stack(
           children: [
+            // 页面底色随展开淡入、收回淡出，大封面靠 Hero
+            // 在简约播放器与大封面之间飞，不直接消失。
+            Positioned.fill(
+              child: ColoredBox(color: t.page.withValues(alpha: v)),
+            ),
             Positioned.fromRect(
               rect: rect,
               child: ClipRRect(
@@ -546,7 +580,10 @@ class _PlayerExpandTransition extends StatelessWidget {
                   child: SizedBox(
                     width: size.width,
                     height: size.height,
-                    child: child,
+                    child: Opacity(
+                      opacity: ((v - 0.2) / 0.8).clamp(0.0, 1.0),
+                      child: child,
+                    ),
                   ),
                 ),
               ),
@@ -3986,7 +4023,11 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
             child: Row(
               children: [
                 if (s != null)
-                  QSongCover(song: s, size: 46)
+                  Hero(
+                    tag: 'qingling-player-cover',
+                    flightShuttleBuilder: _coverFlightShuttle,
+                    child: QSongCover(song: s, size: 46),
+                  )
                 else
                   const QCover(size: 46),
                 const SizedBox(width: 11),
@@ -5050,16 +5091,20 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   // 封面拖动优先：_TiltCover 独占手势，位移过阈值
                   // 锁定倾斜（取消点击切歌词与横滑歌词），未过
                   // 阈值松手才算点击。
-                  child: _TiltCover(
-                    onTap: _onCoverTap,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: FittedBox(
-                        fit: BoxFit.cover,
-                        child: QSongCover(
-                          song: song,
-                          size: bigSize,
-                          radius: 14,
+                  child: Hero(
+                    tag: 'qingling-player-cover',
+                    flightShuttleBuilder: _coverFlightShuttle,
+                    child: _TiltCover(
+                      onTap: _onCoverTap,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: QSongCover(
+                            song: song,
+                            size: bigSize,
+                            radius: 14,
+                          ),
                         ),
                       ),
                     ),
