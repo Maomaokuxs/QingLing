@@ -1600,19 +1600,55 @@ class QFloatingNav extends StatelessWidget {
                         final itemW = constraints.maxWidth / _items.length;
                         return Stack(
                           children: [
-                            AnimatedPositioned(
-                              duration: const Duration(milliseconds: 580),
+                            // 高亮胶囊弹性滑动：保留弹簧过冲效果，
+                            // 时长缩短免得跨项时在中间项停顿太久；
+                            // 过冲抵达底栏边缘时按边缘轮廓变形
+                            // （横向压扁、纵向微胀、贴边侧圆角收平），
+                            // 不直接穿透悬浮底栏边缘。
+                            TweenAnimationBuilder<double>(
+                              tween: Tween<double>(end: index.toDouble()),
+                              duration: const Duration(milliseconds: 360),
                               curve: qSpring,
-                              left: itemW * index,
-                              top: 0,
-                              bottom: 0,
-                              width: itemW,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: t.accentSoft,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
+                              builder: (context, pos, _) {
+                                final maxLeft = itemW * (_items.length - 1);
+                                var left = itemW * pos;
+                                var width = itemW;
+                                var bulge = 0.0;
+                                var leftRadius = 999.0;
+                                var rightRadius = 999.0;
+                                if (left > maxLeft) {
+                                  final excess = (left - maxLeft) / itemW;
+                                  width = itemW * (1 - excess * 0.9);
+                                  left = maxLeft + itemW - width;
+                                  bulge = excess * 12;
+                                  rightRadius = 999 - excess * 2200;
+                                } else if (left < 0) {
+                                  final excess = -left / itemW;
+                                  width = itemW * (1 - excess * 0.9);
+                                  left = 0;
+                                  bulge = excess * 12;
+                                  leftRadius = 999 - excess * 2200;
+                                }
+                                return Positioned(
+                                  left: left,
+                                  top: -bulge,
+                                  bottom: -bulge,
+                                  width: width,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: t.accentSoft,
+                                      borderRadius: BorderRadius.horizontal(
+                                        left: Radius.circular(
+                                          leftRadius.clamp(10.0, 999.0),
+                                        ),
+                                        right: Radius.circular(
+                                          rightRadius.clamp(10.0, 999.0),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                             Row(
                               children: [
