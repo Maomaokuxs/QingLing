@@ -11,6 +11,7 @@ import '../models/song_file.dart';
 import '../services/app_version.dart';
 import '../services/ignore_service.dart';
 import '../services/lyrics_service.dart';
+import '../services/media_tags_service.dart';
 import '../services/pinyin_initial.dart';
 import '../services/pending_fix_service.dart';
 import '../services/player_service.dart';
@@ -370,7 +371,7 @@ class _LibraryPageState extends State<_LibraryPage>
 
   /// 歌单抽屉：自上而下贯通，藏在曲库层下方，曲库整页
   /// 右滑时曲库层右移露出，交界左侧阴影让抽屉视觉上低于曲库。
-  static const _drawerWidth = 280.0;
+  static const _drawerWidth = 118.0;
   double _drawerOffset = 0;
   bool _drawerSnap = false;
   bool get _drawerOpen => _drawerOffset > _drawerWidth / 2;
@@ -695,14 +696,26 @@ class _LibraryPageState extends State<_LibraryPage>
     }
   }
 
-  /// 歌单抽屉：自上而下贯通，全部歌曲+我喜欢+自建，
-  /// 底部新建，长按自建歌单重命名/删除。
+  /// 歌单边栏（更窄样式）：约 118dp，只封面+名字不显示首数；
+  /// 封面取歌单第一首有封面的歌，没有用灰音符占位（全部歌曲/
+  /// 我喜欢同口径）。选中不用外边缘描边：柔和白卡淡高亮渐变+
+  /// 软阴影，弹性按压膨大，切换弹性动画。底部新建只加号钮，
+  /// 长按自建歌单重命名/删除。
   Widget _drawer(QTokens t) {
     final playlists = PlaylistService.playlists.value;
-    Widget row({
+    final all = widget.coordinator.allSongs;
+    final library = {for (final song in all) song.path: song};
+    List<SongFile> candidatesOf(Playlist playlist) => [
+      for (final e in playlist.entries)
+        if (library[e.path] != null)
+          library[e.path]!
+        else if (File(e.path).existsSync())
+          e.toSongFile(),
+    ];
+    Widget item({
       required String name,
-      required int count,
-      required IconData icon,
+      required List<SongFile> candidates,
+      required String coverKey,
       required bool selected,
       required VoidCallback onTap,
       VoidCallback? onLongPress,
@@ -711,39 +724,58 @@ class _LibraryPageState extends State<_LibraryPage>
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         onLongPress: onLongPress,
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: selected ? t.accentSofter : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              Icon(icon, size: 22, color: selected ? t.primary : t.muted),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: selected ? t.primary : t.text,
-                      ),
-                    ),
-                    Text(
-                      '$count 首',
-                      style: TextStyle(fontSize: 12, color: t.muted),
-                    ),
-                  ],
-                ),
+        child: QPress(
+          child: AnimatedScale(
+            scale: selected ? 1.04 : 1.0,
+            duration: const Duration(milliseconds: 450),
+            curve: Curves.elasticOut,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
+              decoration: BoxDecoration(
+                gradient: selected
+                    ? LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [t.card, t.accentSofter],
+                      )
+                    : null,
+                color: selected ? null : Colors.transparent,
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: selected
+                    ? [
+                        BoxShadow(
+                          color: t.primary.withValues(alpha: 0.18),
+                          blurRadius: 18,
+                          offset: const Offset(0, 8),
+                        ),
+                      ]
+                    : null,
               ),
-            ],
+              child: Column(
+                children: [
+                  _DrawerCover(
+                    candidates: candidates,
+                    coverKey: coverKey,
+                    active: _drawerOffset > 0,
+                  ),
+                  const SizedBox(height: 7),
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: selected ? t.primary : t.text,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       );
@@ -755,38 +787,26 @@ class _LibraryPageState extends State<_LibraryPage>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              MediaQuery.paddingOf(context).top + 20,
-              12,
-              12,
-            ),
-            child: Text(
-              '歌单',
-              style: TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.w900,
-                color: t.text,
-              ),
-            ),
-          ),
+          SizedBox(height: MediaQuery.paddingOf(context).top + 14),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.only(bottom: 12),
               children: [
-                row(
+                item(
                   name: '全部歌曲',
-                  count: widget.coordinator.allSongs.length,
-                  icon: QIcons.music,
+                  candidates: all,
+                  coverKey: 'all|${identityHashCode(all)}|${all.length}',
                   selected: _playlistId == null,
                   onTap: () => _selectPlaylist(null),
                 ),
                 for (final playlist in playlists)
-                  row(
+                  item(
                     name: playlist.name,
-                    count: playlist.entries.length,
-                    icon: playlist.isFavorites ? QIcons.heart : QIcons.playlist,
+                    candidates: candidatesOf(playlist),
+                    coverKey:
+                        '${playlist.id}|${playlist.entries.length}|'
+                        '${playlist.entries.isEmpty ? '' : playlist.entries.first.path}|'
+                        '${playlist.entries.isEmpty ? '' : playlist.entries.last.path}',
                     selected: _playlistId == playlist.id,
                     onTap: () => _selectPlaylist(playlist.id),
                     onLongPress: () => _playlistMenu(playlist),
@@ -795,13 +815,20 @@ class _LibraryPageState extends State<_LibraryPage>
             ),
           ),
           Padding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, _playingDockInset + 12),
-            child: QButton(
-              label: '新建歌单',
-              icon: QIcons.add,
-              secondary: true,
-              expand: true,
-              onTap: _createPlaylist,
+            padding: EdgeInsets.fromLTRB(10, 8, 10, _playingDockInset + 12),
+            child: QPress(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _createPlaylist,
+                child: Container(
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: t.primary,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Icon(QIcons.add, size: 24, color: t.primaryText),
+                ),
+              ),
             ),
           ),
         ],
@@ -3038,5 +3065,97 @@ class _NowPlayingPageState extends State<NowPlayingPage>
         ),
       ],
     );
+  }
+}
+
+/// 边栏封面：取候选里第一首有封面的歌（62dp），都没有用
+/// 灰音符占位。抽屉首次露出才解析，避免冷启动抢封面限流；
+/// 顺序逐首查（同步命中优先，未命中才异步读），最多查 60 首
+/// 防全无封面大库逐首读盘，预建完成后基本全是同步命中。
+class _DrawerCover extends StatefulWidget {
+  const _DrawerCover({
+    required this.candidates,
+    required this.coverKey,
+    required this.active,
+  });
+  final List<SongFile> candidates;
+  final String coverKey;
+  final bool active;
+  @override
+  State<_DrawerCover> createState() => _DrawerCoverState();
+}
+
+class _DrawerCoverState extends State<_DrawerCover> {
+  static const _size = 62.0;
+  SongFile? _song;
+  bool _resolved = false;
+  bool _resolving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) _resolve();
+  }
+
+  @override
+  void didUpdateWidget(_DrawerCover old) {
+    super.didUpdateWidget(old);
+    if (old.coverKey != widget.coverKey) {
+      _song = null;
+      _resolved = false;
+      _resolving = false;
+    }
+    if (widget.active && !_resolved && !_resolving) _resolve();
+  }
+
+  Future<void> _resolve() async {
+    _resolving = true;
+    final key = widget.coverKey;
+    SongFile? found;
+    var checked = 0;
+    for (final song in widget.candidates) {
+      if (checked++ >= 60) break;
+      final (hit, bytes) = CoverArtService.peekSync(
+        song.path,
+        song.sizeBytes,
+        maxSize: 186,
+        mtime: song.dateModified,
+      );
+      if (hit) {
+        if (bytes != null) {
+          found = song;
+          break;
+        }
+        continue;
+      }
+      final loaded = await CoverArtService.load(
+        song.id,
+        song.path,
+        song.sizeBytes,
+        maxSize: 186,
+        mtime: song.dateModified,
+      );
+      if (!mounted || widget.coverKey != key) return;
+      if (loaded != null) {
+        found = song;
+        break;
+      }
+    }
+    if (!mounted || widget.coverKey != key) return;
+    setState(() {
+      _song = found;
+      _resolved = true;
+      _resolving = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final song = _song;
+    if (song == null) {
+      // 未解析完与确认无封面都显示灰音符占位，不闪透明空位。
+      return const QCover(size: _size, radius: 16);
+    }
+    return QSongCover(song: song, size: _size, radius: 16);
   }
 }
