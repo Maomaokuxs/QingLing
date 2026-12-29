@@ -1550,7 +1550,7 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
 /// 胶囊分割条即歌曲进度条（见 QDockPlayRow）。无播放时播放行
 /// 常驻占位。选中态弹性滑动指示器保留，图标 MingCute 实心，
 /// 未选中中性灰、选中高亮色。
-class QFloatingNav extends StatelessWidget {
+class QFloatingNav extends StatefulWidget {
   const QFloatingNav({
     super.key,
     required this.index,
@@ -1563,11 +1563,72 @@ class QFloatingNav extends StatelessWidget {
   /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
   /// 无播放时传占位播放行。
   final Widget? header;
+
+  @override
+  State<QFloatingNav> createState() => _QFloatingNavState();
+}
+
+class _QFloatingNavState extends State<QFloatingNav>
+    with SingleTickerProviderStateMixin {
   static const _items = [
     (QIcons.library, '曲库'),
     (QIcons.organize, '整理'),
     (QIcons.mine, '我的'),
   ];
+
+  late final AnimationController _capsule = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 760),
+  );
+  late Animation<double> _pos = AlwaysStoppedAnimation(widget.index.toDouble());
+
+  @override
+  void didUpdateWidget(QFloatingNav oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index == widget.index) return;
+    final from = _pos.value;
+    final to = widget.index.toDouble();
+    // 跨项（曲库↔我的）中间停一次：滑到中间项短暂停住，
+    // 再滑向目标；单段曲线一次到位，不抖动两次。
+    // 相邻切换直接滑。整体放慢，抵达轻微过冲。
+    final Animatable<double> animatable;
+    if ((to - from).abs() >= 1.5) {
+      final mid = (from + to) / 2;
+      _capsule.duration = const Duration(milliseconds: 760);
+      animatable = TweenSequence<double>([
+        TweenSequenceItem(
+          tween: Tween<double>(
+            begin: from,
+            end: mid,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)),
+          weight: 42,
+        ),
+        TweenSequenceItem(tween: ConstantTween<double>(mid), weight: 16),
+        TweenSequenceItem(
+          tween: Tween<double>(
+            begin: mid,
+            end: to,
+          ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1))),
+          weight: 42,
+        ),
+      ]);
+    } else {
+      _capsule.duration = const Duration(milliseconds: 520);
+      animatable = Tween<double>(
+        begin: from,
+        end: to,
+      ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
+    }
+    _pos = animatable.animate(_capsule);
+    _capsule.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _capsule.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -1592,7 +1653,7 @@ class QFloatingNav extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ?header,
+                ?widget.header,
                 SizedBox(
                   height: QTokens.dockTabHeight,
                   child: Padding(
@@ -1602,17 +1663,16 @@ class QFloatingNav extends StatelessWidget {
                         final itemW = constraints.maxWidth / _items.length;
                         return Stack(
                           children: [
-                            // 高亮胶囊弹性滑动：整体放慢但连续滑过，
-                            // 平滑弹簧曲线中间不停顿、不卡两次，
+                            // 高亮胶囊弹性滑动：整体放慢，跨项时
+                            // 中间停一次再继续，不抖动两次，
                             // 只在抵达时轻微过冲；
                             // 过冲抵达底栏边缘时按边缘轮廓变形
                             // （横向压扁、纵向微胀、贴边侧圆角收平），
                             // 不直接穿透悬浮底栏边缘。
-                            TweenAnimationBuilder<double>(
-                              tween: Tween<double>(end: index.toDouble()),
-                              duration: const Duration(milliseconds: 560),
-                              curve: const Cubic(0.22, 1.08, 0.36, 1),
-                              builder: (context, pos, _) {
+                            AnimatedBuilder(
+                              animation: _pos,
+                              builder: (context, _) {
+                                final pos = _pos.value;
                                 final maxLeft = itemW * (_items.length - 1);
                                 var left = itemW * pos;
                                 var width = itemW;
@@ -1660,7 +1720,7 @@ class QFloatingNav extends StatelessWidget {
                                     child: prism.ElasticPress(
                                       maxPull: 0,
                                       child: GestureDetector(
-                                        onTap: () => onChanged(i),
+                                        onTap: () => widget.onChanged(i),
                                         behavior: HitTestBehavior.opaque,
                                         child: Column(
                                           mainAxisAlignment:
@@ -1669,7 +1729,7 @@ class QFloatingNav extends StatelessWidget {
                                             Icon(
                                               _items[i].$1,
                                               size: 23,
-                                              color: i == index
+                                              color: i == widget.index
                                                   ? t.primary
                                                   : t.muted,
                                             ),
@@ -1680,7 +1740,7 @@ class QFloatingNav extends StatelessWidget {
                                                 fontSize: 12,
                                                 height: 1.15,
                                                 fontWeight: FontWeight.w800,
-                                                color: i == index
+                                                color: i == widget.index
                                                     ? t.primary
                                                     : t.muted,
                                               ),
