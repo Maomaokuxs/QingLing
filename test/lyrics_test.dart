@@ -173,4 +173,93 @@ void main() {
     expect(lines.first.hasWords, isTrue);
     expect(lines.first.subs, ['译文']);
   });
+
+  test('TTML 逐字与译文小字', () {
+    final lines = LyricsService.parseLyrics(
+      '<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>'
+      '<p begin="00:01.000" end="00:03.000">'
+      '<span begin="00:01.000" end="00:01.500">夜</span>'
+      '<span begin="00:01.500" end="00:02.000">色</span>'
+      '<span ttm:role="x-translation">night</span></p>'
+      '<p begin="00:04.000" end="00:05.000">整行</p>'
+      '</div></body></tt>',
+    );
+    expect(lines.length, 2);
+    expect(lines.first.text, '夜色');
+    expect(lines.first.words.length, 2);
+    expect(lines.first.words.last.end, const Duration(seconds: 2));
+    expect(lines.first.subs, ['night']);
+    expect(lines.last.hasWords, isFalse);
+    expect(
+      LyricsService.wordFractions(
+        lines.first,
+        const Duration(milliseconds: 1250),
+      ),
+      [0.5, 0.0],
+    );
+  });
+
+  test('YRC 逐字时长', () {
+    final lines = LyricsService.parseLyrics(
+      '[1000,2000](1000,500,0)夜(1500,500,0)色\n[4000,1000]整行\n',
+    );
+    expect(lines.first.text, '夜色');
+    expect(lines.first.words.first.end, const Duration(milliseconds: 1500));
+    expect(lines.first.end, const Duration(seconds: 3));
+    expect(
+      LyricsService.wordProgress(
+        lines.first,
+        const Duration(milliseconds: 1250),
+      ),
+      closeTo(0.25, 0.001),
+    );
+  });
+
+  test('KRC 与 QRC 明文逐字', () {
+    final krc = LyricsService.parseLyrics(
+      '[1000,2000]<0,500,0>夜<500,500,0>色\n',
+    );
+    expect(krc.first.words.last.time, const Duration(milliseconds: 1500));
+    final qrc = LyricsService.parseLyrics('[1000,2000]夜(0,500)色(500,500)\n');
+    expect(qrc.first.text, '夜色');
+    expect(qrc.first.words.last.end, const Duration(seconds: 2));
+  });
+
+  test('ASS 卡拉OK逐字与译文轨', () {
+    final lines = LyricsService.parseLyrics(
+      '[Script Info]\n[Events]\n'
+      'Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\k50}夜{\\k50}色\n'
+      'Dialogue: 0,0:00:01.00,0:00:03.00,Translation,,0,0,0,,night\n',
+    );
+    expect(lines.length, 1);
+    expect(lines.first.text, '夜色');
+    expect(lines.first.words.length, 2);
+    expect(lines.first.words.first.end, const Duration(milliseconds: 1500));
+    expect(lines.first.subs, ['night']);
+  });
+
+  test('SRT 整行与译文小字', () {
+    final lines = LyricsService.parseLyrics(
+      '1\n00:00:01,000 --> 00:00:03,000\n原文\n译文\n\n'
+      '2\n00:00:04,000 --> 00:00:05,000\n下一行\n',
+    );
+    expect(lines.length, 2);
+    expect(lines.first.subs, ['译文']);
+    expect(lines.first.hasWords, isFalse);
+  });
+
+  test('增强 LRC 行尾空戳作词尾与单字行', () {
+    final lines = LyricsService.parseLrc(
+      '[00:01.000]<00:01.000>夜<00:02.000>\n',
+    );
+    expect(lines.first.hasWords, isTrue);
+    expect(lines.first.words.single.end, const Duration(seconds: 2));
+    expect(
+      LyricsService.wordProgress(
+        lines.first,
+        const Duration(milliseconds: 1500),
+      ),
+      closeTo(0.5, 0.001),
+    );
+  });
 }
