@@ -32,7 +32,6 @@ import '../widgets/service_error_text.dart';
 import '../widgets/song_details_sheet.dart';
 import '../widgets/update_prompt.dart';
 import 'about_screen.dart';
-import 'album_artist_screen.dart';
 import 'dir_stats_screen.dart';
 import 'home_screen.dart';
 import 'lrc_dedup_screen.dart';
@@ -368,6 +367,7 @@ class _KeepAlivePageState extends State<_KeepAlivePage>
     with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -402,20 +402,31 @@ void _push(BuildContext context, Widget page) =>
     Navigator.push(context, QSlidePageRoute(builder: (_) => page));
 
 /// 播放页进入自下而上滑入，收回向下退出。
+class _PlayerRoute extends PageRouteBuilder<void> {
+  _PlayerRoute({required super.pageBuilder})
+    : super(
+        transitionDuration: const Duration(milliseconds: 380),
+        reverseTransitionDuration: const Duration(milliseconds: 320),
+        transitionsBuilder: (_, animation, _, child) => SlideTransition(
+          position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
+              .animate(
+                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+              ),
+          child: child,
+        ),
+      );
+
+  // 播放页自下而上盖住底层，不驱动底层堆叠左移，
+  // 避免进入播放页时曲库往左挤压。
+  @override
+  bool canTransitionFrom(Route<dynamic> previousRoute) => false;
+}
+
 void _pushPlayer(BuildContext context, [ScanCoordinator? coordinator]) {
   Navigator.push(
     context,
-    PageRouteBuilder(
+    _PlayerRoute(
       pageBuilder: (_, _, _) => NowPlayingPage(coordinator: coordinator),
-      transitionDuration: const Duration(milliseconds: 380),
-      reverseTransitionDuration: const Duration(milliseconds: 320),
-      transitionsBuilder: (_, animation, _, child) => SlideTransition(
-        position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
-            .animate(
-              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-            ),
-        child: child,
-      ),
     ),
   );
 }
@@ -461,6 +472,13 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 当前浏览的歌单：null=全部歌曲。点歌单只换浏览列表，
   /// 不停播、不动播放队列；点歌单内歌曲才换队列。
   String? _playlistId;
+
+  /// 曲库顶部标签：0 歌曲 / 1 专辑 / 2 艺术家 / 3 歌单，
+  /// 直接在曲库页内切换内容，不单独开页面。点专辑/艺术家/
+  /// 歌单在本页内下钻其歌曲，返回先退下钻。
+  int _libraryTab = 0;
+  String? _libraryDrillTitle;
+  List<SongFile>? _libraryDrillSongs;
 
   /// 歌单抽屉：自上而下贯通，藏在曲库层下方，曲库整页
   /// 右滑时曲库层右移露出，交界左侧阴影让抽屉视觉上低于曲库。
@@ -991,40 +1009,6 @@ class _LibraryPageState extends State<_LibraryPage>
                         ? _DrawerGlyph(t: t, kind: 'heart')
                         : null,
                   ),
-                item(
-                  name: '专辑',
-                  candidates: const [],
-                  coverKey: 'albums',
-                  selected: false,
-                  onTap: () {
-                    _setDrawer(false);
-                    _push(
-                      context,
-                      AlbumArtistScreen(
-                        isAlbum: true,
-                        songs: widget.coordinator.allSongs,
-                      ),
-                    );
-                  },
-                  icon: _DrawerGlyph(t: t, kind: 'album'),
-                ),
-                item(
-                  name: '艺术家',
-                  candidates: const [],
-                  coverKey: 'artists',
-                  selected: false,
-                  onTap: () {
-                    _setDrawer(false);
-                    _push(
-                      context,
-                      AlbumArtistScreen(
-                        isAlbum: false,
-                        songs: widget.coordinator.allSongs,
-                      ),
-                    );
-                  },
-                  icon: _DrawerGlyph(t: t, kind: 'artist'),
-                ),
                 item(
                   name: '新建歌单',
                   candidates: const [],
@@ -1830,6 +1814,377 @@ class _LibraryPageState extends State<_LibraryPage>
     );
   }
 
+  Widget _libraryTabs(QTokens t) {
+    const labels = ['歌曲', '专辑', '艺术家', '歌单'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: t.accentSofter,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          children: [
+            for (var i = 0; i < labels.length; i++)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() {
+                    _libraryTab = i;
+                    _libraryDrillTitle = null;
+                    _libraryDrillSongs = null;
+                  }),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    decoration: BoxDecoration(
+                      color: _libraryTab == i ? t.card : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      labels[i],
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: _libraryTab == i ? t.primary : t.muted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _libraryTabContent(QTokens t) {
+    final player = PlayerService.instance;
+    final drill = _libraryDrillSongs;
+    if (drill != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 20, 8),
+            child: Row(
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() {
+                    _libraryDrillTitle = null;
+                    _libraryDrillSongs = null;
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Transform.rotate(
+                      angle: 3.14159,
+                      child: Icon(QIcons.chevronRight, size: 22, color: t.text),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    '${_libraryDrillTitle ?? ''} · ${drill.length} 首',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: t.text,
+                    ),
+                  ),
+                ),
+                if (drill.isNotEmpty)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () async {
+                      try {
+                        await player.playQueue(drill, 0);
+                      } catch (_) {
+                        if (mounted) qSnack(context, '无法播放');
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: t.accentSofter,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '播放全部',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: t.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: player,
+              builder: (context, _) => ListView.builder(
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  0,
+                  12,
+                  _pageBottomInset(context),
+                ),
+                itemCount: drill.length,
+                itemBuilder: (ctx, i) {
+                  final song = drill[i];
+                  final isCurrent = player.current?.path == song.path;
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () async {
+                      try {
+                        await player.playQueue(drill, i);
+                      } catch (_) {
+                        if (ctx.mounted) qSnack(ctx, '无法播放这首歌');
+                      }
+                    },
+                    child: Container(
+                      height: 60,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: isCurrent ? t.accentSofter : Colors.transparent,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Row(
+                        children: [
+                          QSongCover(song: song, size: 44),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _nameOf(song),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w700,
+                                    color: isCurrent ? t.primary : t.text,
+                                  ),
+                                ),
+                                Text(
+                                  _subtitle(song),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: t.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (isCurrent && player.playing) const QEqBars(),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    if (_libraryTab == 3) {
+      final playlists = PlaylistService.playlists.value;
+      return ListView.builder(
+        padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
+        itemCount: playlists.length + 1,
+        itemBuilder: (ctx, i) {
+          if (i == 0) {
+            return _libraryGroupRow(
+              t,
+              name: '全部歌曲',
+              subtitle: '${widget.coordinator.allSongs.length} 首',
+              icon: QIcons.music,
+              onTap: () => setState(() {
+                _libraryTab = 0;
+                _playlistId = null;
+              }),
+            );
+          }
+          final pl = playlists[i - 1];
+          final songs = _resolvePlaylistSongs(pl);
+          return _libraryGroupRow(
+            t,
+            name: pl.name,
+            subtitle: '${songs.length} 首',
+            cover: songs.isEmpty ? null : songs.first,
+            icon: pl.isFavorites ? QIcons.heart : QIcons.playlist,
+            onTap: () => setState(() {
+              _libraryDrillTitle = pl.name;
+              _libraryDrillSongs = songs;
+            }),
+          );
+        },
+      );
+    }
+    final isAlbum = _libraryTab == 1;
+    final groups =
+        SearchService.allGroups(
+          widget.coordinator.allSongs,
+          isAlbum: isAlbum,
+        )..sort((a, b) {
+          final byInitial = nameInitial(a.name).compareTo(nameInitial(b.name));
+          return byInitial != 0
+              ? byInitial
+              : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        });
+    if (groups.isEmpty) {
+      return QEmpty(
+        isAlbum ? '还没有专辑信息' : '还没有艺术家信息',
+        icon: isAlbum ? QIcons.album : QIcons.artist,
+      );
+    }
+    if (isAlbum) {
+      return GridView.builder(
+        padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: 0.82,
+        ),
+        itemCount: groups.length,
+        itemBuilder: (ctx, i) {
+          final g = groups[i];
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() {
+              _libraryDrillTitle = g.name;
+              _libraryDrillSongs = g.songs;
+            }),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: t.card,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Center(
+                      child: QSongCover(song: g.songs.first, size: 120),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    g.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: t.text,
+                    ),
+                  ),
+                  Text(
+                    '${g.songs.first.artist} · ${g.songs.length} 首',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: t.muted),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
+    return ListView.builder(
+      padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
+      itemCount: groups.length,
+      itemBuilder: (ctx, i) {
+        final g = groups[i];
+        return _libraryGroupRow(
+          t,
+          name: g.name,
+          subtitle: '${g.songs.length} 首',
+          icon: QIcons.artist,
+          onTap: () => setState(() {
+            _libraryDrillTitle = g.name;
+            _libraryDrillSongs = g.songs;
+          }),
+        );
+      },
+    );
+  }
+
+  Widget _libraryGroupRow(
+    QTokens t, {
+    required String name,
+    required String subtitle,
+    required IconData icon,
+    SongFile? cover,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        height: 68,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          children: [
+            if (cover != null)
+              QSongCover(song: cover, size: 52)
+            else
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: t.accentSofter,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 26, color: t.primary),
+              ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: t.text,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: TextStyle(fontSize: 13, color: t.muted),
+                  ),
+                ],
+              ),
+            ),
+            Icon(QIcons.chevronRight, size: 20, color: t.muted),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -1846,9 +2201,17 @@ class _LibraryPageState extends State<_LibraryPage>
     // 搜索打开时按返回先退出搜索收键盘，再按才正常返回；
     // 在歌手/专辑/歌单的歌曲列表里先退回标签列表。
     return PopScope(
-      canPop: !_searchOpen,
+      canPop: !_searchOpen && _libraryDrillSongs == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop || !_searchOpen) return;
+        if (didPop) return;
+        if (!_searchOpen && _libraryDrillSongs != null) {
+          setState(() {
+            _libraryDrillTitle = null;
+            _libraryDrillSongs = null;
+          });
+          return;
+        }
+        if (!_searchOpen) return;
         if (_searchDrillSongs != null) {
           setState(() {
             _searchDrillTitle = null;
@@ -2007,8 +2370,11 @@ class _LibraryPageState extends State<_LibraryPage>
                       ),
                     ),
                   ),
+                  _libraryTabs(t),
                   Expanded(
-                    child: songs.isEmpty
+                    child: _libraryTab != 0
+                        ? _libraryTabContent(t)
+                        : songs.isEmpty
                         ? RefreshIndicator(
                             color: t.primary,
                             displacement: 18,
