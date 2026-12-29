@@ -310,57 +310,36 @@ class _PrismShellState extends State<PrismShell>
                 final keyboard = MediaQuery.viewInsetsOf(context).bottom;
                 // 键盘超过 89 后搜索框贴键盘升起，播放行等量下沉。
                 final sink = math.max(0.0, keyboard - 89);
-                return ValueListenableBuilder<double>(
-                  valueListenable: _playerExpandProgress,
-                  builder: (context, expand, _) {
-                    // 展开页未触底前简约播放器不提前退出：
-                    // 进度过半、页面盖住底部后底栏才被挤出，
-                    // 收回时页面快触底底栏才升回，避免残留闪烁。
-                    final squeezeK = Curves.easeInCubic.transform(
-                      ((expand - 0.55) / 0.45).clamp(0.0, 1.0),
-                    );
-                    // 挤出量只跟展开页底边走：此前整卡下沉
-                    // 比页底边快，选项卡蓝色胶囊从页底边下
-                    // 重新露出来。选项卡行靠高度裁切先消失，
-                    // 播放行被展开页遮挡，不露蓝。
-                    final squeeze =
-                        squeezeK *
-                        (QTokens.dockTabHeight +
-                            QTokens.dockBottomMargin +
-                            MediaQuery.paddingOf(context).bottom);
-                    return Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom:
-                          (searching
-                              ? QTokens.dockBottomMargin - sink
-                              : MediaQuery.paddingOf(context).bottom +
-                                    QTokens.dockBottomMargin) -
-                          squeeze,
-                      // 搜索时只露播放行：选项卡行整行裁切，
-                      // 蓝色高亮与胶囊进度不从底部边缘穿帮。
-                      child: AnimatedContainer(
-                        duration: expand > 0
-                            ? Duration.zero
-                            : const Duration(milliseconds: 260),
-                        curve: Curves.easeOutCubic,
-                        height: searching
-                            ? QTokens.dockPlayHeight
-                            : QTokens.dockCardHeightPlaying -
-                                  squeezeK * QTokens.dockTabHeight,
-                        child: ClipRect(
-                          // 只裁底部多出的选项卡行，左右/上方投影不切。
-                          clipper: const _DockBottomClipper(),
-                          child: OverflowBox(
-                            alignment: Alignment.topCenter,
-                            minHeight: QTokens.dockCardHeightPlaying,
-                            maxHeight: QTokens.dockCardHeightPlaying,
-                            child: child!,
-                          ),
-                        ),
+                // 播放页展开直接覆盖底栏，不真挤压：底栏原地
+                // 不动，展开页矩形长满后盖住它，收回露出。
+                return AnimatedPositioned(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  left: 12,
+                  right: 12,
+                  bottom: searching
+                      ? QTokens.dockBottomMargin - sink
+                      : MediaQuery.paddingOf(context).bottom +
+                            QTokens.dockBottomMargin,
+                  // 搜索时只露播放行：选项卡行整行裁切，
+                  // 蓝色高亮与胶囊进度不从底部边缘穿帮。
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    height: searching
+                        ? QTokens.dockPlayHeight
+                        : QTokens.dockCardHeightPlaying,
+                    child: ClipRect(
+                      // 只裁底部多出的选项卡行，左右/上方投影不切。
+                      clipper: const _DockBottomClipper(),
+                      child: OverflowBox(
+                        alignment: Alignment.topCenter,
+                        minHeight: QTokens.dockCardHeightPlaying,
+                        maxHeight: QTokens.dockCardHeightPlaying,
+                        child: child!,
                       ),
-                    );
-                  },
+                    ),
+                  ),
                 );
               },
               child: QFloatingNav(
@@ -520,9 +499,6 @@ void _push(BuildContext context, Widget page) =>
 /// 播放页从简约播放器处展开：起始矩形就是一体底栏的
 /// 播放行位置，向上长满全屏；收回时缩回简约播放器。
 /// 内容不缩放挤压，靠裁切矩形扩大露出。
-/// 播放页展开进度 0..1：底栏据此被挤出屏底，收回时升回。
-final ValueNotifier<double> _playerExpandProgress = ValueNotifier(0);
-
 /// 大封面与简约播放器小封面之间的飞行体：全程同一张封面
 /// 缩放移动，圆角随大小过渡，收回时缩回简约播放器。
 Widget _coverFlightShuttle(
@@ -568,24 +544,8 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
     reverseCurve: Curves.easeInCubic,
   );
 
-  void _syncProgress() {
-    // 动画监听同步进度，不走 postFrame：晚一帧底栏位置
-    // 与展开页对不齐，收尾残留闪烁。
-    final v = curved.value.clamp(0.0, 1.0);
-    if (_playerExpandProgress.value != v) {
-      _playerExpandProgress.value = v;
-    }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    curved.addListener(_syncProgress);
-  }
-
   @override
   void dispose() {
-    curved.removeListener(_syncProgress);
     curved.dispose();
     super.dispose();
   }
