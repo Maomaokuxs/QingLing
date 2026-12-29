@@ -54,6 +54,17 @@ void main() {
     await tester.tap(find.text('歌单'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(index, 3);
+    // 跨项挤过中间标签时胶囊受阻拉伸，宽度超过一格。
+    await tester.pump(const Duration(milliseconds: 280));
+    final capsule = tester.widget<Positioned>(
+      find
+          .descendant(
+            of: find.byType(QElasticTabs),
+            matching: find.byType(Positioned),
+          )
+          .first,
+    );
+    expect(capsule.width, greaterThan(390 / 4));
     expect(find.text('内容 3'), findsOneWidget);
     // 动画中途内容未完全不透明，滑入淡入在进行。
     final opacity = tester.widget<Opacity>(

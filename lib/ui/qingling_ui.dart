@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
@@ -1558,8 +1559,69 @@ class _QEqBarsState extends State<QEqBars> with SingleTickerProviderStateMixin {
   }
 }
 
+/// 胶囊阻力运动（参考 Flutter 原生标签/底栏指示器）：
+/// 跨项经过中间项时不是真停顿，而是受阻慢速挤过——
+/// 接近中间项减速、胶囊被拉伸变薄，挤过后释放加速
+/// 并轻微过冲抵达。相邻切换直接滑，途中轻微拉伸。
+class _CapsuleMotion {
+  _CapsuleMotion(this.from, this.to);
+  final double from;
+  final double to;
+  bool get cross => (to - from).abs() >= 1.5;
+  double get mid => ((from + to) / 2).roundToDouble();
+  double get dir => (to - from).sign;
+
+  Animatable<double> animatable(AnimationController controller) {
+    if (!cross) {
+      controller.duration = const Duration(milliseconds: 520);
+      return Tween<double>(
+        begin: from,
+        end: to,
+      ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
+    }
+    controller.duration = const Duration(milliseconds: 760);
+    final squeezeIn = mid - dir * 0.14;
+    final squeezeOut = mid + dir * 0.14;
+    return TweenSequence<double>([
+      // 接近中间项：减速受阻。
+      TweenSequenceItem(
+        tween: Tween<double>(
+          begin: from,
+          end: squeezeIn,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 40,
+      ),
+      // 挤过中间项：慢速蠕动不真停，胶囊拉伸形变。
+      TweenSequenceItem(
+        tween: Tween<double>(
+          begin: squeezeIn,
+          end: squeezeOut,
+        ).chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 20,
+      ),
+      // 释放：加速冲向目标，抵达轻微过冲。
+      TweenSequenceItem(
+        tween: Tween<double>(
+          begin: squeezeOut,
+          end: to,
+        ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1))),
+        weight: 40,
+      ),
+    ]);
+  }
+
+  /// 当前拉伸量 0~0.22：跨项在中间项附近最大（受阻形变），
+  /// 相邻途中轻微拉伸；静止为 0。
+  double stretch(double pos, double progress) {
+    if (progress <= 0 || progress >= 1 || from == to) return 0;
+    if (!cross) return 0.10 * math.sin(math.pi * progress);
+    final d = (pos - mid) / 0.38;
+    return 0.22 * math.exp(-d * d);
+  }
+}
+
 /// 顶部标签胶囊：与底栏 QFloatingNav 同款 Q 弹滑动——
-/// 相邻切换 520ms 轻微过冲，跨项 760ms 中间停一次不抖动，
+/// 相邻切换 520ms 轻微过冲，跨项受阻拉伸形变后释放，
 /// 抵达边缘按轮廓变形不穿透；点按走 ElasticPress 膨大。
 /// 曲库顶部（歌曲/专辑/艺术家/歌单）与搜索顶部共用。
 class QElasticTabs extends StatefulWidget {
@@ -1590,43 +1652,17 @@ class _QElasticTabsState extends State<QElasticTabs>
     duration: const Duration(milliseconds: 760),
   );
   late Animation<double> _pos = AlwaysStoppedAnimation(widget.index.toDouble());
+  late _CapsuleMotion _motion = _CapsuleMotion(
+    widget.index.toDouble(),
+    widget.index.toDouble(),
+  );
 
   @override
   void didUpdateWidget(QElasticTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index == widget.index) return;
-    final from = _pos.value;
-    final to = widget.index.toDouble();
-    final Animatable<double> animatable;
-    if ((to - from).abs() >= 1.5) {
-      // 跨项中间停一次：停在中间标签上，不抖动两次。
-      final mid = ((from + to) / 2).roundToDouble();
-      _capsule.duration = const Duration(milliseconds: 760);
-      animatable = TweenSequence<double>([
-        TweenSequenceItem(
-          tween: Tween<double>(
-            begin: from,
-            end: mid,
-          ).chain(CurveTween(curve: Curves.easeOutCubic)),
-          weight: 42,
-        ),
-        TweenSequenceItem(tween: ConstantTween<double>(mid), weight: 16),
-        TweenSequenceItem(
-          tween: Tween<double>(
-            begin: mid,
-            end: to,
-          ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1))),
-          weight: 42,
-        ),
-      ]);
-    } else {
-      _capsule.duration = const Duration(milliseconds: 520);
-      animatable = Tween<double>(
-        begin: from,
-        end: to,
-      ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
-    }
-    _pos = animatable.animate(_capsule);
+    _motion = _CapsuleMotion(_pos.value, widget.index.toDouble());
+    _pos = _motion.animatable(_capsule).animate(_capsule);
     _capsule.forward(from: 0);
   }
 
@@ -1652,18 +1688,21 @@ class _QElasticTabsState extends State<QElasticTabs>
                 builder: (context, _) {
                   final pos = _pos.value;
                   final maxLeft = itemW * (widget.labels.length - 1);
-                  var left = itemW * pos;
-                  var width = itemW;
-                  var bulge = 0.0;
+                  // 受阻拉伸：前缘先探、后缘滞后，高度略变薄。
+                  final stretch = _motion.stretch(pos, _capsule.value);
+                  var left =
+                      itemW * pos - (_motion.dir < 0 ? itemW * stretch : 0);
+                  var width = itemW * (1 + stretch);
+                  var bulge = -stretch * 16;
                   var leftRadius = 999.0;
                   var rightRadius = 999.0;
-                  if (left > maxLeft) {
+                  if (pos > widget.labels.length - 1) {
                     final excess = (left - maxLeft) / itemW;
                     width = itemW * (1 - excess * 0.9);
                     left = maxLeft + itemW - width;
                     bulge = excess * 10;
                     rightRadius = 999 - excess * 2200;
-                  } else if (left < 0) {
+                  } else if (pos < 0) {
                     final excess = -left / itemW;
                     width = itemW * (1 - excess * 0.9);
                     left = 0;
@@ -1821,45 +1860,19 @@ class _QFloatingNavState extends State<QFloatingNav>
     duration: const Duration(milliseconds: 760),
   );
   late Animation<double> _pos = AlwaysStoppedAnimation(widget.index.toDouble());
+  late _CapsuleMotion _motion = _CapsuleMotion(
+    widget.index.toDouble(),
+    widget.index.toDouble(),
+  );
 
   @override
   void didUpdateWidget(QFloatingNav oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index == widget.index) return;
-    final from = _pos.value;
-    final to = widget.index.toDouble();
-    // 跨项（曲库↔我的）中间停一次：滑到中间项短暂停住，
-    // 再滑向目标；单段曲线一次到位，不抖动两次。
-    // 相邻切换直接滑。整体放慢，抵达轻微过冲。
-    final Animatable<double> animatable;
-    if ((to - from).abs() >= 1.5) {
-      final mid = (from + to) / 2;
-      _capsule.duration = const Duration(milliseconds: 760);
-      animatable = TweenSequence<double>([
-        TweenSequenceItem(
-          tween: Tween<double>(
-            begin: from,
-            end: mid,
-          ).chain(CurveTween(curve: Curves.easeOutCubic)),
-          weight: 42,
-        ),
-        TweenSequenceItem(tween: ConstantTween<double>(mid), weight: 16),
-        TweenSequenceItem(
-          tween: Tween<double>(
-            begin: mid,
-            end: to,
-          ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1))),
-          weight: 42,
-        ),
-      ]);
-    } else {
-      _capsule.duration = const Duration(milliseconds: 520);
-      animatable = Tween<double>(
-        begin: from,
-        end: to,
-      ).chain(CurveTween(curve: const Cubic(0.22, 1.08, 0.36, 1)));
-    }
-    _pos = animatable.animate(_capsule);
+    // 跨项（曲库↔我的）经过整理时受阻拉伸形变后释放，
+    // 不是真停顿；相邻直接滑。整体放慢，抵达轻微过冲。
+    _motion = _CapsuleMotion(_pos.value, widget.index.toDouble());
+    _pos = _motion.animatable(_capsule).animate(_capsule);
     _capsule.forward(from: 0);
   }
 
@@ -1903,8 +1916,8 @@ class _QFloatingNavState extends State<QFloatingNav>
                         final itemW = constraints.maxWidth / _items.length;
                         return Stack(
                           children: [
-                            // 高亮胶囊弹性滑动：整体放慢，跨项时
-                            // 中间停一次再继续，不抖动两次，
+                            // 高亮胶囊弹性滑动：整体放慢，跨项经过
+                            // 中间项受阻拉伸形变后释放，不真停顿，
                             // 只在抵达时轻微过冲；
                             // 过冲抵达底栏边缘时按边缘轮廓变形
                             // （横向压扁、纵向微胀、贴边侧圆角收平），
@@ -1914,18 +1927,25 @@ class _QFloatingNavState extends State<QFloatingNav>
                               builder: (context, _) {
                                 final pos = _pos.value;
                                 final maxLeft = itemW * (_items.length - 1);
-                                var left = itemW * pos;
-                                var width = itemW;
-                                var bulge = 0.0;
+                                // 受阻拉伸：前缘先探、后缘滞后，高度略变薄。
+                                final stretch = _motion.stretch(
+                                  pos,
+                                  _capsule.value,
+                                );
+                                var left =
+                                    itemW * pos -
+                                    (_motion.dir < 0 ? itemW * stretch : 0);
+                                var width = itemW * (1 + stretch);
+                                var bulge = -stretch * 16;
                                 var leftRadius = 999.0;
                                 var rightRadius = 999.0;
-                                if (left > maxLeft) {
+                                if (pos > _items.length - 1) {
                                   final excess = (left - maxLeft) / itemW;
                                   width = itemW * (1 - excess * 0.9);
                                   left = maxLeft + itemW - width;
                                   bulge = excess * 12;
                                   rightRadius = 999 - excess * 2200;
-                                } else if (left < 0) {
+                                } else if (pos < 0) {
                                   final excess = -left / itemW;
                                   width = itemW * (1 - excess * 0.9);
                                   left = 0;
