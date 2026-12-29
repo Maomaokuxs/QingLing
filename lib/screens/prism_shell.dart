@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -2440,223 +2441,239 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     final t = QTokens.of(context);
     return Scaffold(
       backgroundColor: t.page,
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: player,
-          builder: (context, _) {
-            final song = player.current;
-            if (song == null) return const QEmpty('没有正在播放的歌曲');
-            _ensureLyrics(song);
-            final dur = player.duration;
-            final pos = player.position > dur ? dur : player.position;
-            final frac = dur.inMilliseconds > 0
-                ? pos.inMilliseconds / dur.inMilliseconds
-                : 0.0;
-            final lyricIndex = LyricsService.currentIndex(_lyrics, pos);
-            final coverLyricsOn =
-                _coverLyrics && SettingsService.coverLyricsNotifier.value;
-            _curLyricIndex = lyricIndex;
-            // 两份歌词列表都持续同步：隐藏时跳定位，切回首帧到位。
-            final lyricPageVisible = _page == 1;
-            _syncLyricScroll(
-              _lyricScroll,
-              lyricIndex,
-              _heightsFor(cover: false),
-              false,
-              lyricPageVisible,
-              lyricPageVisible && !_lyricPageWasVisible,
-            );
-            _lyricPageWasVisible = lyricPageVisible;
-            _syncLyricScroll(
-              _coverLyricScroll,
-              lyricIndex,
-              _heightsFor(cover: true),
-              true,
-              coverLyricsOn,
-              coverLyricsOn && !_coverWasVisible,
-            );
-            _coverWasVisible = coverLyricsOn;
-            return Padding(
-              // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
-              // （方案 B），手指更容易够到进度条。
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 80),
-              child: Column(
-                children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
-                    onVerticalDragEnd: (d) {
-                      if (_dragDy > 60 || (d.primaryVelocity ?? 0) > 350) {
-                        Navigator.pop(context);
-                      }
-                      _dragDy = 0;
-                    },
-                    child: SizedBox(
-                      height: 44,
-                      child: Row(
-                        children: [
-                          GestureDetector(
-                            onTap: () => Navigator.pop(context),
-                            behavior: HitTestBehavior.opaque,
-                            child: Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: t.card,
-                                shape: BoxShape.circle,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: ListenableBuilder(
+              listenable: player,
+              builder: (context, _) =>
+                  _FluidBackground(song: player.current, t: t),
+            ),
+          ),
+          SafeArea(
+            child: ListenableBuilder(
+              listenable: player,
+              builder: (context, _) {
+                final song = player.current;
+                if (song == null) return const QEmpty('没有正在播放的歌曲');
+                _ensureLyrics(song);
+                final dur = player.duration;
+                final pos = player.position > dur ? dur : player.position;
+                final frac = dur.inMilliseconds > 0
+                    ? pos.inMilliseconds / dur.inMilliseconds
+                    : 0.0;
+                final lyricIndex = LyricsService.currentIndex(_lyrics, pos);
+                final coverLyricsOn =
+                    _coverLyrics && SettingsService.coverLyricsNotifier.value;
+                _curLyricIndex = lyricIndex;
+                // 两份歌词列表都持续同步：隐藏时跳定位，切回首帧到位。
+                final lyricPageVisible = _page == 1;
+                _syncLyricScroll(
+                  _lyricScroll,
+                  lyricIndex,
+                  _heightsFor(cover: false),
+                  false,
+                  lyricPageVisible,
+                  lyricPageVisible && !_lyricPageWasVisible,
+                );
+                _lyricPageWasVisible = lyricPageVisible;
+                _syncLyricScroll(
+                  _coverLyricScroll,
+                  lyricIndex,
+                  _heightsFor(cover: true),
+                  true,
+                  coverLyricsOn,
+                  coverLyricsOn && !_coverWasVisible,
+                );
+                _coverWasVisible = coverLyricsOn;
+                return Padding(
+                  // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
+                  // （方案 B），手指更容易够到进度条。
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 80),
+                  child: Column(
+                    children: [
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
+                        onVerticalDragEnd: (d) {
+                          if (_dragDy > 60 || (d.primaryVelocity ?? 0) > 350) {
+                            Navigator.pop(context);
+                          }
+                          _dragDy = 0;
+                        },
+                        child: SizedBox(
+                          height: 44,
+                          child: Row(
+                            children: [
+                              GestureDetector(
+                                onTap: () => Navigator.pop(context),
+                                behavior: HitTestBehavior.opaque,
+                                child: Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: t.card,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    QIcons.arrowDown,
+                                    color: t.text,
+                                    size: 20,
+                                  ),
+                                ),
                               ),
-                              child: Icon(
-                                QIcons.arrowDown,
-                                color: t.text,
-                                size: 20,
+                              Expanded(
+                                child: Text(
+                                  (_page == 1 || coverLyricsOn) ? '歌词' : '正在播放',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: t.muted,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              (_page == 1 || coverLyricsOn) ? '歌词' : '正在播放',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 15,
-                                color: t.muted,
-                                fontWeight: FontWeight.w600,
+                              QIconButton(
+                                icon: QIcons.more,
+                                onTap: () => showSongDetailsSheet(
+                                  context,
+                                  song,
+                                  onPlay: player.toggle,
+                                  coordinator: widget.coordinator,
+                                ),
                               ),
-                            ),
+                            ],
                           ),
-                          QIconButton(
-                            icon: QIcons.more,
-                            onTap: () => showSongDetailsSheet(
-                              context,
-                              song,
-                              onPlay: player.toggle,
-                              coordinator: widget.coordinator,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: PageView(
-                      controller: _pages,
-                      onPageChanged: (i) => setState(() => _page = i),
-                      children: [
-                        _coverPage(context, song, lyricIndex),
-                        // 保活：切回歌词页列表偏移不丢，首帧在当前行。
-                        _KeepAlivePage(
-                          child: _lyricsPage(context, song, lyricIndex),
                         ),
-                      ],
-                    ),
-                  ),
-                  // 收藏：进度条右上方裸心形，不悬浮不带圆底，
-                  // 与进度条留间距不重叠；进歌词页（全屏/封面加
-                  // 歌词）主动隐藏，高度保留防布局跳变。
-                  SizedBox(
-                    height: 38,
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: IgnorePointer(
-                        ignoring: _page == 1 || coverLyricsOn,
-                        child: AnimatedOpacity(
-                          opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
-                          duration: const Duration(milliseconds: 220),
-                          child: ValueListenableBuilder<List<Playlist>>(
-                            valueListenable: PlaylistService.playlists,
-                            builder: (context, _, _) {
-                              final fav = PlaylistService.isFavorite(song.path);
-                              return Semantics(
-                                button: true,
-                                label: fav ? '取消收藏' : '收藏到我喜欢',
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () async {
-                                    final nowFav =
-                                        await PlaylistService.toggleFavorite(
-                                          song,
-                                        );
-                                    if (context.mounted) {
-                                      qSnack(
-                                        context,
-                                        nowFav ? '已收藏到「我喜欢」' : '已取消收藏',
-                                      );
-                                    }
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      4,
-                                      2,
-                                      4,
+                      ),
+                      Expanded(
+                        child: PageView(
+                          controller: _pages,
+                          onPageChanged: (i) => setState(() => _page = i),
+                          children: [
+                            _coverPage(context, song, lyricIndex),
+                            // 保活：切回歌词页列表偏移不丢，首帧在当前行。
+                            _KeepAlivePage(
+                              child: _lyricsPage(context, song, lyricIndex),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // 收藏：进度条右上方裸心形，不悬浮不带圆底，
+                      // 与进度条留间距不重叠；进歌词页（全屏/封面加
+                      // 歌词）主动隐藏，高度保留防布局跳变。
+                      SizedBox(
+                        height: 38,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: IgnorePointer(
+                            ignoring: _page == 1 || coverLyricsOn,
+                            child: AnimatedOpacity(
+                              opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
+                              duration: const Duration(milliseconds: 220),
+                              child: ValueListenableBuilder<List<Playlist>>(
+                                valueListenable: PlaylistService.playlists,
+                                builder: (context, _, _) {
+                                  final fav = PlaylistService.isFavorite(
+                                    song.path,
+                                  );
+                                  return Semantics(
+                                    button: true,
+                                    label: fav ? '取消收藏' : '收藏到我喜欢',
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () async {
+                                        final nowFav =
+                                            await PlaylistService.toggleFavorite(
+                                              song,
+                                            );
+                                        if (context.mounted) {
+                                          qSnack(
+                                            context,
+                                            nowFav ? '已收藏到「我喜欢」' : '已取消收藏',
+                                          );
+                                        }
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          12,
+                                          4,
+                                          2,
+                                          4,
+                                        ),
+                                        child: Icon(
+                                          QIcons.heart,
+                                          size: 26,
+                                          color: fav ? t.danger : t.muted,
+                                        ),
+                                      ),
                                     ),
-                                    child: Icon(
-                                      QIcons.heart,
-                                      size: 26,
-                                      color: fav ? t.danger : t.muted,
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      // 进度条触摸热区加高到 56dp（视觉不变）：prism Slider
+                      // 本体高 44 居中，上下各 6dp 的条带由外层手势接管
+                      // 点按/横拖 seek，中间仍走 Slider 自己的手势。
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          void seekAt(double dx) {
+                            if (dur.inMilliseconds <= 0) return;
+                            final f = (dx / constraints.maxWidth).clamp(
+                              0.0,
+                              1.0,
+                            );
+                            player.seekTo(
+                              Duration(
+                                milliseconds: (f * dur.inMilliseconds).round(),
+                              ),
+                            );
+                          }
+
+                          return GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: (d) => seekAt(d.localPosition.dx),
+                            onHorizontalDragStart: (d) =>
+                                seekAt(d.localPosition.dx),
+                            onHorizontalDragUpdate: (d) =>
+                                seekAt(d.localPosition.dx),
+                            child: SizedBox(
+                              height: 56,
+                              child: Center(
+                                child: prism.Slider(
+                                  value: frac.clamp(0.0, 1.0),
+                                  onChanged: (v) => player.seekTo(
+                                    Duration(
+                                      milliseconds: (v * dur.inMilliseconds)
+                                          .round(),
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  // 进度条触摸热区加高到 56dp（视觉不变）：prism Slider
-                  // 本体高 44 居中，上下各 6dp 的条带由外层手势接管
-                  // 点按/横拖 seek，中间仍走 Slider 自己的手势。
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      void seekAt(double dx) {
-                        if (dur.inMilliseconds <= 0) return;
-                        final f = (dx / constraints.maxWidth).clamp(0.0, 1.0);
-                        player.seekTo(
-                          Duration(
-                            milliseconds: (f * dur.inMilliseconds).round(),
-                          ),
-                        );
-                      }
-
-                      return GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapDown: (d) => seekAt(d.localPosition.dx),
-                        onHorizontalDragStart: (d) =>
-                            seekAt(d.localPosition.dx),
-                        onHorizontalDragUpdate: (d) =>
-                            seekAt(d.localPosition.dx),
-                        child: SizedBox(
-                          height: 56,
-                          child: Center(
-                            child: prism.Slider(
-                              value: frac.clamp(0.0, 1.0),
-                              onChanged: (v) => player.seekTo(
-                                Duration(
-                                  milliseconds: (v * dur.inMilliseconds)
-                                      .round(),
-                                ),
                               ),
                             ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(_fmt(pos), style: t.caption),
-                      Text(_fmt(dur), style: t.caption),
+                          );
+                        },
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(_fmt(pos), style: t.caption),
+                          Text(_fmt(dur), style: t.caption),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      _controls(context, player),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  _controls(context, player),
-                ],
-              ),
-            );
-          },
-        ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2952,14 +2969,16 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                     },
                     // 封面图按大尺寸固定渲染、FittedBox 缩放，避免
                     // 动画中尺寸逐帧变化触发封面重读闪烁。
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: FittedBox(
-                        fit: BoxFit.cover,
-                        child: QSongCover(
-                          song: song,
-                          size: bigSize,
-                          radius: 14,
+                    child: _TiltCover(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: QSongCover(
+                            song: song,
+                            size: bigSize,
+                            radius: 14,
+                          ),
                         ),
                       ),
                     ),
@@ -3178,6 +3197,238 @@ class _DiscPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DiscPainter old) => old.t != t;
+}
+
+/// 播放页流体背景：默认从封面取色（四象限平均），无封面用
+/// 预制色彩；色团缓慢漂移，低透明度不抢文字。
+class _FluidBackground extends StatefulWidget {
+  const _FluidBackground({required this.song, required this.t});
+  final SongFile? song;
+  final QTokens t;
+  @override
+  State<_FluidBackground> createState() => _FluidBackgroundState();
+}
+
+class _FluidBackgroundState extends State<_FluidBackground>
+    with SingleTickerProviderStateMixin {
+  static final _cache = <String, List<Color>>{};
+  static const _preset = [
+    Color(0xFF88C6EC),
+    Color(0xFF1687FF),
+    Color(0xFFFFC46B),
+    Color(0xFFFF8FA3),
+  ];
+  late final _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 18),
+  )..repeat(reverse: true);
+  List<Color> _colors = _preset;
+
+  @override
+  void initState() {
+    super.initState();
+    _extract();
+  }
+
+  @override
+  void didUpdateWidget(_FluidBackground old) {
+    super.didUpdateWidget(old);
+    if (old.song?.path != widget.song?.path) _extract();
+  }
+
+  Future<void> _extract() async {
+    final song = widget.song;
+    if (song == null) {
+      setState(() => _colors = _preset);
+      return;
+    }
+    final hit = _cache[song.path];
+    if (hit != null) {
+      setState(() => _colors = hit);
+      return;
+    }
+    final bytes = await CoverArtService.load(
+      song.id,
+      song.path,
+      song.sizeBytes,
+      maxSize: 64,
+      mtime: song.dateModified,
+    );
+    if (!mounted || widget.song?.path != song.path) return;
+    if (bytes == null) {
+      _cache[song.path] = _preset;
+      setState(() => _colors = _preset);
+      return;
+    }
+    try {
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: 16,
+        targetHeight: 16,
+      );
+      final frame = await codec.getNextFrame();
+      final data = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (data == null || !mounted) return;
+      final w = frame.image.width, h = frame.image.height;
+      Color avg(int x0, int y0) {
+        var r = 0, g = 0, b = 0, n = 0;
+        for (var y = y0; y < y0 + h ~/ 2; y++) {
+          for (var x = x0; x < x0 + w ~/ 2; x++) {
+            final i = (y * w + x) * 4;
+            r += data.getUint8(i);
+            g += data.getUint8(i + 1);
+            b += data.getUint8(i + 2);
+            n++;
+          }
+        }
+        return Color.fromARGB(255, r ~/ n, g ~/ n, b ~/ n);
+      }
+
+      final colors = [
+        avg(0, 0),
+        avg(w ~/ 2, 0),
+        avg(0, h ~/ 2),
+        avg(w ~/ 2, h ~/ 2),
+      ];
+      _cache[song.path] = colors;
+      if (mounted && widget.song?.path == song.path) {
+        setState(() => _colors = colors);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _colors = _preset);
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, _) => CustomPaint(
+        painter: _FluidPainter(
+          colors: _colors,
+          phase: _anim.value,
+          base: widget.t.page,
+          dark: widget.t.dark,
+        ),
+        size: Size.infinite,
+      ),
+    );
+  }
+}
+
+class _FluidPainter extends CustomPainter {
+  const _FluidPainter({
+    required this.colors,
+    required this.phase,
+    required this.base,
+    required this.dark,
+  });
+  final List<Color> colors;
+  final double phase;
+  final Color base;
+  final bool dark;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = base);
+    final centers = [
+      Offset(size.width * (0.18 + 0.10 * phase), size.height * 0.16),
+      Offset(size.width * (0.86 - 0.08 * phase), size.height * 0.30),
+      Offset(size.width * 0.22, size.height * (0.82 - 0.08 * phase)),
+      Offset(size.width * (0.80 + 0.06 * phase), size.height * 0.88),
+    ];
+    for (var i = 0; i < 4; i++) {
+      final r = size.width * 0.62;
+      final paint = Paint()
+        ..shader = ui.Gradient.radial(centers[i], r, [
+          colors[i].withValues(alpha: dark ? 0.34 : 0.30),
+          colors[i].withValues(alpha: 0),
+        ]);
+      canvas.drawCircle(centers[i], r, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_FluidPainter old) =>
+      old.phase != phase || old.colors != colors || old.base != base;
+}
+
+/// 封面镜面倾斜：Listener 只听指针不进手势竞技场，不与点按
+/// 切歌词/横滑歌词冲突；拖动沿对角跟手倾斜，透明薄膜局部
+/// 反光随倾斜移动，松手弹性回正。
+class _TiltCover extends StatefulWidget {
+  const _TiltCover({required this.child});
+  final Widget child;
+  @override
+  State<_TiltCover> createState() => _TiltCoverState();
+}
+
+class _TiltCoverState extends State<_TiltCover> {
+  Offset _tilt = Offset.zero;
+  bool _down = false;
+  @override
+  Widget build(BuildContext context) {
+    final rx = (-_tilt.dy / 260).clamp(-0.22, 0.22);
+    final ry = (_tilt.dx / 260).clamp(-0.22, 0.22);
+    return Listener(
+      onPointerDown: (_) => setState(() => _down = true),
+      onPointerMove: (e) => setState(() {
+        _tilt = Offset(
+          (_tilt.dx + e.delta.dx).clamp(-72.0, 72.0),
+          (_tilt.dy + e.delta.dy).clamp(-72.0, 72.0),
+        );
+      }),
+      onPointerUp: (_) => setState(() {
+        _down = false;
+        _tilt = Offset.zero;
+      }),
+      onPointerCancel: (_) => setState(() {
+        _down = false;
+        _tilt = Offset.zero;
+      }),
+      child: AnimatedContainer(
+        duration: Duration(milliseconds: _down ? 60 : 520),
+        curve: _down ? Curves.easeOut : Curves.elasticOut,
+        transformAlignment: Alignment.center,
+        transform: Matrix4.identity()
+          ..setEntry(3, 2, 0.0012)
+          ..rotateX(rx)
+          ..rotateY(ry),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            IgnorePointer(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment(-1 + ry * 3, -1 + rx * 3),
+                      end: Alignment(1 + ry * 3, 1 + rx * 3),
+                      colors: [
+                        Colors.white.withValues(alpha: 0),
+                        Colors.white.withValues(alpha: _down ? 0.20 : 0.08),
+                        Colors.white.withValues(alpha: 0),
+                      ],
+                      stops: const [0.32, 0.5, 0.68],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _DrawerCover extends StatefulWidget {
