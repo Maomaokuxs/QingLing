@@ -585,6 +585,16 @@ class _LibraryPageState extends State<_LibraryPage>
   bool get _drawerOpen => _drawerOffset > _drawerWidth / 2;
   final _scroll = ScrollController();
   final _drillScroll = ScrollController();
+  final _albumScroll = ScrollController();
+  final _artistScroll = ScrollController();
+  // 专辑/艺术家分组缓存：此前每次重建都全库分组+排序，
+  // 滑动时播放进度通知触发重建就卡；按曲库引用缓存。
+  Object? _groupCacheSource;
+  final _groupCache = <bool, List<SearchGroup>>{};
+  final _groupPresentCache = <bool, Set<String>>{};
+  String? _groupLetter;
+  String? _groupScrubLetter;
+  final _enteredGroups = <String>{};
   String _currentLetter = '';
   DateTime? _letterLockUntil;
 
@@ -700,6 +710,8 @@ class _LibraryPageState extends State<_LibraryPage>
     _searchFocus.dispose();
     _scroll.dispose();
     _drillScroll.dispose();
+    _albumScroll.dispose();
+    _artistScroll.dispose();
     super.dispose();
   }
 
@@ -1960,6 +1972,228 @@ class _LibraryPageState extends State<_LibraryPage>
     );
   }
 
+  List<SearchGroup> _cachedGroups(bool isAlbum) {
+    final source = widget.coordinator.allSongs;
+    if (!identical(_groupCacheSource, source)) {
+      _groupCacheSource = source;
+      _groupCache.clear();
+      _groupPresentCache.clear();
+      _enteredGroups.clear();
+    }
+    return _groupCache.putIfAbsent(isAlbum, () {
+      final groups = SearchService.allGroups(source, isAlbum: isAlbum);
+      // 排序键预计算，不在比较器里反复查拼音首字母。
+      final keys = {
+        for (final g in groups)
+          g: (nameInitialRank(nameInitial(g.name)), g.name.toLowerCase()),
+      };
+      groups.sort((a, b) {
+        final ka = keys[a]!;
+        final kb = keys[b]!;
+        final byInitial = ka.$1.compareTo(kb.$1);
+        return byInitial != 0 ? byInitial : ka.$2.compareTo(kb.$2);
+      });
+      _groupPresentCache[isAlbum] = {
+        for (final g in groups) nameInitial(g.name),
+      };
+      return groups;
+    });
+  }
+
+  /// 专辑/艺术家入场错峰：只首屏前 12 项、只播一次，
+  /// 滑动中新建的格子不逐个动画，免得越滑越卡。
+  Widget _groupEnter(int tab, int i, Widget child) {
+    final key = '$tab:$i';
+    if (i >= 12 || _enteredGroups.contains(key)) return child;
+    _enteredGroups.add(key);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 320 + i * 28),
+      curve: Curves.easeOutCubic,
+      builder: (context, v, child) => Opacity(
+        opacity: v.clamp(0.0, 1.0),
+        child: Transform.translate(
+          offset: Offset(0, 14 * (1 - v)),
+          child: child,
+        ),
+      ),
+      child: child,
+    );
+  }
+
+  void _jumpGroupLetter(
+    String letter,
+    List<SearchGroup> groups, {
+    required bool isAlbum,
+    required bool animate,
+  }) {
+    if (_groupLetter != letter) setState(() => _groupLetter = letter);
+    final controller = isAlbum ? _albumScroll : _artistScroll;
+    if (groups.isEmpty || !controller.hasClients) return;
+    var i = groups.indexWhere(
+      (g) => _letters.indexOf(nameInitial(g.name)) >= _letters.indexOf(letter),
+    );
+    if (i < 0) i = groups.length - 1;
+    final double target;
+    if (isAlbum) {
+      final width = MediaQuery.sizeOf(context).width;
+      final cellW = (width - 12 - 48 - 12) / 2;
+      final rowH = cellW / 0.82 + 12;
+      target = (i ~/ 2) * rowH;
+    } else {
+      target = i * 68.0;
+    }
+    final pos = controller.position;
+    final clamped = target.clamp(0.0, pos.maxScrollExtent);
+    final far =
+        (clamped - controller.offset).abs() > pos.viewportDimension * 1.5;
+    if (animate && !far) {
+      controller.animateTo(
+        clamped,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      controller.jumpTo(clamped);
+    }
+  }
+
+  /// 右侧字母列（专辑/艺术家）：与歌曲页同款，点按与 scrub
+  /// 跳对应分类，气泡固定索引条中间。
+  Widget _groupLetterBar(
+    QTokens t, {
+    required bool isAlbum,
+    required List<SearchGroup> groups,
+  }) {
+    final player = PlayerService.instance;
+    final present = _groupPresentCache[isAlbum] ?? const <String>{};
+    return Positioned(
+      right: 0,
+      top: 0,
+      bottom: player.current == null
+          ? _idleDockInset(context)
+          : _playingDockInset(context),
+      width: 44,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final itemH = constraints.maxHeight / _letters.length;
+          final fontSize = itemH >= 24 ? 13.0 : (itemH >= 18 ? 11.0 : 9.5);
+          final d = itemH < 30 ? itemH : 30.0;
+          void scrub(double dy, {required bool animate}) {
+            final i = (dy / itemH).floor().clamp(0, _letters.length - 1);
+            final letter = _letters[i];
+            setState(() => _groupScrubLetter = letter);
+            _jumpGroupLetter(
+              letter,
+              groups,
+              isAlbum: isAlbum,
+              animate: animate,
+            );
+          }
+
+          void endScrub() {
+            if (_groupScrubLetter != null) {
+              setState(() => _groupScrubLetter = null);
+            }
+          }
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (e) => scrub(e.localPosition.dy, animate: true),
+                onTapUp: (_) => endScrub(),
+                onTapCancel: endScrub,
+                onVerticalDragStart: (e) =>
+                    scrub(e.localPosition.dy, animate: false),
+                onVerticalDragUpdate: (e) =>
+                    scrub(e.localPosition.dy, animate: false),
+                onVerticalDragEnd: (_) => endScrub(),
+                onVerticalDragCancel: endScrub,
+                child: Column(
+                  children: [
+                    for (final letter in _letters.split(''))
+                      SizedBox(
+                        width: 44,
+                        height: itemH,
+                        child: Center(
+                          child: Container(
+                            width: d,
+                            height: d,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: letter == _groupLetter
+                                  ? t.primary
+                                  : Colors.transparent,
+                            ),
+                            child: Text(
+                              letter,
+                              style: TextStyle(
+                                fontSize: fontSize,
+                                fontWeight: FontWeight.w800,
+                                height: 1,
+                                color: letter == _groupLetter
+                                    ? Colors.white
+                                    : present.contains(letter)
+                                    ? t.muted
+                                    : t.muted.withValues(alpha: 0.3),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Positioned(
+                right: 52,
+                top: (constraints.maxHeight - 64) / 2,
+                child: IgnorePointer(
+                  child: AnimatedOpacity(
+                    opacity: _groupScrubLetter == null ? 0 : 1,
+                    duration: const Duration(milliseconds: 120),
+                    child: AnimatedScale(
+                      scale: _groupScrubLetter == null ? 0.7 : 1,
+                      duration: const Duration(milliseconds: 140),
+                      curve: Curves.easeOutCubic,
+                      child: Container(
+                        width: 64,
+                        height: 64,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: t.primary,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: t.primary.withValues(alpha: 0.35),
+                              blurRadius: 20,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          _groupScrubLetter ?? '',
+                          style: const TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w900,
+                            height: 1,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _libraryTabContent(QTokens t) {
     final player = PlayerService.instance;
     final drill = _libraryDrillSongs;
@@ -2177,16 +2411,7 @@ class _LibraryPageState extends State<_LibraryPage>
       );
     }
     final isAlbum = _libraryTab == 1;
-    final groups =
-        SearchService.allGroups(
-          widget.coordinator.allSongs,
-          isAlbum: isAlbum,
-        )..sort((a, b) {
-          final byInitial = nameInitial(a.name).compareTo(nameInitial(b.name));
-          return byInitial != 0
-              ? byInitial
-              : a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        });
+    final groups = _cachedGroups(isAlbum);
     if (groups.isEmpty) {
       return QEmpty(
         isAlbum ? '还没有专辑信息' : '还没有艺术家信息',
@@ -2194,77 +2419,103 @@ class _LibraryPageState extends State<_LibraryPage>
       );
     }
     if (isAlbum) {
-      return GridView.builder(
-        padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 0.82,
-        ),
-        itemCount: groups.length,
-        itemBuilder: (ctx, i) {
-          final g = groups[i];
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => setState(() {
-              _libraryDrillTitle = g.name;
-              _libraryDrillSongs = g.songs;
-            }),
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: t.card,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Center(
-                      child: QSongCover(song: g.songs.first, size: 120),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    g.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: t.text,
-                    ),
-                  ),
-                  Text(
-                    '${g.songs.first.artist} · ${g.songs.length} 首',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: t.muted),
-                  ),
-                ],
-              ),
+      return Stack(
+        children: [
+          GridView.builder(
+            controller: _albumScroll,
+            // 预取一屏多，封面提前解码，滑到时不现加载卡顿；
+            // 不保活滑出格子，免得大封面位图堆内存。
+            scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+            addAutomaticKeepAlives: false,
+            padding: EdgeInsets.fromLTRB(12, 0, 48, _pageBottomInset(context)),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.82,
             ),
-          );
-        },
+            itemCount: groups.length,
+            itemBuilder: (ctx, i) {
+              final g = groups[i];
+              return _groupEnter(
+                1,
+                i,
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() {
+                    _libraryDrillTitle = g.name;
+                    _libraryDrillSongs = g.songs;
+                  }),
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: t.card,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Center(
+                            child: QSongCover(song: g.songs.first, size: 120),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          g.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: t.text,
+                          ),
+                        ),
+                        Text(
+                          '${g.songs.first.artist} · ${g.songs.length} 首',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: t.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          _groupLetterBar(t, isAlbum: true, groups: groups),
+        ],
       );
     }
-    return ListView.builder(
-      padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
-      itemCount: groups.length,
-      itemBuilder: (ctx, i) {
-        final g = groups[i];
-        return _libraryGroupRow(
-          t,
-          name: g.name,
-          subtitle: '${g.songs.length} 首',
-          icon: QIcons.artist,
-          onTap: () => setState(() {
-            _libraryDrillTitle = g.name;
-            _libraryDrillSongs = g.songs;
-          }),
-        );
-      },
+    return Stack(
+      children: [
+        ListView.builder(
+          controller: _artistScroll,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+          addAutomaticKeepAlives: false,
+          padding: EdgeInsets.fromLTRB(12, 0, 48, _pageBottomInset(context)),
+          itemCount: groups.length,
+          itemBuilder: (ctx, i) {
+            final g = groups[i];
+            return _groupEnter(
+              2,
+              i,
+              _libraryGroupRow(
+                t,
+                name: g.name,
+                subtitle: '${g.songs.length} 首',
+                icon: QIcons.artist,
+                onTap: () => setState(() {
+                  _libraryDrillTitle = g.name;
+                  _libraryDrillSongs = g.songs;
+                }),
+              ),
+            );
+          },
+        ),
+        _groupLetterBar(t, isAlbum: false, groups: groups),
+      ],
     );
   }
 
@@ -3808,11 +4059,11 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
     // 整行不再套 ElasticPress：纵向拉扯彩蛋大幅拖动时其
     // 变换会算出非有限值；按钮各自保留按压膨大。
     return AnimatedContainer(
-        duration: Duration(
-          milliseconds: _settling || (_dx == 0 && _dy == 0) ? 220 : 0,
-        ),
-        curve: Curves.easeOutCubic,
-        transform: Matrix4.translationValues(_dx, _dy, 0),
+      duration: Duration(
+        milliseconds: _settling || (_dx == 0 && _dy == 0) ? 220 : 0,
+      ),
+      curve: Curves.easeOutCubic,
+      transform: Matrix4.translationValues(_dx, _dy, 0),
       child: Opacity(
         opacity: (1 - _dx.abs() / 220).clamp(0.55, 1.0),
         child: row,

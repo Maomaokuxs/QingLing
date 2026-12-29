@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/song_file.dart';
+import '../services/pinyin_initial.dart';
 import '../services/playlist_service.dart';
 import '../services/search_service.dart';
 import '../ui/qingling_ui.dart';
@@ -45,10 +46,35 @@ class _AddSongsSheetState extends State<_AddSongsSheet> {
 
   String _nameOf(SongFile s) => s.title.isEmpty ? s.displayName : s.title;
 
+  // 按名称排序（分类序 0、A-Z、#，同分类名称序），与曲库
+  // 一致；只排一次并缓存，搜索结果也按名称排。
+  late final List<SongFile> _sorted = _sortByName(widget.allSongs);
+  String? _visibleQuery;
+  List<SongFile>? _visibleCache;
+
+  List<SongFile> _sortByName(List<SongFile> songs) {
+    final keys = {
+      for (final s in songs)
+        s: (nameInitialRank(nameInitial(_nameOf(s))), _nameOf(s).toLowerCase()),
+    };
+    return [...songs]..sort((a, b) {
+      final ka = keys[a]!;
+      final kb = keys[b]!;
+      final byInitial = ka.$1.compareTo(kb.$1);
+      if (byInitial != 0) return byInitial;
+      final byName = ka.$2.compareTo(kb.$2);
+      return byName != 0 ? byName : a.path.compareTo(b.path);
+    });
+  }
+
   List<SongFile> get _visible {
     final q = _query.trim();
-    if (q.isEmpty) return widget.allSongs;
-    return SearchService.search(widget.allSongs, q).songs;
+    if (q.isEmpty) return _sorted;
+    if (_visibleQuery == q && _visibleCache != null) return _visibleCache!;
+    _visibleQuery = q;
+    return _visibleCache = _sortByName(
+      SearchService.search(widget.allSongs, q).songs,
+    );
   }
 
   Future<void> _confirm() async {
