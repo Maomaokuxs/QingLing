@@ -319,12 +319,15 @@ class _PrismShellState extends State<PrismShell>
                     final squeezeK = Curves.easeInCubic.transform(
                       ((expand - 0.55) / 0.45).clamp(0.0, 1.0),
                     );
+                    // 挤出量只跟展开页底边走：此前整卡下沉
+                    // 比页底边快，选项卡蓝色胶囊从页底边下
+                    // 重新露出来。选项卡行靠高度裁切先消失，
+                    // 播放行被展开页遮挡，不露蓝。
                     final squeeze =
                         squeezeK *
-                        (QTokens.dockCardHeightPlaying +
+                        (QTokens.dockTabHeight +
                             QTokens.dockBottomMargin +
-                            MediaQuery.paddingOf(context).bottom +
-                            24);
+                            MediaQuery.paddingOf(context).bottom);
                     return Positioned(
                       left: 12,
                       right: 12,
@@ -337,11 +340,14 @@ class _PrismShellState extends State<PrismShell>
                       // 搜索时只露播放行：选项卡行整行裁切，
                       // 蓝色高亮与胶囊进度不从底部边缘穿帮。
                       child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 260),
+                        duration: expand > 0
+                            ? Duration.zero
+                            : const Duration(milliseconds: 260),
                         curve: Curves.easeOutCubic,
                         height: searching
                             ? QTokens.dockPlayHeight
-                            : QTokens.dockCardHeightPlaying,
+                            : QTokens.dockCardHeightPlaying -
+                                  squeezeK * QTokens.dockTabHeight,
                         child: ClipRect(
                           // 只裁底部多出的选项卡行，左右/上方投影不切。
                           clipper: const _DockBottomClipper(),
