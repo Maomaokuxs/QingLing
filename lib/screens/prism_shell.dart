@@ -3511,12 +3511,16 @@ class _TiltCover extends StatefulWidget {
 class _TiltCoverState extends State<_TiltCover> {
   Offset _tilt = Offset.zero;
   bool _down = false;
+
+  // 固定光源：左上前方。视线 V=(0,0,1)，半角向量 h=normalize(L+V)。
+  static const _light = (-0.45, -0.60, 0.66);
+
   @override
   Widget build(BuildContext context) {
-    final rx = (-_tilt.dy / 260).clamp(-0.22, 0.22);
-    final ry = (_tilt.dx / 260).clamp(-0.22, 0.22);
     return Listener(
       onPointerDown: (_) => setState(() => _down = true),
+      // 拖动 1:1 跟手：位移直接换算倾角，无平滑、无延迟；
+      // 倾斜轴与手指位移一致（抓住封面往哪拖、哪边朝向观者）。
       onPointerMove: (e) => setState(() {
         _tilt = Offset(
           (_tilt.dx + e.delta.dx).clamp(-72.0, 72.0),
@@ -3531,39 +3535,58 @@ class _TiltCoverState extends State<_TiltCover> {
         _down = false;
         _tilt = Offset.zero;
       }),
-      child: AnimatedContainer(
-        duration: Duration(milliseconds: _down ? 60 : 520),
-        curve: _down ? Curves.easeOut : Curves.elasticOut,
-        transformAlignment: Alignment.center,
-        transform: Matrix4.identity()
-          ..setEntry(3, 2, 0.0012)
-          ..rotateX(rx)
-          ..rotateY(ry),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            widget.child,
-            IgnorePointer(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment(-1 + ry * 3, -1 + rx * 3),
-                      end: Alignment(1 + ry * 3, 1 + rx * 3),
-                      colors: [
-                        Colors.white.withValues(alpha: 0),
-                        Colors.white.withValues(alpha: _down ? 0.20 : 0.08),
-                        Colors.white.withValues(alpha: 0),
-                      ],
-                      stops: const [0.32, 0.5, 0.68],
+      child: TweenAnimationBuilder<Offset>(
+        tween: Tween(end: _tilt),
+        // 按下时时长 0 立即跟手；松手才弹性回正。
+        duration: Duration(milliseconds: _down ? 0 : 520),
+        curve: Curves.elasticOut,
+        builder: (context, tilt, _) {
+          final rx = (tilt.dy / 327).clamp(-0.22, 0.22);
+          final ry = (-tilt.dx / 327).clamp(-0.22, 0.22);
+          // 法线 n=Rx(Ry(0,0,1))；镜面高光强度 pow(max(n·h,0),24)，
+          // 高光位置由反射向量 r=2(n·V)n-V 投影决定。
+          final nx = math.sin(ry);
+          final ny = -math.cos(ry) * math.sin(rx);
+          final nz = math.cos(ry) * math.cos(rx);
+          final hx = _light.$1, hy = _light.$2, hz = _light.$3 + 1;
+          final hl = math.sqrt(hx * hx + hy * hy + hz * hz);
+          final ndh = math.max(0.0, (nx * hx + ny * hy + nz * hz) / hl);
+          final spec = math.pow(ndh, 24).toDouble();
+          final rxv = 2 * nz * nx, ryv = 2 * nz * ny;
+          return Transform(
+            alignment: Alignment.center,
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 0.0012)
+              ..rotateX(rx)
+              ..rotateY(ry),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                widget.child,
+                IgnorePointer(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: Alignment(
+                            (rxv * 1.6).clamp(-1.0, 1.0),
+                            (ryv * 1.6).clamp(-1.0, 1.0),
+                          ),
+                          radius: 1.1,
+                          colors: [
+                            Colors.white.withValues(alpha: 0.02 + 0.28 * spec),
+                            Colors.white.withValues(alpha: 0),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
