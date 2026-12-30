@@ -3874,6 +3874,10 @@ class QMiniPlayer extends StatelessWidget {
   const QMiniPlayer({super.key, this.coordinator, this.onLaunch});
   final ScanCoordinator? coordinator;
 
+  /// 已预热的歌：迷你条在播时后台预取大封面（512 档）与歌词，
+  /// 首次打开播放页首帧同步命中，不在展开动画里现解码/现解析。
+  static String? _prewarmedPath;
+
   /// 彩蛋发射回调（拉到底保持 3 秒触发）。
   final VoidCallback? onLaunch;
   @override
@@ -3883,6 +3887,19 @@ class QMiniPlayer extends StatelessWidget {
       listenable: player,
       builder: (context, _) {
         final song = player.current;
+        if (song != null && QMiniPlayer._prewarmedPath != song.path) {
+          QMiniPlayer._prewarmedPath = song.path;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            CoverArtService.load(
+              song.id,
+              song.path,
+              song.sizeBytes,
+              maxSize: 512,
+              mtime: song.dateModified,
+            );
+            LyricsService.prefetch(song);
+          });
+        }
         final dur = player.duration.inMilliseconds;
         final frac = song != null && dur > 0
             ? (player.position.inMilliseconds / dur).clamp(0.0, 1.0)
@@ -4252,6 +4269,12 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   );
   int _page = 0;
   bool _coverLyrics = false;
+
+  /// 隐藏歌词列表与行高测量延后到展开动画（420ms）结束后再建：
+  /// 首帧同步测全部歌词行高（双份列表各测一遍）并预建两份
+  /// 不可见列表，会和 Hero 展开叠加成首开轻微卡顿。
+  bool _deferredReady = false;
+  Timer? _deferredTimer;
   String? _lyricsPath;
   List<LyricLine> _lyrics = const [];
   bool _lyricsLoading = false;
@@ -4358,6 +4381,9 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   @override
   void initState() {
     super.initState();
+    _deferredTimer = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) setState(() => _deferredReady = true);
+    });
     final player = PlayerService.instance;
     _pos.value = player.position;
     _posSub = player.positionStream.listen((pos) {
@@ -4374,6 +4400,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 
   @override
   void dispose() {
+    _deferredTimer?.cancel();
     _posTimer?.cancel();
     _posSub?.cancel();
     _pos.dispose();
@@ -4474,6 +4501,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   }
 
   void _onCoverTap() {
+    _deferredReady = true;
     if (SettingsService.coverLyricsNotifier.value) {
       setState(() => _coverLyrics = !_coverLyrics);
       if (_coverLyrics) {
@@ -4527,25 +4555,29 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                     _coverLyrics && SettingsService.coverLyricsNotifier.value;
                 _curLyricIndex = lyricIndex;
                 // 两份歌词列表都持续同步：隐藏时跳定位，切回首帧到位。
-                final lyricPageVisible = _page == 1;
-                _syncLyricScroll(
-                  _lyricScroll,
-                  lyricIndex,
-                  _heightsFor(cover: false),
-                  false,
-                  lyricPageVisible,
-                  lyricPageVisible && !_lyricPageWasVisible,
-                );
-                _lyricPageWasVisible = lyricPageVisible;
-                _syncLyricScroll(
-                  _coverLyricScroll,
-                  lyricIndex,
-                  _heightsFor(cover: true),
-                  true,
-                  coverLyricsOn,
-                  coverLyricsOn && !_coverWasVisible,
-                );
-                _coverWasVisible = coverLyricsOn;
+                // 展开动画期间跳过：_heightsFor 首测全部行高是重活，
+                // 延后到动画结束（_deferredReady）再测再同步。
+                if (_deferredReady) {
+                  final lyricPageVisible = _page == 1;
+                  _syncLyricScroll(
+                    _lyricScroll,
+                    lyricIndex,
+                    _heightsFor(cover: false),
+                    false,
+                    lyricPageVisible,
+                    lyricPageVisible && !_lyricPageWasVisible,
+                  );
+                  _lyricPageWasVisible = lyricPageVisible;
+                  _syncLyricScroll(
+                    _coverLyricScroll,
+                    lyricIndex,
+                    _heightsFor(cover: true),
+                    true,
+                    coverLyricsOn,
+                    coverLyricsOn && !_coverWasVisible,
+                  );
+                  _coverWasVisible = coverLyricsOn;
+                }
                 return Padding(
                   // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
                   // （方案 B），手指更容易够到进度条。
@@ -4609,13 +4641,20 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                       Expanded(
                         child: PageView(
                           controller: _pages,
-                          onPageChanged: (i) => setState(() => _page = i),
+                          onPageChanged: (i) => setState(() {
+                            _page = i;
+                            _deferredReady = true;
+                          }),
                           children: [
                             _coverPage(context, song, lyricIndex),
                             // 保活：切回歌词页列表偏移不丢，首帧在当前行。
-                            _KeepAlivePage(
-                              child: _lyricsPage(context, song, lyricIndex),
-                            ),
+                            // 展开动画期间先占位，不预建整页歌词列表。
+                            if (_deferredReady || _page == 1)
+                              _KeepAlivePage(
+                                child: _lyricsPage(context, song, lyricIndex),
+                              )
+                            else
+                              const SizedBox.shrink(),
                           ],
                         ),
                       ),
@@ -5185,13 +5224,17 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                       opacity: lyricsOpacity,
                       child: Transform.translate(
                         offset: Offset(0, 34 * (1 - lyricsOpacity)),
-                        child: _lyricsList(
-                          controller: _coverLyricScroll,
-                          lyricIndex: lyricIndex,
-                          cover: true,
-                          currentSize: 20,
-                          normalSize: 16,
-                        ),
+                        // 封面态下歌词不可见：展开动画期间不建列表，
+                        // 延后预热或点封面时再建。
+                        child: (raw == 0 && !_deferredReady)
+                            ? const SizedBox.shrink()
+                            : _lyricsList(
+                                controller: _coverLyricScroll,
+                                lyricIndex: lyricIndex,
+                                cover: true,
+                                currentSize: 20,
+                                normalSize: 16,
+                              ),
                       ),
                     ),
                   ),
