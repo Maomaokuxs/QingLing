@@ -41,8 +41,10 @@ void main() {
     });
 
     test('/*! 开头的头注释也能解析', () {
-      final info = parseLxHeader('/*!\n * @name 星海音乐源\n'
-          ' * @version v3.2.23\n */\nconst {} = globalThis.lx;');
+      final info = parseLxHeader(
+        '/*!\n * @name 星海音乐源\n'
+        ' * @version v3.2.23\n */\nconst {} = globalThis.lx;',
+      );
       expect(info.name, '星海音乐源');
       expect(info.version, 'v3.2.23');
     });
@@ -409,6 +411,10 @@ void main() {
   });
 
   group('垫片 QuickJS 兼容', () {
+    test('全局 axios 与 require 同实例（不写 require 的插件可用）', () {
+      expect(musicFreeShimJs, contains('g.axios = axiosModule;'));
+      expect(musicFreeShimJs, contains("'axios': axiosModule"));
+    });
     test('垫片不用 BigInt（设备 QuickJS 未编 BIGNUM）', () {
       // flutter_js_runtime 的 QuickJS 2020-11-08 无
       // CONFIG_BIGNUM：0n 字面量直接 SyntaxError，

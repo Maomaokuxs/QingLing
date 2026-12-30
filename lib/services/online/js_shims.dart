@@ -1163,6 +1163,9 @@ const String musicFreeShimJs = r'''
     return instance;
   }
   var axiosModule = makeAxios({ headers: {} });
+  // 有些插件不写 require、直接用全局 axios：与 require
+  // 给的是同一实例，缺了它导入成功但搜索恒空。
+  g.axios = axiosModule;
 
   // ---------- fetch ----------
   g.fetch = async function (url, opts) {
