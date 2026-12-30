@@ -1217,6 +1217,65 @@ class _QSongCoverState extends State<QSongCover> {
   }
 }
 
+/// 在线封面图（歌单/歌手/歌曲共用）：artworkUrl 下载
+/// 缓存，未下载先透明占位不闪；下载失败显示占位，
+/// 过重试间隔下次显示自动重试（见 OnlineService）。
+class QArtworkCover extends StatefulWidget {
+  const QArtworkCover({
+    super.key,
+    required this.artworkUrl,
+    this.size = 54,
+    this.radius,
+  });
+  final String? artworkUrl;
+  final double size;
+  final double? radius;
+  @override
+  State<QArtworkCover> createState() => _QArtworkCoverState();
+}
+
+class _QArtworkCoverState extends State<QArtworkCover> {
+  Uint8List? _bytes;
+  bool _resolved = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(QArtworkCover old) {
+    super.didUpdateWidget(old);
+    if (old.artworkUrl != widget.artworkUrl) _resolve();
+  }
+
+  void _resolve() {
+    final (hit, bytes) = OnlineService.peekCoverSync(widget.artworkUrl);
+    if (hit) {
+      _bytes = bytes;
+      _resolved = true;
+      return;
+    }
+    _bytes = null;
+    _resolved = false;
+    final url = widget.artworkUrl;
+    OnlineService.coverBytes(url).then((bytes) {
+      if (!mounted || widget.artworkUrl != url) return;
+      setState(() {
+        _bytes = bytes;
+        _resolved = true;
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_resolved) return SizedBox(width: widget.size, height: widget.size);
+    return QCover(size: widget.size, bytes: _bytes, radius: widget.radius);
+  }
+}
+
 class QBadge extends StatelessWidget {
   const QBadge(this.text, {super.key, this.bg, this.fg, this.icon});
   final String text;
@@ -1263,6 +1322,50 @@ class QChevron extends StatelessWidget {
     size: 18,
     color: QTokens.of(context).muted.withValues(alpha: 0.7),
   );
+}
+
+/// 拖拽排序代理（播放队列/音源优先级共用同款参数）：
+/// 固定缩放 1.02 与阴影，不逐帧动画 elevation/缩放。
+Widget qReorderProxyDecorator(
+  BuildContext context,
+  Widget child,
+  int index,
+  Animation<double> animation,
+) {
+  final t = QTokens.of(context);
+  return Transform.scale(
+    scale: 1.02,
+    child: Material(
+      color: t.card,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: t.dark ? 0.4 : 0.18),
+      borderRadius: BorderRadius.circular(QTokens.rowRadius),
+      child: child,
+    ),
+  );
+}
+
+/// 拖拽排序手柄（播放队列/音源优先级共用同款）：
+/// 长按手柄拖动排序，手柄区 40 宽与行同高。
+class QDragHandle extends StatelessWidget {
+  const QDragHandle({super.key, required this.index, required this.height});
+  final int index;
+  final double height;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return ReorderableDelayedDragStartListener(
+      index: index,
+      child: Semantics(
+        label: '长按拖动排序',
+        child: SizedBox(
+          width: 40,
+          height: height,
+          child: Icon(QIcons.dragHandle, size: 20, color: t.muted),
+        ),
+      ),
+    );
+  }
 }
 
 class QSwitch extends StatelessWidget {
@@ -2385,7 +2488,43 @@ class QMenuItem<T> {
   final bool danger;
 }
 
+/// 菜单定位纯逻辑（可单测）：右缘对齐锚点、优先锚点
+/// 下方弹出，放不下翻到锚点上方；左右各留 12，顶部
+/// 避状态栏、底部避手势条，高度限屏高 70% 且不超
+/// 可用高度（项多时菜单内滚动）。
+({double left, double top, double height}) qMenuPosition({
+  required Rect anchor,
+  required Size overlaySize,
+  required double width,
+  required int itemCount,
+  required double topInset,
+  required double bottomInset,
+}) {
+  final left = (anchor.right - width).clamp(
+    12.0,
+    (overlaySize.width - width - 12).clamp(12.0, double.infinity),
+  );
+  final minTop = topInset + 12;
+  final maxBottom = overlaySize.height - bottomInset - 12;
+  final rawHeight = itemCount * 48.0 + 12;
+  final capHeight = (overlaySize.height * 0.7).clamp(
+    0.0,
+    (maxBottom - minTop).clamp(0.0, double.infinity),
+  );
+  final height = rawHeight > capHeight ? capHeight : rawHeight;
+  var top = anchor.bottom + 8;
+  if (top + height > maxBottom) top = anchor.top - height - 8;
+  top = top.clamp(minTop, (maxBottom - height).clamp(minTop, double.infinity));
+  return (left: left, top: top, height: height);
+}
+
 /// 统一玻璃菜单：锚定触发控件弹出，与 QDropdown 同款模糊浮层。
+///
+/// 锚点规矩（防回归）：[context] 必须是触发条目/按钮
+/// 自身的 Builder context，如
+/// `Builder(builder: (rowContext) => QRow(..., onLongPress:
+/// () => qShowMenu(rowContext, ...)))`。传整页/整层
+/// context 时锚点是整屏，菜单位置全错（边栏长按曾犯）。
 Future<T?> qShowMenu<T>(
   BuildContext context, {
   required List<QMenuItem<T>> items,
@@ -2402,6 +2541,11 @@ Future<T?> qShowMenu<T>(
       ancestor: overlay,
     ),
   );
+  assert(
+    rect.width < overlay.size.width * 0.98 ||
+        rect.height < overlay.size.height * 0.5,
+    'qShowMenu 锚点接近整屏：context 必须是触发条目/按钮自身的 Builder context',
+  );
   final t = QTokens.of(context);
   return showGeneralDialog<T>(
     context: context,
@@ -2410,20 +2554,18 @@ Future<T?> qShowMenu<T>(
     barrierColor: Colors.transparent,
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (dialogContext, _, _) {
-      final left = (rect.right - width).clamp(
-        12.0,
-        overlay.size.width - width - 12,
+      final padding = MediaQuery.paddingOf(context);
+      final pos = qMenuPosition(
+        anchor: rect,
+        overlaySize: overlay.size,
+        width: width,
+        itemCount: items.length,
+        topInset: padding.top,
+        bottomInset: padding.bottom,
       );
-      // 限高屏高 70%：项多时菜单内滚动，不冲出屏幕上下边
-      final rawHeight = items.length * 48.0 + 12;
-      final capHeight = overlay.size.height * 0.7;
-      final menuHeight = rawHeight > capHeight ? capHeight : rawHeight;
-      var top = rect.bottom + 8;
-      if (top + menuHeight > overlay.size.height - 12) {
-        top = rect.top - menuHeight - 8;
-      }
-      final minTop = MediaQuery.paddingOf(context).top + 12;
-      top = top.clamp(minTop, overlay.size.height - 12 - menuHeight);
+      final left = pos.left;
+      final top = pos.top;
+      final menuHeight = pos.height;
       return Stack(
         children: [
           Positioned(
@@ -2635,33 +2777,36 @@ class QDropdown<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    return prism.ElasticPress(
-      maxPull: 0,
-      child: GestureDetector(
-        onTap: () => _open(context),
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          decoration: BoxDecoration(
-            color: t.dark
-                ? Colors.white.withValues(alpha: 0.08)
-                : const Color(0xFFEEF3F8),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                options[value] ?? '',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: t.text,
+    // 菜单锚点用胶囊自身的 Builder context。
+    return Builder(
+      builder: (btnContext) => prism.ElasticPress(
+        maxPull: 0,
+        child: GestureDetector(
+          onTap: () => _open(btnContext),
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+            decoration: BoxDecoration(
+              color: t.dark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : const Color(0xFFEEF3F8),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  options[value] ?? '',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: t.text,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              Icon(QIcons.arrowDown, size: 16, color: t.muted),
-            ],
+                const SizedBox(width: 4),
+                Icon(QIcons.arrowDown, size: 16, color: t.muted),
+              ],
+            ),
           ),
         ),
       ),

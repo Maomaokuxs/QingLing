@@ -872,6 +872,9 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
 
   bool _notifiedVisible = false;
 
+  /// 已自愈补过封面的歌单 id（本会话只补一次）。
+  final _healedCoverIds = <String>{};
+
   void _notifyVisible() {
     final visible = _offset > 0;
     if (visible == _notifiedVisible) return;
@@ -897,6 +900,19 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
   /// 只加号钮，长按自建歌单重命名/删除。
   Widget _drawer(QTokens t) {
     final playlists = PlaylistService.playlists.value;
+    // 打开边栏时自愈旧歌单封面：自身没封面但歌里有
+    // 封面 URL 的借首曲落盘（每歌单本会话只补一次，
+    // 补完 playlists 通知重建、封面即刷新）。
+    if (_offset > 0) {
+      for (final playlist in playlists) {
+        if (playlist.artworkUrl != null && playlist.artworkUrl!.isNotEmpty) {
+          continue;
+        }
+        if (playlist.effectiveArtworkUrl == null) continue;
+        if (!_healedCoverIds.add(playlist.id)) continue;
+        Future.microtask(() => PlaylistService.healArtworkUrl(playlist.id));
+      }
+    }
     final all = widget.allSongs;
     final library = {for (final song in all) song.path: song};
     List<SongFile> candidatesOf(Playlist playlist) => [
@@ -912,56 +928,64 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
       required String coverKey,
       required bool selected,
       required VoidCallback onTap,
-      VoidCallback? onLongPress,
+      void Function(BuildContext itemContext)? onLongPress,
       Widget? icon,
+      String? artworkUrl,
     }) {
-      return Center(
-        child: SizedBox(
-          width: 88,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            onLongPress: onLongPress,
-            // 选中底色与缩放瞬时切换（任一时刻只有一张卡），
-            // 按压膨大只留 QPress、无底色无阴影（样式 B）；
-            // 补间会让旧选中卡在相邻图标下慢慢淡出，
-            // 看起来像按压底色跑到相邻按钮。
-            child: QPress(
-              scale: 1.02,
-              shadow: false,
-              child: Transform.scale(
-                scale: selected ? 1.03 : 1.0,
-                child: Container(
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 2,
-                    vertical: 8,
-                  ),
-                  padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
-                  decoration: BoxDecoration(
-                    color: selected ? t.card : Colors.transparent,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Column(
-                    children: [
-                      icon ??
-                          _DrawerCover(
-                            candidates: candidates,
-                            coverKey: coverKey,
-                            active: _offset > 0,
+      // 菜单锚点必须是条目自身的 Builder context：
+      // 传整层 context 时锚点是整屏，菜单位置全错。
+      return Builder(
+        builder: (itemContext) => Center(
+          child: SizedBox(
+            width: 88,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              onLongPress: onLongPress == null
+                  ? null
+                  : () => onLongPress(itemContext),
+              // 选中底色与缩放瞬时切换（任一时刻只有一张卡），
+              // 按压膨大只留 QPress、无底色无阴影（样式 B）；
+              // 补间会让旧选中卡在相邻图标下慢慢淡出，
+              // 看起来像按压底色跑到相邻按钮。
+              child: QPress(
+                scale: 1.02,
+                shadow: false,
+                child: Transform.scale(
+                  scale: selected ? 1.03 : 1.0,
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 2,
+                      vertical: 8,
+                    ),
+                    padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
+                    decoration: BoxDecoration(
+                      color: selected ? t.card : Colors.transparent,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Column(
+                      children: [
+                        icon ??
+                            _DrawerCover(
+                              candidates: candidates,
+                              coverKey: coverKey,
+                              active: _offset > 0,
+                              artworkUrl: artworkUrl,
+                            ),
+                        const SizedBox(height: 7),
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: selected ? t.primary : t.text,
                           ),
-                      const SizedBox(height: 7),
-                      Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                          color: selected ? t.primary : t.text,
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1004,8 +1028,9 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
                         !widget.onlineSelected &&
                         widget.selectedPlaylistId == playlist.id,
                     onTap: () => widget.onSelectPlaylist(playlist.id),
-                    onLongPress: () =>
-                        showPlaylistDrawerMenu(context, playlist),
+                    onLongPress: (itemContext) =>
+                        showPlaylistDrawerMenu(itemContext, playlist),
+                    artworkUrl: playlist.artworkUrl,
                     icon: playlist.isFavorites
                         ? _DrawerGlyph(t: t, kind: 'heart')
                         : null,
@@ -6386,10 +6411,15 @@ class _DrawerCover extends StatefulWidget {
     required this.candidates,
     required this.coverKey,
     required this.active,
+    this.artworkUrl,
   });
   final List<SongFile> candidates;
   final String coverKey;
   final bool active;
+
+  /// 歌单自身封面 URL（在线歌单加入主页时落盘），
+  /// 优先于借首曲封面；加载失败回退候选歌曲。
+  final String? artworkUrl;
   @override
   State<_DrawerCover> createState() => _DrawerCoverState();
 }
@@ -6397,6 +6427,7 @@ class _DrawerCover extends StatefulWidget {
 class _DrawerCoverState extends State<_DrawerCover> {
   static const _size = 72.0;
   SongFile? _song;
+  Uint8List? _bytes;
   bool _resolved = false;
   bool _resolving = false;
 
@@ -6411,6 +6442,7 @@ class _DrawerCoverState extends State<_DrawerCover> {
     super.didUpdateWidget(old);
     if (old.coverKey != widget.coverKey) {
       _song = null;
+      _bytes = null;
       _resolved = false;
       _resolving = false;
     }
@@ -6420,10 +6452,38 @@ class _DrawerCoverState extends State<_DrawerCover> {
   Future<void> _resolve() async {
     _resolving = true;
     final key = widget.coverKey;
+    // 1) 歌单自身封面（在线歌单落盘的封面 URL）。
+    final own = widget.artworkUrl;
+    if (own != null && own.isNotEmpty) {
+      final bytes = await OnlineService.coverBytes(own);
+      if (!mounted || widget.coverKey != key) return;
+      if (bytes != null) {
+        setState(() {
+          _bytes = bytes;
+          _resolved = true;
+          _resolving = false;
+        });
+        return;
+      }
+      // 失败回退借首曲封面（下方候选逐首试）。
+    }
+    // 2) 候选歌曲逐首：在线歌走封面 URL，本地歌走内嵌图。
     SongFile? found;
+    Uint8List? foundBytes;
     var checked = 0;
     for (final song in widget.candidates) {
       if (checked++ >= 60) break;
+      if (song.isOnline) {
+        final url = song.artworkUrl;
+        if (url == null || url.isEmpty) continue;
+        final bytes = await OnlineService.coverBytes(url);
+        if (!mounted || widget.coverKey != key) return;
+        if (bytes != null) {
+          foundBytes = bytes;
+          break;
+        }
+        continue;
+      }
       final (hit, bytes) = CoverArtService.peekSync(
         song.path,
         song.sizeBytes,
@@ -6453,6 +6513,7 @@ class _DrawerCoverState extends State<_DrawerCover> {
     if (!mounted || widget.coverKey != key) return;
     setState(() {
       _song = found;
+      _bytes = foundBytes;
       _resolved = true;
       _resolving = false;
     });
@@ -6460,6 +6521,8 @@ class _DrawerCoverState extends State<_DrawerCover> {
 
   @override
   Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes != null) return QCover(size: _size, bytes: bytes, radius: 18);
     final song = _song;
     if (song == null) {
       // 未解析完与确认无封面都显示灰音符占位，不闪透明空位。

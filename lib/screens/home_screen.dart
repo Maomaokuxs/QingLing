@@ -775,11 +775,14 @@ class _SortMenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return QChip(
-      label: '排序',
-      icon: QIcons.sort,
-      selected: false,
-      onTap: () => _showMenu(context),
+    // 菜单锚点用按钮自身的 Builder context。
+    return Builder(
+      builder: (btnContext) => QChip(
+        label: '排序',
+        icon: QIcons.sort,
+        selected: false,
+        onTap: () => _showMenu(btnContext),
+      ),
     );
   }
 }

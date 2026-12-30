@@ -290,10 +290,28 @@ class OnlineService {
     }
   }
 
-  /// 调整音源优先级（上移/下移一位）：落盘保持，
-  /// 下次解析即时按新顺序，退出应用不丢失。
-  static Future<void> moveSource(String id, int delta) =>
-      _store.move(id, delta);
+  /// 用户拖动调整手动顺序后的短期优先窗口：窗口内手动
+  /// 顺序压过小幅健康差立刻生效，窗口后排序回到健康分
+  /// 主导、手动只兜底。窗口只记内存不落盘，重启即回
+  /// 健康主导；手动顺序本身落盘保持不变。
+  static const manualPriorityWindow = Duration(minutes: 30);
+  static DateTime? _manualPriorityUntil;
+
+  /// 当前手动名次步长：短期窗口内大步长，其余兜底小步长。
+  static double get _manualStep {
+    final until = _manualPriorityUntil;
+    if (until != null && DateTime.now().isBefore(until)) {
+      return ResolveHealthBook.manualStepBoosted;
+    }
+    return ResolveHealthBook.manualStepFallback;
+  }
+
+  /// 拖动调整音源手动顺序：落盘保持，下次解析即时按
+  /// 新顺序，并开启短期优先窗口。
+  static Future<void> reorderSource(int oldIndex, int newIndex) async {
+    _manualPriorityUntil = DateTime.now().add(manualPriorityWindow);
+    await _store.reorder(oldIndex, newIndex);
+  }
 
   static Future<void> deleteSource(String id) async {
     _pool.invalidate(id);
@@ -774,13 +792,15 @@ class OnlineService {
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
     if (unsorted.isEmpty) return (url: null, error: null, upgraded: false);
-    // 手动优先级为主、健康分动态降权：unsorted 已是
-    // 用户在音源页排的顺序（落盘保持），慢/失败的源
-    // 健康分低自动靠后，能播的优先先发。
+    // 健康分主导排序：unsorted 是用户手动顺序（落盘
+    // 保持），常态只作健康接近/无数据时兜底；用户刚
+    // 拖动调整后的短期窗口内手动顺序优先。慢/常失败
+    // 的源健康分低自动靠后，能播的优先先发。
     final candidates = _health.sortedWithPriority(
       unsorted,
       (m) => m.id,
       lxPlatform,
+      manualStep: _manualStep,
     );
     final musicInfo = buildLxMusicInfo(
       lxPlatform: lxPlatform,
@@ -1220,15 +1240,28 @@ class OnlineService {
       .trim();
 
   // ---- 在线封面下载缓存（列表/播放页/通知栏共用） ----
-  static final _coverCache = <String, Uint8List?>{};
+  static final _coverCache = <String, Uint8List>{};
   static final _coverInflight = <String, Future<Uint8List?>>{};
+  static final _coverFailAt = <String, DateTime>{};
 
-  /// 同步读封面缓存：命中（含确认无图）返回 (true, bytes)，
-  /// 未下载过返回 (false, null)，首帧不闪占位口径同本地封面。
+  /// 封面下载失败后的重试间隔：失败不永久缓存成无图，
+  /// 过间隔下次显示自动重试；间隔内不反复打网络。
+  static const coverRetryDelay = Duration(seconds: 60);
+
+  /// 纯逻辑可测：失败记录是否已过重试间隔。
+  static bool shouldRetryCover(DateTime? lastFailAt, DateTime now) =>
+      lastFailAt == null || now.difference(lastFailAt) >= coverRetryDelay;
+
+  /// 同步读封面缓存：命中返回 (true, bytes)，确认无图/
+  /// 刚失败未到重试间隔返回 (true, null)，未下载或已到
+  /// 重试间隔返回 (false, null) 触发下载，首帧不闪占位
+  /// 口径同本地封面。
   static (bool, Uint8List?) peekCoverSync(String? artworkUrl) {
     if (artworkUrl == null || artworkUrl.isEmpty) return (true, null);
-    if (_coverCache.containsKey(artworkUrl)) {
-      return (true, _coverCache[artworkUrl]);
+    final cached = _coverCache[artworkUrl];
+    if (cached != null) return (true, cached);
+    if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
+      return (true, null);
     }
     return (false, null);
   }
@@ -1237,8 +1270,10 @@ class OnlineService {
     if (artworkUrl == null || artworkUrl.isEmpty) {
       return Future.value(null);
     }
-    if (_coverCache.containsKey(artworkUrl)) {
-      return Future.value(_coverCache[artworkUrl]);
+    final cached = _coverCache[artworkUrl];
+    if (cached != null) return Future.value(cached);
+    if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
+      return Future.value(null);
     }
     return _coverInflight.putIfAbsent(artworkUrl, () async {
       Uint8List? bytes;
@@ -1247,8 +1282,17 @@ class OnlineService {
       } catch (e) {
         AppLog.warn('online cover failed', e);
       }
-      if (_coverCache.length >= 300) _coverCache.remove(_coverCache.keys.first);
-      _coverCache[artworkUrl] = bytes;
+      if (bytes != null && bytes.isNotEmpty) {
+        if (_coverCache.length >= 300) {
+          _coverCache.remove(_coverCache.keys.first);
+        }
+        _coverCache[artworkUrl] = bytes;
+        _coverFailAt.remove(artworkUrl);
+      } else {
+        // 失败只记时间不缓存无图，过重试间隔自动再试。
+        bytes = null;
+        _coverFailAt[artworkUrl] = DateTime.now();
+      }
       _coverInflight.remove(artworkUrl);
       return bytes;
     });

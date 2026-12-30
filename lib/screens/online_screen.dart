@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -425,7 +424,20 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     try {
       final songs = (await OnlineService.sheetSongs(sheet)).items;
       if (songs.isEmpty) throw const OnlineException('歌单没有歌曲');
-      final playlist = await PlaylistService.create(sheet.title);
+      // 歌单封面一并落盘：歌单自身封面优先，缺失借首曲封面。
+      final coverUrl =
+          (sheet.artworkUrl != null && sheet.artworkUrl!.isNotEmpty)
+          ? sheet.artworkUrl
+          : songs
+                .map((s) => s.artworkUrl)
+                .firstWhere(
+                  (u) => u != null && u.isNotEmpty,
+                  orElse: () => null,
+                );
+      final playlist = await PlaylistService.create(
+        sheet.title,
+        artworkUrl: coverUrl,
+      );
       if (playlist == null) throw const OnlineException('歌单名不能为空');
       await PlaylistService.addSongs(playlist.id, [
         for (final s in songs) s.toSongFile(),
@@ -435,6 +447,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
         'title': sheet.title,
         'sourceId': sheet.sourceId,
         'onlineId': sheet.onlineId,
+        if (coverUrl != null && coverUrl.isNotEmpty) 'artworkUrl': coverUrl,
       };
       await _saveJoined();
       if (mounted) {
@@ -456,11 +469,31 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
         sourceName: '',
         onlineId: info['onlineId']!,
         title: info['title'] ?? '',
+        artworkUrl: info['artworkUrl'],
       );
       final songs = (await OnlineService.sheetSongs(sheet)).items;
       final added = await PlaylistService.addSongs(info['playlistId']!, [
         for (final s in songs) s.toSongFile(),
       ]);
+      // 同步时自愈补封面：已记录封面优先，缺失借首曲封面。
+      final coverUrl =
+          (info['artworkUrl'] != null && info['artworkUrl']!.isNotEmpty)
+          ? info['artworkUrl']
+          : songs
+                .map((s) => s.artworkUrl)
+                .firstWhere(
+                  (u) => u != null && u.isNotEmpty,
+                  orElse: () => null,
+                );
+      if (coverUrl != null && coverUrl.isNotEmpty) {
+        await PlaylistService.setArtworkUrl(info['playlistId']!, coverUrl);
+        if (info['artworkUrl'] != coverUrl) {
+          info['artworkUrl'] = coverUrl;
+          await _saveJoined();
+        }
+      } else {
+        await PlaylistService.healArtworkUrl(info['playlistId']!);
+      }
       if (mounted) qSnack(context, added > 0 ? '同步新增 $added 首' : '已是最新');
     } catch (e) {
       if (mounted) {
@@ -778,7 +811,14 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
               children: [
                 for (final info in _joined.values)
                   QRow(
-                    leading: const QIconTile(QIcons.playlist),
+                    leading: QArtworkCover(
+                      artworkUrl:
+                          PlaylistService.byId(
+                            info['playlistId'] ?? '',
+                          )?.effectiveArtworkUrl ??
+                          info['artworkUrl'],
+                      size: 44,
+                    ),
                     title: info['title'] ?? '',
                     subtitle: '主页歌单 · 可同步更新',
                     trailing: QButton(
@@ -1186,56 +1226,15 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   }
 }
 
-/// 在线封面图：artworkUrl 下载缓存，未下载先占位不闪。
-class OnlineCover extends StatefulWidget {
+/// 在线封面图：共用 QArtworkCover（下载缓存/失败重试）。
+class OnlineCover extends StatelessWidget {
   const OnlineCover({super.key, required this.artworkUrl, this.size = 54});
   final String? artworkUrl;
   final double size;
 
   @override
-  State<OnlineCover> createState() => _OnlineCoverState();
-}
-
-class _OnlineCoverState extends State<OnlineCover> {
-  Uint8List? _bytes;
-  bool _resolved = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _resolve();
-  }
-
-  @override
-  void didUpdateWidget(OnlineCover old) {
-    super.didUpdateWidget(old);
-    if (old.artworkUrl != widget.artworkUrl) _resolve();
-  }
-
-  void _resolve() {
-    final (hit, bytes) = OnlineService.peekCoverSync(widget.artworkUrl);
-    if (hit) {
-      _bytes = bytes;
-      _resolved = true;
-      return;
-    }
-    _bytes = null;
-    _resolved = false;
-    final url = widget.artworkUrl;
-    OnlineService.coverBytes(url).then((bytes) {
-      if (!mounted || widget.artworkUrl != url) return;
-      setState(() {
-        _bytes = bytes;
-        _resolved = true;
-      });
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_resolved) return SizedBox(width: widget.size, height: widget.size);
-    return QCover(size: widget.size, bytes: _bytes);
-  }
+  Widget build(BuildContext context) =>
+      QArtworkCover(artworkUrl: artworkUrl, size: size);
 }
 
 /// 在线歌曲行：封面/歌名/歌手，排行榜带名次；
@@ -1267,45 +1266,52 @@ class OnlineSongRow extends StatelessWidget {
       valueListenable: PlaylistService.playlists,
       builder: (context, _, _) {
         final fav = PlaylistService.isFavorite(songFile.path);
-        return QRow(
-          leading: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (rank != null)
-                SizedBox(
-                  width: 28,
-                  child: Text(
-                    '$rank',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: rank! <= 3 ? 17 : 15,
-                      fontWeight: FontWeight.w900,
-                      color: rank! <= 3 ? t.primary : t.muted,
+        // 菜单锚点用条目自身的 Builder context，与
+        // 在线歌单行同口径（传整页 context 位置全错）。
+        return Builder(
+          builder: (rowContext) => QRow(
+            leading: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (rank != null)
+                  SizedBox(
+                    width: 28,
+                    child: Text(
+                      '$rank',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: rank! <= 3 ? 17 : 15,
+                        fontWeight: FontWeight.w900,
+                        color: rank! <= 3 ? t.primary : t.muted,
+                      ),
                     ),
                   ),
+                OnlineCover(artworkUrl: song.artworkUrl, size: 44),
+              ],
+            ),
+            title: song.title,
+            subtitle: [
+              if (song.artist.isNotEmpty) song.artist,
+              if (song.album.isNotEmpty) song.album,
+            ].join(' · '),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (badge != null) ...[
+                  QBadge(badge!),
+                  const SizedBox(width: 4),
+                ],
+                IconButton(
+                  icon: Icon(QIcons.more, size: 20, color: t.muted),
+                  tooltip: '歌曲操作',
+                  onPressed: () => _menu(rowContext, fav),
                 ),
-              OnlineCover(artworkUrl: song.artworkUrl, size: 44),
-            ],
+              ],
+            ),
+            highlightQuery: highlightQuery,
+            onTap: onTap,
+            onLongPress: () => _menu(rowContext, fav),
           ),
-          title: song.title,
-          subtitle: [
-            if (song.artist.isNotEmpty) song.artist,
-            if (song.album.isNotEmpty) song.album,
-          ].join(' · '),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (badge != null) ...[QBadge(badge!), const SizedBox(width: 4)],
-              IconButton(
-                icon: Icon(QIcons.more, size: 20, color: t.muted),
-                tooltip: '歌曲操作',
-                onPressed: () => _menu(context, fav),
-              ),
-            ],
-          ),
-          highlightQuery: highlightQuery,
-          onTap: onTap,
-          onLongPress: () => _menu(context, fav),
         );
       },
     );
@@ -1854,8 +1860,9 @@ class SourceManageBody extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                       child: Text(
-                        '顺序即优先级，靠前先试；慢或常失败的源会自动降权，'
-                        '可随时用上下箭头重新排序，调整立即生效并保存。',
+                        '排序主要由软件按成功率与速度自动完成；'
+                        '长按手柄拖动可手动调整，手动顺序作兜底，'
+                        '调整后短期优先。',
                         style: QTokens.of(context).caption,
                       ),
                     ),
@@ -1866,80 +1873,74 @@ class SourceManageBody extends StatelessWidget {
                       compact: true,
                     )
                   else
-                    for (var si = 0; si < sources.length; si++)
-                      Builder(
-                        builder: (context) {
-                          final meta = sources[si];
-                          return QRow(
-                            leading: const QIconTile(QIcons.sourcePlugin),
-                            title: meta.platform,
-                            subtitle: [
-                              '优先级 ${si + 1}',
-                              meta.kind.label,
-                              if (meta.version.isNotEmpty) 'v${meta.version}',
-                              if (meta.author.isNotEmpty) meta.author,
-                              if (meta.isLx && meta.lxSources.isNotEmpty)
-                                '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
-                              if (!meta.enabled) '已停用',
-                            ].join(' · '),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      itemCount: sources.length,
+                      proxyDecorator: (child, index, animation) =>
+                          qReorderProxyDecorator(
+                            context,
+                            child,
+                            index,
+                            animation,
+                          ),
+                      onReorderItem: (oldIndex, newIndex) =>
+                          OnlineService.reorderSource(oldIndex, newIndex),
+                      itemBuilder: (context, si) {
+                        final meta = sources[si];
+                        return QRow(
+                          key: ValueKey('source-${meta.id}'),
+                          leading: const QIconTile(QIcons.sourcePlugin),
+                          title: meta.platform,
+                          subtitle: [
+                            '手动顺序 ${si + 1}',
+                            meta.kind.label,
+                            if (meta.version.isNotEmpty) 'v${meta.version}',
+                            if (meta.author.isNotEmpty) meta.author,
+                            if (meta.isLx && meta.lxSources.isNotEmpty)
+                              '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
+                            if (!meta.enabled) '已停用',
+                          ].join(' · '),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (meta.userVariables.isNotEmpty)
                                 IconButton(
-                                  icon: const Icon(QIcons.expandLess, size: 20),
-                                  tooltip: '提高优先级',
-                                  onPressed: si == 0
-                                      ? null
-                                      : () => OnlineService.moveSource(
-                                          meta.id,
-                                          -1,
-                                        ),
+                                  icon: const Icon(QIcons.settings, size: 20),
+                                  tooltip: '插件设置',
+                                  onPressed: () =>
+                                      _editVariables(context, meta),
                                 ),
-                                IconButton(
-                                  icon: const Icon(QIcons.expandMore, size: 20),
-                                  tooltip: '降低优先级',
-                                  onPressed: si == sources.length - 1
-                                      ? null
-                                      : () => OnlineService.moveSource(
-                                          meta.id,
-                                          1,
-                                        ),
-                                ),
-                                if (meta.userVariables.isNotEmpty)
-                                  IconButton(
-                                    icon: const Icon(QIcons.settings, size: 20),
-                                    tooltip: '插件设置',
-                                    onPressed: () =>
-                                        _editVariables(context, meta),
-                                  ),
-                                QSwitch(
-                                  value: meta.enabled,
-                                  onChanged: (v) =>
-                                      OnlineService.setEnabled(meta.id, v),
-                                ),
-                                IconButton(
-                                  icon: const Icon(QIcons.delete, size: 20),
-                                  tooltip: '删除音源插件',
-                                  onPressed: () async {
-                                    final ok = await qConfirm(
-                                      context,
-                                      title: '删除音源插件',
-                                      content:
-                                          '删除「${meta.platform}」？歌单与收藏里的'
-                                          '在线歌曲会保留，但没有音源时无法播放。',
-                                      confirm: '删除',
-                                      danger: true,
-                                    );
-                                    if (ok) {
-                                      await OnlineService.deleteSource(meta.id);
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
+                              QSwitch(
+                                value: meta.enabled,
+                                onChanged: (v) =>
+                                    OnlineService.setEnabled(meta.id, v),
+                              ),
+                              IconButton(
+                                icon: const Icon(QIcons.delete, size: 20),
+                                tooltip: '删除音源插件',
+                                onPressed: () async {
+                                  final ok = await qConfirm(
+                                    context,
+                                    title: '删除音源插件',
+                                    content:
+                                        '删除「${meta.platform}」？歌单与收藏里的'
+                                        '在线歌曲会保留，但没有音源时无法播放。',
+                                    confirm: '删除',
+                                    danger: true,
+                                  );
+                                  if (ok) {
+                                    await OnlineService.deleteSource(meta.id);
+                                  }
+                                },
+                              ),
+                              QDragHandle(index: si, height: 68),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                 ],
               ),
             ),
