@@ -57,6 +57,47 @@ String summarizePluginImports(List<PluginImportOutcome> outcomes) {
   return buf.toString();
 }
 
+/// 解析直链优先升级 https：只改 scheme（及去掉默认 80
+/// 端口），path/query 原样保留、签名不动。IP 字面量、
+/// localhost、.local 与非 80 端口的 http 链接升级多半
+/// 证书/端口对不上，保持原样走明文兜底。返回升级后
+/// 链接与是否真的升了级（播放失败回退原链接要用）。
+({String url, bool upgraded}) upgradeMediaUrl(String url) {
+  final lower = url.toLowerCase();
+  if (!lower.startsWith('http://')) return (url: url, upgraded: false);
+  final rest = url.substring(7);
+  final cut = rest.indexOf(RegExp(r'[/?#]'));
+  final authority = cut < 0 ? rest : rest.substring(0, cut);
+  final tail = cut < 0 ? '' : rest.substring(cut);
+  final at = authority.lastIndexOf('@');
+  final userinfo = at < 0 ? '' : authority.substring(0, at + 1);
+  final hostPort = at < 0 ? authority : authority.substring(at + 1);
+  if (hostPort.startsWith('[')) return (url: url, upgraded: false);
+  final colon = hostPort.lastIndexOf(':');
+  var host = hostPort;
+  if (colon >= 0) {
+    final port = hostPort.substring(colon + 1);
+    if (!RegExp(r'^\d+$').hasMatch(port)) {
+      return (url: url, upgraded: false);
+    }
+    if (port != '80') return (url: url, upgraded: false);
+    host = hostPort.substring(0, colon);
+  }
+  final h = host.toLowerCase();
+  if (h.isEmpty ||
+      h == 'localhost' ||
+      h.endsWith('.local') ||
+      RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(h)) {
+    return (url: url, upgraded: false);
+  }
+  return (url: 'https://$userinfo$host$tail', upgraded: true);
+}
+
+/// https 直链还原 http（升级链接播放失败时回退原链接）。
+String downgradeMediaUrl(String url) => url.toLowerCase().startsWith('https://')
+    ? 'http://${url.substring(8)}'
+    : url;
+
 class OnlineService {
   OnlineService._();
 
@@ -524,16 +565,20 @@ class OnlineService {
   /// 音源被删/停用/解析失败抛 [OnlineException]，
   /// 播放层据此跳过该曲不崩。
   /// 解析入口：主来源失败时换聚合的其它平台来源兜底。
-  static Future<({String url, Map<String, String>? headers})> resolveMedia(
+  /// [excludeUrls] 是播放失败已判死的直链集合：竞速候选
+  /// 再返回同一链接视为该路失败，自动换下一个来源。
+  static Future<({String url, Map<String, String>? headers, bool upgraded})>
+  resolveMedia(
     SongFile song, {
     bool force = false,
+    Set<String> excludeUrls = const {},
   }) async {
     final online = OnlineSong.fromSongFile(song);
     final alternatives = online == null
         ? const <OnlineSong>[]
         : alternativesOf(online);
     if (alternatives.isEmpty) {
-      return _resolveMediaOne(song, force: force);
+      return _resolveMediaOne(song, force: force, excludeUrls: excludeUrls);
     }
     // 聚合多平台来源竞速：主来源先发，2 秒未返回并行发
     // 下一个平台来源，谁先成功用谁；主来源明确失败立刻
@@ -547,7 +592,12 @@ class OnlineService {
       final win = await hedgedRace(
         [
           for (final file in files)
-            () => _resolveMediaOne(file, force: force, writeCache: false),
+            () => _resolveMediaOne(
+              file,
+              force: force,
+              writeCache: false,
+              excludeUrls: excludeUrls,
+            ),
         ],
         onEvent: (e) => AppLog.event(
           'online',
@@ -564,6 +614,7 @@ class OnlineService {
       song.onlineUrl = win.value.url;
       song.onlineHeaders = win.value.headers;
       song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+      song.onlineUrlUpgraded = win.value.upgraded;
       return win.value;
     } on RaceAllFailed catch (e) {
       final last = e.lastError;
@@ -572,19 +623,33 @@ class OnlineService {
     }
   }
 
-  static Future<({String url, Map<String, String>? headers})> _resolveMediaOne(
+  static Future<({String url, Map<String, String>? headers, bool upgraded})>
+  _resolveMediaOne(
     SongFile song, {
     bool force = false,
     bool writeCache = true,
+    Set<String> excludeUrls = const {},
   }) async {
     if (!song.isOnline) throw const OnlineException('不是在线歌曲');
     final cachedAt = song.onlineUrlAtMs;
     if (!force &&
         song.onlineUrl != null &&
         song.onlineUrl!.isNotEmpty &&
+        !excludeUrls.contains(song.onlineUrl) &&
         DateTime.now().millisecondsSinceEpoch - cachedAt <
             mediaUrlTtl.inMilliseconds) {
-      return (url: song.onlineUrl!, headers: song.onlineHeaders);
+      // 旧缓存可能是升级前的 http 直链，命中时也升 https，
+      // 不让明文链接再进播放器（失败回退靠 upgraded 标记）。
+      final up = upgradeMediaUrl(song.onlineUrl!);
+      if (up.upgraded) {
+        song.onlineUrl = up.url;
+        song.onlineUrlUpgraded = true;
+      }
+      return (
+        url: song.onlineUrl!,
+        headers: song.onlineHeaders,
+        upgraded: song.onlineUrlUpgraded,
+      );
     }
     final online = OnlineSong.fromSongFile(song);
     if (online == null) throw const OnlineException('在线歌曲数据不完整');
@@ -592,15 +657,16 @@ class OnlineService {
     // 逐个试已启用且声明了该平台的落雪源；全失败再回退
     // 曲库插件自身 getMediaSource。日志记解析走了哪条路，
     // 不记 URL 本身。
-    final lx = await _resolveViaLx(song, online);
+    final lx = await _resolveViaLx(song, online, excludeUrls: excludeUrls);
     final lxUrl = lx.url;
     if (lxUrl != null) {
       if (writeCache) {
         song.onlineUrl = lxUrl;
         song.onlineHeaders = null;
         song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+        song.onlineUrlUpgraded = lx.upgraded;
       }
-      return (url: lxUrl, headers: null);
+      return (url: lxUrl, headers: null, upgraded: lx.upgraded);
     }
     // 内置平台搜来的歌没有曲库插件可回退：播放只走
     // 落雪解析，没解析源/解析失败都明确提示，不假装能播。
@@ -633,7 +699,12 @@ class OnlineService {
         (raw['url'] as String).isEmpty) {
       throw OnlineException('音源「${song.sourceName ?? ''}」没有返回播放地址');
     }
-    final url = raw['url'] as String;
+    final rawUrl = raw['url'] as String;
+    final up = upgradeMediaUrl(rawUrl);
+    final url = up.url;
+    if (excludeUrls.contains(url) || excludeUrls.contains(rawUrl)) {
+      throw const OnlineException('播放地址不可用');
+    }
     Map<String, String>? headers;
     if (raw['headers'] is Map) {
       headers = {
@@ -647,27 +718,29 @@ class OnlineService {
       song.onlineUrl = url;
       song.onlineHeaders = headers;
       song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+      song.onlineUrlUpgraded = up.upgraded;
     }
-    return (url: url, headers: headers);
+    return (url: url, headers: headers, upgraded: up.upgraded);
   }
 
   /// 落雪解析：成功返回校验过的 http(s) URL；推断不出平台/
   /// 无匹配落雪源/全部失败返回 url 为 null 并带最后一个
   /// 失败原因（调用方回退曲库插件或把原因透传给用户，
   /// 不吞成一句笼统提示）。
-  static Future<({String? url, String? error})> _resolveViaLx(
+  static Future<({String? url, String? error, bool upgraded})> _resolveViaLx(
     SongFile song,
-    OnlineSong online,
-  ) async {
+    OnlineSong online, {
+    Set<String> excludeUrls = const {},
+  }) async {
     final lxPlatform = inferLxPlatform(
       sourceName: song.sourceName ?? online.sourceName,
       raw: online.raw,
     );
-    if (lxPlatform == null) return (url: null, error: null);
+    if (lxPlatform == null) return (url: null, error: null, upgraded: false);
     final unsorted = enabledLxSources
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
-    if (unsorted.isEmpty) return (url: null, error: null);
+    if (unsorted.isEmpty) return (url: null, error: null, upgraded: false);
     // 健康分排序：最近成功且快的源先发。
     final candidates = _health.sorted(unsorted, (m) => m.id, lxPlatform);
     final musicInfo = buildLxMusicInfo(
@@ -681,7 +754,7 @@ class OnlineService {
       raw: online.raw,
     );
 
-    Future<String> attempt(OnlineSourceMeta meta) async {
+    Future<({String url, bool upgraded})> attempt(OnlineSourceMeta meta) async {
       final supported = meta.lxSources[lxPlatform] ?? const <String>[];
       final qualities = [
         for (final q in lxQualityOrder(_quality))
@@ -712,11 +785,18 @@ class OnlineService {
             );
             continue;
           }
+          final up = upgradeMediaUrl(url);
+          if (excludeUrls.contains(up.url) || excludeUrls.contains(url)) {
+            // 这条直链刚在播放器里失败过：本路认输，
+            // 竞速换下一个来源，不把死链接再喂回去。
+            lastError = const OnlineException('播放地址不可用');
+            continue;
+          }
           AppLog.info(
             'online resolve via lx source=${meta.platform} '
             'lxPlatform=$lxPlatform quality=$quality',
           );
-          return url;
+          return (url: up.url, upgraded: up.upgraded);
         } catch (e) {
           lastError = e;
           final message = e is OnlineException ? e.message : '$e';
@@ -773,7 +853,7 @@ class OnlineService {
           );
         },
       );
-      return (url: win.value, error: null);
+      return (url: win.value.url, error: null, upgraded: win.value.upgraded);
     } on RaceAllFailed catch (e) {
       var message = e.lastError is OnlineException
           ? (e.lastError! as OnlineException).message
@@ -781,7 +861,11 @@ class OnlineService {
       if (message.length > 80) {
         message = '${message.substring(0, 80)}…';
       }
-      return (url: null, error: message.isEmpty ? null : message);
+      return (
+        url: null,
+        error: message.isEmpty ? null : message,
+        upgraded: false,
+      );
     }
   }
 
@@ -858,17 +942,27 @@ class OnlineService {
     final tmp = File(
       '${cache.path}/dl_${DateTime.now().millisecondsSinceEpoch}.$safeExt',
     );
-    final client = HttpClient();
-    try {
-      final req = await client.getUrl(uri);
-      resolved.headers?.forEach(req.headers.set);
-      final resp = await req.close();
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
+    Future<void> fetch(Uri u) async {
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(u);
+        resolved.headers?.forEach(req.headers.set);
+        final resp = await req.close();
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
+        }
+        await resp.pipe(tmp.openWrite());
+      } finally {
+        client.close(force: true);
       }
-      await resp.pipe(tmp.openWrite());
-    } finally {
-      client.close(force: true);
+    }
+
+    try {
+      await fetch(uri);
+    } catch (_) {
+      // 升级的 https 下不动时回退原 http 直链再试一次。
+      if (!resolved.upgraded) rethrow;
+      await fetch(Uri.parse(downgradeMediaUrl(resolved.url)));
     }
     await DataDir.load();
     final ok = await DataDir.store.copyIn('下载', name, tmp.path);
@@ -1062,6 +1156,15 @@ class OnlineService {
       final bytes = await file.readAsBytes();
       if (bytes.isNotEmpty) return bytes;
     }
+    // 封面同理优先 https；该 CDN 不支持 https 时回退原
+    // http 链接，不让升级把本来能显示的封面弄没。
+    final up = upgradeMediaUrl(url);
+    final bytes = await _fetchCover(up.url, file);
+    if (bytes != null || !up.upgraded) return bytes;
+    return _fetchCover(url, file);
+  }
+
+  static Future<Uint8List?> _fetchCover(String url, File file) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       final request = await client.getUrl(Uri.parse(url));

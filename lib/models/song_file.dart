@@ -49,6 +49,11 @@ class SongFile {
   Map<String, String>? onlineHeaders;
   int onlineUrlAtMs = 0;
 
+  /// [onlineUrl] 是否由 http 直链升级 https 而来：升级后的
+  /// 链接播放失败时，播放层可回退原 http 再试（明文兜底
+  /// 已放行），而不是直接判死整首歌。
+  bool onlineUrlUpgraded = false;
+
   bool get isOnline => sourceId != null && sourceId!.isNotEmpty;
 
   /// 在线歌唯一键 path 的拼法（队列/歌单/收藏共用）。
@@ -160,6 +165,7 @@ class SongFile {
       'onlineUrl': onlineUrl,
       'onlineHeaders': onlineHeaders,
       'onlineUrlAtMs': onlineUrlAtMs,
+      'onlineUrlUpgraded': onlineUrlUpgraded,
     },
   };
 
@@ -200,6 +206,7 @@ class SongFile {
         };
       }
       s.onlineUrlAtMs = num_('onlineUrlAtMs');
+      s.onlineUrlUpgraded = j['onlineUrlUpgraded'] == true;
     }
     final cutoff = (j['spectralCutoffHz'] as num?)?.toDouble();
     final sr = (j['spectralSampleRate'] as num?)?.toInt();

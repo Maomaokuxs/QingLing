@@ -330,4 +330,49 @@ void main() {
     expect(text, contains('失败 1 个'));
     expect(text, contains('b.js：无法识别'));
   });
+
+  group('直链 https 升级', () {
+    test('http 直链只改 scheme，path/query 签名原样', () {
+      final up = upgradeMediaUrl(
+        'http://cdn.example.com/a/b.mp3?sign=AbC%2F123&exp=99',
+      );
+      expect(up.upgraded, isTrue);
+      expect(up.url, 'https://cdn.example.com/a/b.mp3?sign=AbC%2F123&exp=99');
+    });
+
+    test('默认 80 端口去掉，非 80 端口不升', () {
+      expect(
+        upgradeMediaUrl('http://cdn.example.com:80/a.mp3').url,
+        'https://cdn.example.com/a.mp3',
+      );
+      final custom = upgradeMediaUrl('http://cdn.example.com:8080/a.mp3');
+      expect(custom.upgraded, isFalse);
+      expect(custom.url, 'http://cdn.example.com:8080/a.mp3');
+    });
+
+    test('https/IP/localhost/相对链接不升', () {
+      for (final u in [
+        'https://cdn.example.com/a.mp3',
+        'http://192.168.1.2/a.mp3',
+        'http://localhost/a.mp3',
+        'http://nas.local/a.mp3',
+        '/a.mp3',
+      ]) {
+        final up = upgradeMediaUrl(u);
+        expect(up.upgraded, isFalse, reason: u);
+        expect(up.url, u);
+      }
+    });
+
+    test('还原 http 只改 scheme', () {
+      expect(
+        downgradeMediaUrl('https://cdn.example.com/a.mp3?x=1'),
+        'http://cdn.example.com/a.mp3?x=1',
+      );
+      expect(
+        downgradeMediaUrl('http://cdn.example.com/a.mp3'),
+        'http://cdn.example.com/a.mp3',
+      );
+    });
+  });
 }
