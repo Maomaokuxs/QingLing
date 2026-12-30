@@ -8,6 +8,7 @@ import '../models/song_file.dart';
 import '../services/online/lx_source.dart';
 import '../services/online/online_models.dart';
 import '../services/online/online_service.dart';
+import '../services/online/platform_search.dart';
 import '../services/player_service.dart';
 import '../services/playlist_service.dart';
 import '../services/scan_coordinator.dart';
@@ -16,9 +17,11 @@ import '../widgets/add_to_playlist_sheet.dart';
 import 'prism_shell.dart' show QMiniPlayer;
 
 /// 在线页（边栏「在线」，仅导入音源插件后出现）：
-/// 标题「在线」+音源名、搜索框、音源切换 chips、
+/// 标题「在线」+来源名、搜索框、来源切换 chips、
 /// 推荐歌单卡、排行榜、底部简约播放器（现有底栏播放行）。
-/// 本体不提供任何音源，内容全部来自用户导入的插件。
+/// 搜索来源两种：曲库型插件，或内置平台搜索（各平台
+/// 公开接口只找歌，播放仍走用户导入的落雪源解析）；
+/// 纯落雪源时默认平台搜索。
 class OnlineHomePage extends StatefulWidget {
   const OnlineHomePage({super.key});
 
@@ -28,6 +31,14 @@ class OnlineHomePage extends StatefulWidget {
 
 class _OnlineHomePageState extends State<OnlineHomePage> {
   String? _sourceId;
+
+  /// 搜索来源：false=曲库型插件，true=内置平台搜索。
+  /// 没有曲库型插件（纯落雪源）时强制平台搜索。
+  bool _platformMode = false;
+  String _platform = 'wy';
+
+  bool get _usePlatform =>
+      _platformMode || OnlineService.enabledLibrarySources.isEmpty;
   final _searchController = TextEditingController();
   Timer? _searchDebounce;
   String _query = '';
@@ -48,7 +59,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   int _searchPage = 1;
   bool _searchEnd = true;
 
-  /// 首页曲库型插件（落雪源不进搜索/推荐切换）。
+  /// 当前曲库型插件（推荐/排行榜认这类）。
   OnlineSourceMeta? get _source {
     final enabled = OnlineService.enabledLibrarySources;
     if (enabled.isEmpty) return null;
@@ -86,7 +97,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
 
   Future<void> _loadHome() async {
     final source = _source;
-    if (source == null) return;
+    if (source == null || _usePlatform) return;
     _sourceId = source.id;
     final gen = ++_loadGen;
     setState(() {
@@ -136,6 +147,14 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     }
   }
 
+  void _clearSearch() {
+    _query = '';
+    _searchController.clear();
+    _searchSongs = const [];
+    _searchSheets = const [];
+    _searchError = null;
+  }
+
   void _onQueryChanged(String value) {
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 600), () {
@@ -156,21 +175,19 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
 
   Future<void> _runSearch(String query, {required int page}) async {
     final source = _source;
-    if (source == null) return;
+    if (!_usePlatform && source == null) return;
     setState(() {
       _searching = true;
       _searchError = null;
     });
     try {
-      final songs = await OnlineService.searchSongs(
-        source.id,
-        query,
-        page: page,
-      );
+      final songs = _usePlatform
+          ? await OnlineService.searchPlatform(_platform, query, page: page)
+          : await OnlineService.searchSongs(source!.id, query, page: page);
       var sheets = const <OnlinePlaylist>[];
-      if (page == 1) {
+      if (!_usePlatform && page == 1) {
         try {
-          sheets = (await OnlineService.searchSheets(source.id, query)).items;
+          sheets = (await OnlineService.searchSheets(source!.id, query)).items;
         } catch (_) {
           sheets = const [];
         }
@@ -219,8 +236,8 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     final source = _source;
-    // 纯落雪源：没有曲库型插件，首页只说明分工，不出搜索。
-    final lxOnly = source == null && OnlineService.enabledLxSources.isNotEmpty;
+    final hasEnabled = OnlineService.enabledSources.isNotEmpty;
+    final usePlatform = _usePlatform && hasEnabled;
     return Scaffold(
       backgroundColor: t.page,
       body: SafeArea(
@@ -241,12 +258,11 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Text('在线', style: t.pageTitle),
-                          if (source != null || lxOnly)
+                          if (hasEnabled)
                             Text(
-                              source?.platform ??
-                                  OnlineService.enabledLxSources
-                                      .map((s) => s.platform)
-                                      .join(' · '),
+                              usePlatform
+                                  ? '平台搜索 · ${builtinPlatformLabel(_platform)}'
+                                  : source?.platform ?? '',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: t.caption,
@@ -258,16 +274,16 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                 ),
               ),
             ),
-            if (source != null)
+            if (hasEnabled)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                 child: QSearch(
-                  hint: '搜索歌曲、歌单',
+                  hint: usePlatform ? '搜索歌曲' : '搜索歌曲、歌单',
                   controller: _searchController,
                   onChanged: _onQueryChanged,
                 ),
               ),
-            if (OnlineService.enabledLibrarySources.length > 1)
+            if (hasEnabled)
               SizedBox(
                 height: 40,
                 child: ListView(
@@ -277,14 +293,43 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                     for (final s in OnlineService.enabledLibrarySources) ...[
                       QChip(
                         label: s.platform,
-                        selected: source?.id == s.id,
+                        selected: !usePlatform && source?.id == s.id,
                         onTap: () {
+                          setState(() => _platformMode = false);
                           _sourceId = s.id;
-                          _query = '';
-                          _searchController.clear();
-                          _searchSongs = const [];
-                          _searchSheets = const [];
+                          _clearSearch();
                           _loadHome();
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    QChip(
+                      label: '平台搜索',
+                      selected: usePlatform,
+                      onTap: () {
+                        setState(() => _platformMode = true);
+                        if (_query.isNotEmpty) _runSearch(_query, page: 1);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            if (usePlatform)
+              SizedBox(
+                height: 40,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    for (final platform in builtinPlatformKeys) ...[
+                      QChip(
+                        label: builtinPlatformLabel(platform),
+                        selected: _platform == platform,
+                        onTap: () {
+                          setState(() => _platform = platform);
+                          if (_query.isNotEmpty) {
+                            _runSearch(_query, page: 1);
+                          }
                         },
                       ),
                       const SizedBox(width: 8),
@@ -293,15 +338,15 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                 ),
               ),
             Expanded(
-              child: lxOnly
-                  ? _lxOnlyBody(t)
-                  : source == null
+              child: !hasEnabled
                   ? const QEmpty(
                       '还没有启用的音源插件\n在设置里导入音源插件后，这里会出现在线内容',
                       icon: QIcons.online,
                     )
                   : _query.isNotEmpty
                   ? _searchBody(t)
+                  : usePlatform
+                  ? _platformHomeBody(t)
                   : _homeBody(t),
             ),
             // 底部简约播放器：现有底栏播放行，点开进播放页。
@@ -327,10 +372,13 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     );
   }
 
-  /// 纯落雪源首页：落雪源只负责播放解析，搜索/推荐/歌单
-  /// 链接导入都需要曲库型插件，这里如实说明，不内置搜索。
-  Widget _lxOnlyBody(QTokens t) {
+  /// 平台搜索首页（无关键词时）：说明分工与当前
+  /// 解析源状态。平台接口只找歌，播放走落雪解析；
+  /// 没有对应解析源时明示能搜不能播。
+  Widget _platformHomeBody(QTokens t) {
     final lxSources = OnlineService.enabledLxSources;
+    final label = builtinPlatformLabel(_platform);
+    final hasResolver = OnlineService.hasResolverForPlatform(_platform);
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       children: [
@@ -338,29 +386,37 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const QSection('已导入落雪源'),
+              QSection('$label搜索'),
               Text(
-                '落雪源只负责播放解析：从歌单、收藏或播放队列播放'
-                '在线歌曲时，会优先用它解析播放地址。',
+                '在上方输入关键词，从$label公开接口搜索歌曲；'
+                '也可以切换其他平台。歌单链接导入在歌单页，'
+                '同样走平台接口解析。',
                 style: t.rowSub,
               ),
               const SizedBox(height: 8),
               Text(
-                '搜索、推荐歌单与歌单链接导入需要曲库型音源插件，'
-                '可在设置 → 音源里再导入。',
+                hasResolver
+                    ? '播放地址由已导入的落雪源解析，首次点播可能要等几秒。'
+                    : lxSources.isEmpty
+                    ? '当前没有播放解析源：可以搜索，但点播会提示'
+                          '导入落雪源后才能播放。'
+                    : '已导入的落雪源不支持$label解析：可以搜索，'
+                          '但$label歌曲暂时播不了，可切换到它支持的平台。',
                 style: t.rowSub,
               ),
-              const SizedBox(height: 12),
-              for (final meta in lxSources)
-                QRow(
-                  leading: const QIconTile(QIcons.sourcePlugin),
-                  title: meta.platform,
-                  subtitle: [
-                    '落雪源',
-                    if (meta.lxSources.isNotEmpty)
-                      '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
-                  ].join(' · '),
-                ),
+              if (lxSources.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                for (final meta in lxSources)
+                  QRow(
+                    leading: const QIconTile(QIcons.sourcePlugin),
+                    title: meta.platform,
+                    subtitle: [
+                      '落雪源 · 播放解析',
+                      if (meta.lxSources.isNotEmpty)
+                        '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
+                    ].join(' · '),
+                  ),
+              ],
             ],
           ),
         ),
@@ -975,14 +1031,13 @@ class _LinkImportPageState extends State<LinkImportPage> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  OnlineService.enabledLibrarySources.any(
-                        (s) => s.has(SourceCapability.importSheet),
-                      )
-                      ? '链接由你已导入的音源插件解析，清聆本身不提供音源。'
-                      : OnlineService.enabledLxSources.isNotEmpty
-                      ? '当前只有落雪源，它只负责播放解析，不能解析歌单链接；'
-                            '链接导入需要曲库型音源插件。'
-                      : '链接由你已导入的音源插件解析，清聆本身不提供音源。',
+                  OnlineService.hasResolverForPlatform('wy') ||
+                          OnlineService.enabledLxSources.isNotEmpty
+                      ? '歌单由平台公开接口或已导入插件解析，'
+                            '播放地址仍走落雪源解析。'
+                      : '歌单由平台公开接口或已导入插件解析；'
+                            '没有播放解析源时导入后只能看不能播，'
+                            '导入落雪源后可播放。',
                   style: t.caption,
                 ),
               ],
