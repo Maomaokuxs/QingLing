@@ -361,8 +361,41 @@ class _QPressShadowPainter extends CustomPainter {
 }
 
 class QTokens {
-  const QTokens._(this.dark);
+  const QTokens._(
+    this.dark, {
+    this.primaryOverride,
+    this.primaryTextOverride,
+    this.pageOverride,
+    this.cardOverride,
+    this.textOverride,
+    this.mutedOverride,
+  });
   final bool dark;
+
+  /// 局部跟色覆盖（播放页流光开时按封面色注入），空则走主题色。
+  final Color? primaryOverride;
+  final Color? primaryTextOverride;
+  final Color? pageOverride;
+  final Color? cardOverride;
+  final Color? textOverride;
+  final Color? mutedOverride;
+
+  QTokens tinted({
+    Color? primary,
+    Color? primaryText,
+    Color? page,
+    Color? card,
+    Color? text,
+    Color? muted,
+  }) => QTokens._(
+    dark,
+    primaryOverride: primary,
+    primaryTextOverride: primaryText,
+    pageOverride: page,
+    cardOverride: card,
+    textOverride: text,
+    mutedOverride: muted,
+  );
   factory QTokens.forBrightness(bool dark) => QTokens._(dark);
   static QTokens of(BuildContext context) => QTokens._(
     prism.Theme.of(context).colorScheme.brightness == Brightness.dark,
@@ -388,12 +421,19 @@ class QTokens {
     Color(0xFF0097A7),
   ];
 
-  Color get primary => dark ? accentDark : accent;
-  Color get primaryText => Colors.white;
-  Color get page => dark ? const Color(0xFF101114) : const Color(0xFFF5F6F8);
-  Color get card => dark ? const Color(0xFF1C1E22) : Colors.white;
-  Color get text => dark ? const Color(0xFFF2F3F5) : const Color(0xFF15181C);
-  Color get muted => dark ? const Color(0xFF9AA3AD) : const Color(0xFF7B8490);
+  Color get primary => primaryOverride ?? (dark ? accentDark : accent);
+  Color get primaryText => primaryTextOverride ?? Colors.white;
+  Color get page =>
+      pageOverride ??
+      (dark ? const Color(0xFF101114) : const Color(0xFFF5F6F8));
+  Color get card =>
+      cardOverride ?? (dark ? const Color(0xFF1C1E22) : Colors.white);
+  Color get text =>
+      textOverride ??
+      (dark ? const Color(0xFFF2F3F5) : const Color(0xFF15181C));
+  Color get muted =>
+      mutedOverride ??
+      (dark ? const Color(0xFF9AA3AD) : const Color(0xFF7B8490));
   Color get section => muted;
 
   /// 高亮色 12% / 6% 混入表面（mock --accent-soft / --accent-softer）。

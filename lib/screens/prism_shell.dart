@@ -4536,6 +4536,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
         _pos.value = pos;
       }
     });
+    SettingsService.fluidBackgroundNotifier.addListener(_onFluidChanged);
+    _FluidBackgroundState.cacheVersion.addListener(_onFluidChanged);
     _posTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
       if (!player.playing) return;
       final pos = player.position;
@@ -4543,8 +4545,15 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     });
   }
 
+  void _onFluidChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   @override
   void dispose() {
+    SettingsService.fluidBackgroundNotifier.removeListener(_onFluidChanged);
+    _FluidBackgroundState.cacheVersion.removeListener(_onFluidChanged);
     _deferredTimer?.cancel();
     _posTimer?.cancel();
     _posSub?.cancel();
@@ -4663,10 +4672,47 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     }
   }
 
+  /// 流光跟色：开时按封面主色注入 tokens。浅色 B 同色系
+  /// （浅底、文字控件染封面色相、主色做进度与播放键、玻璃钮
+  /// 半透白+深图标）；深色 A 沉浸（背景压深、全白系、播放键
+  /// 白底深字）。关时原主题色。mainColor 由 Tween 补间传入，
+  /// 切歌换色平滑过渡。
+  QTokens _fluidTokens(QTokens base, Color mainColor) {
+    if (!SettingsService.fluidBackgroundNotifier.value) return base;
+    final hsl = HSLColor.fromColor(mainColor);
+    Color tone(double sat, double light) =>
+        hsl.withSaturation(sat.clamp(0.0, 1.0)).withLightness(light).toColor();
+    if (base.dark) {
+      return base.tinted(
+        primary: Colors.white,
+        primaryText: tone(0.45, 0.16),
+        page: tone(0.5, 0.07),
+        card: Colors.white.withValues(alpha: 0.16),
+        text: Colors.white,
+        muted: Colors.white.withValues(alpha: 0.62),
+      );
+    }
+    return base.tinted(
+      primary: tone((hsl.saturation).clamp(0.55, 0.9), 0.42),
+      primaryText: Colors.white,
+      page: tone(0.55, 0.94),
+      card: Colors.white.withValues(alpha: 0.55),
+      text: tone(0.38, 0.15),
+      muted: tone(0.28, 0.42),
+    );
+  }
+
+  Color _coverMainColor(SongFile? song) {
+    if (song == null) return _FluidBackgroundState._preset.first;
+    return _FluidBackgroundState._cache[song.path]?.first ??
+        _FluidBackgroundState._preset.first;
+  }
+
   @override
   Widget build(BuildContext context) {
     final player = PlayerService.instance;
-    final t = QTokens.of(context);
+    final baseT = QTokens.of(context);
+    final t = _fluidTokens(baseT, _coverMainColor(player.current));
     return Scaffold(
       backgroundColor: t.page,
       body: Stack(
@@ -4723,260 +4769,296 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   );
                   _coverWasVisible = coverLyricsOn;
                 }
-                return Padding(
-                  // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
-                  // （方案 B），手指更容易够到进度条。
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 80),
-                  child: Column(
-                    children: [
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
-                        onVerticalDragEnd: (d) {
-                          if (_dragDy > 60 || (d.primaryVelocity ?? 0) > 350) {
-                            Navigator.pop(context);
-                          }
-                          _dragDy = 0;
-                        },
-                        child: SizedBox(
-                          height: 44,
-                          child: Row(
-                            children: [
-                              GestureDetector(
-                                onTap: () => Navigator.pop(context),
-                                behavior: HitTestBehavior.opaque,
-                                child: Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: t.card,
-                                    shape: BoxShape.circle,
+                return TweenAnimationBuilder<Color?>(
+                  tween: ColorTween(end: _coverMainColor(song)),
+                  duration: const Duration(milliseconds: 600),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, mainColor, _) {
+                    final t = _fluidTokens(baseT, mainColor!);
+                    return Padding(
+                      // 底部留白 24 -> 80：封面/进度条/播放控制整体抬高 56dp
+                      // （方案 B），手指更容易够到进度条。
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 80),
+                      child: Column(
+                        children: [
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onVerticalDragUpdate: (d) => _dragDy += d.delta.dy,
+                            onVerticalDragEnd: (d) {
+                              if (_dragDy > 60 ||
+                                  (d.primaryVelocity ?? 0) > 350) {
+                                Navigator.pop(context);
+                              }
+                              _dragDy = 0;
+                            },
+                            child: SizedBox(
+                              height: 44,
+                              child: Row(
+                                children: [
+                                  GestureDetector(
+                                    onTap: () => Navigator.pop(context),
+                                    behavior: HitTestBehavior.opaque,
+                                    child: Container(
+                                      width: 40,
+                                      height: 40,
+                                      decoration: BoxDecoration(
+                                        color: t.card,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        QIcons.arrowDown,
+                                        color: t.text,
+                                        size: 20,
+                                      ),
+                                    ),
                                   ),
-                                  child: Icon(
-                                    QIcons.arrowDown,
+                                  Expanded(
+                                    child: Text(
+                                      (_page == 1 || coverLyricsOn)
+                                          ? '歌词'
+                                          : '正在播放',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        color: t.muted,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  QIconButton(
+                                    icon: QIcons.more,
                                     color: t.text,
-                                    size: 20,
+                                    bg: t.card,
+                                    onTap: () => showSongDetailsSheet(
+                                      context,
+                                      song,
+                                      onPlay: player.toggle,
+                                      coordinator: widget.coordinator,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ),
-                              Expanded(
-                                child: Text(
-                                  (_page == 1 || coverLyricsOn) ? '歌词' : '正在播放',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    color: t.muted,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              QIconButton(
-                                icon: QIcons.more,
-                                onTap: () => showSongDetailsSheet(
-                                  context,
-                                  song,
-                                  onPlay: player.toggle,
-                                  coordinator: widget.coordinator,
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                      ),
-                      Expanded(
-                        child: PageView(
-                          controller: _pages,
-                          onPageChanged: (i) => setState(() {
-                            _page = i;
-                            _deferredReady = true;
-                          }),
-                          children: [
-                            _coverPage(context, song, lyricIndex),
-                            // 保活：切回歌词页列表偏移不丢，首帧在当前行。
-                            // 展开动画期间先占位，不预建整页歌词列表。
-                            if (_deferredReady || _page == 1)
-                              _KeepAlivePage(
-                                child: _lyricsPage(context, song, lyricIndex),
-                              )
-                            else
-                              const SizedBox.shrink(),
-                          ],
-                        ),
-                      ),
-                      // 睡眠定时与收藏：进度条上方左右对称，落在
-                      // 左右四分位（约与上一首/下一首对齐），裸图标
-                      // 不带圆底；进歌词页
-                      // 一起淡出隐藏，高度保留防布局跳变。
-                      SizedBox(
-                        height: 38,
-                        child: IgnorePointer(
-                          ignoring: _page == 1 || coverLyricsOn,
-                          child: AnimatedOpacity(
-                            opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
-                            duration: const Duration(milliseconds: 220),
-                            child: Row(
+                          Expanded(
+                            child: PageView(
+                              controller: _pages,
+                              onPageChanged: (i) => setState(() {
+                                _page = i;
+                                _deferredReady = true;
+                              }),
                               children: [
-                                Expanded(
-                                  child: Center(
-                                    child: Semantics(
-                                      button: true,
-                                      label: '睡眠定时',
-                                      child: Builder(
-                                        builder: (btnContext) => GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: () =>
-                                              showSleepTimerMenu(btnContext),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 4,
-                                            ),
-                                            child: QPress(
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    QIcons.timer,
-                                                    size: 26,
-                                                    color:
-                                                        player.sleepTimerActive
-                                                        ? t.primary
-                                                        : t.muted,
-                                                  ),
-                                                  if (player
-                                                      .sleepTimerActive) ...[
-                                                    const SizedBox(width: 4),
-                                                    Text(
-                                                      sleepTimerLabel(player),
-                                                      style: TextStyle(
-                                                        fontSize: 13,
-                                                        fontWeight:
-                                                            FontWeight.w800,
-                                                        color: t.primary,
-                                                      ),
+                                _coverPage(t, song, lyricIndex),
+                                // 保活：切回歌词页列表偏移不丢，首帧在当前行。
+                                // 展开动画期间先占位，不预建整页歌词列表。
+                                if (_deferredReady || _page == 1)
+                                  _KeepAlivePage(
+                                    child: _lyricsPage(t, song, lyricIndex),
+                                  )
+                                else
+                                  const SizedBox.shrink(),
+                              ],
+                            ),
+                          ),
+                          // 睡眠定时与收藏：进度条上方左右对称，落在
+                          // 左右四分位（约与上一首/下一首对齐），裸图标
+                          // 不带圆底；进歌词页
+                          // 一起淡出隐藏，高度保留防布局跳变。
+                          SizedBox(
+                            height: 38,
+                            child: IgnorePointer(
+                              ignoring: _page == 1 || coverLyricsOn,
+                              child: AnimatedOpacity(
+                                opacity: (_page == 1 || coverLyricsOn) ? 0 : 1,
+                                duration: const Duration(milliseconds: 220),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Center(
+                                        child: Semantics(
+                                          button: true,
+                                          label: '睡眠定时',
+                                          child: Builder(
+                                            builder: (btnContext) => GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: () => showSleepTimerMenu(
+                                                btnContext,
+                                              ),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 4,
                                                     ),
-                                                  ],
-                                                ],
+                                                child: QPress(
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        QIcons.timer,
+                                                        size: 26,
+                                                        color:
+                                                            player
+                                                                .sleepTimerActive
+                                                            ? t.primary
+                                                            : t.muted,
+                                                      ),
+                                                      if (player
+                                                          .sleepTimerActive) ...[
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Text(
+                                                          sleepTimerLabel(
+                                                            player,
+                                                          ),
+                                                          style: TextStyle(
+                                                            fontSize: 13,
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                            color: t.primary,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                ),
                                               ),
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: Center(
-                                    child: ValueListenableBuilder<List<Playlist>>(
-                                      valueListenable:
-                                          PlaylistService.playlists,
-                                      builder: (context, _, _) {
-                                        final fav = PlaylistService.isFavorite(
-                                          song.path,
-                                        );
-                                        return Semantics(
-                                          button: true,
-                                          label: fav ? '取消收藏' : '收藏到我喜欢',
-                                          child: GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTap: () async {
-                                              final nowFav =
-                                                  await PlaylistService.toggleFavorite(
-                                                    song,
-                                                  );
-                                              if (context.mounted) {
-                                                qSnack(
-                                                  context,
-                                                  nowFav
-                                                      ? '已收藏到「我喜欢」'
-                                                      : '已取消收藏',
+                                    Expanded(
+                                      child: Center(
+                                        child: ValueListenableBuilder<List<Playlist>>(
+                                          valueListenable:
+                                              PlaylistService.playlists,
+                                          builder: (context, _, _) {
+                                            final fav =
+                                                PlaylistService.isFavorite(
+                                                  song.path,
                                                 );
-                                              }
-                                            },
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 10,
-                                                    vertical: 4,
-                                                  ),
-                                              child: QPress(
-                                                child: QPopOnChange(
-                                                  active: fav,
-                                                  child: Icon(
-                                                    QIcons.heart,
-                                                    size: 26,
-                                                    color: fav
-                                                        ? t.danger
-                                                        : t.muted,
+                                            return Semantics(
+                                              button: true,
+                                              label: fav ? '取消收藏' : '收藏到我喜欢',
+                                              child: GestureDetector(
+                                                behavior:
+                                                    HitTestBehavior.opaque,
+                                                onTap: () async {
+                                                  final nowFav =
+                                                      await PlaylistService.toggleFavorite(
+                                                        song,
+                                                      );
+                                                  if (context.mounted) {
+                                                    qSnack(
+                                                      context,
+                                                      nowFav
+                                                          ? '已收藏到「我喜欢」'
+                                                          : '已取消收藏',
+                                                    );
+                                                  }
+                                                },
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 10,
+                                                        vertical: 4,
+                                                      ),
+                                                  child: QPress(
+                                                    child: QPopOnChange(
+                                                      active: fav,
+                                                      child: Icon(
+                                                        QIcons.heart,
+                                                        size: 26,
+                                                        color: fav
+                                                            ? t.danger
+                                                            : t.muted,
+                                                      ),
+                                                    ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                          ),
-                                        );
-                                      },
+                                            );
+                                          },
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      // 进度条触摸热区加高到 56dp（视觉不变）：prism Slider
-                      // 本体高 44 居中，上下各 6dp 的条带由外层手势接管
-                      // 点按/横拖 seek，中间仍走 Slider 自己的手势。
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          void seekAt(double dx) {
-                            if (dur.inMilliseconds <= 0) return;
-                            final f = (dx / constraints.maxWidth).clamp(
-                              0.0,
-                              1.0,
-                            );
-                            player.seekTo(
-                              Duration(
-                                milliseconds: (f * dur.inMilliseconds).round(),
-                              ),
-                            );
-                          }
+                          const SizedBox(height: 2),
+                          // 进度条触摸热区加高到 56dp（视觉不变）：prism Slider
+                          // 本体高 44 居中，上下各 6dp 的条带由外层手势接管
+                          // 点按/横拖 seek，中间仍走 Slider 自己的手势。
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              void seekAt(double dx) {
+                                if (dur.inMilliseconds <= 0) return;
+                                final f = (dx / constraints.maxWidth).clamp(
+                                  0.0,
+                                  1.0,
+                                );
+                                player.seekTo(
+                                  Duration(
+                                    milliseconds: (f * dur.inMilliseconds)
+                                        .round(),
+                                  ),
+                                );
+                              }
 
-                          return GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTapDown: (d) => seekAt(d.localPosition.dx),
-                            onHorizontalDragStart: (d) =>
-                                seekAt(d.localPosition.dx),
-                            onHorizontalDragUpdate: (d) =>
-                                seekAt(d.localPosition.dx),
-                            child: SizedBox(
-                              height: 56,
-                              child: Center(
-                                child: prism.Slider(
-                                  value: frac.clamp(0.0, 1.0),
-                                  onChanged: (v) => player.seekTo(
-                                    Duration(
-                                      milliseconds: (v * dur.inMilliseconds)
-                                          .round(),
+                              return GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTapDown: (d) => seekAt(d.localPosition.dx),
+                                onHorizontalDragStart: (d) =>
+                                    seekAt(d.localPosition.dx),
+                                onHorizontalDragUpdate: (d) =>
+                                    seekAt(d.localPosition.dx),
+                                child: SizedBox(
+                                  height: 56,
+                                  child: Center(
+                                    child: prism.Theme(
+                                      data: prism.ThemeData(
+                                        colorScheme: prism.ColorScheme.fromSeed(
+                                          seedColor: t.primary,
+                                          brightness: t.dark
+                                              ? Brightness.dark
+                                              : Brightness.light,
+                                          style: prism.ColorStyle.tinted,
+                                        ),
+                                      ),
+                                      child: prism.Slider(
+                                        value: frac.clamp(0.0, 1.0),
+                                        onChanged: (v) => player.seekTo(
+                                          Duration(
+                                            milliseconds:
+                                                (v * dur.inMilliseconds)
+                                                    .round(),
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(_fmt(pos), style: t.caption),
-                          Text(_fmt(dur), style: t.caption),
+                              );
+                            },
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(_fmt(pos), style: t.caption),
+                              Text(_fmt(dur), style: t.caption),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          _controls(t, player),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      _controls(context, player),
-                    ],
-                  ),
+                    );
+                  },
                 );
               },
             ),
@@ -5113,8 +5195,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     );
   }
 
-  Widget _titleBlock(BuildContext context, SongFile song, {double size = 25}) {
-    final t = QTokens.of(context);
+  Widget _titleBlock(QTokens t, SongFile song, {double size = 25}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -5147,13 +5228,13 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   /// 无框歌词列表：当前行放大变深、平滑滚动居中、上下行渐淡；
   /// 有逐字时间戳时当前行高亮从左向右扫过，无逐字自动整行版。
   Widget _lyricsList({
+    required QTokens t,
     required ScrollController controller,
     required int lyricIndex,
     required bool cover,
     required double currentSize,
     required double normalSize,
   }) {
-    final t = QTokens.of(context);
     if (_lyrics.isEmpty) {
       // 加载中不显示空状态，确认无歌词后才显示。
       if (_lyricsLoading) return const QLoading(text: '歌词加载中');
@@ -5320,7 +5401,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   /// 封面页：大封面，或点封面动画切到样式二「中封面+标题+无框歌词」
   /// （开关控制，关掉点封面直接进全屏歌词）；再点封面反向切回。
   /// 封面缩小飞左上、标题跟随、歌词自下淡入，与 mock 一致。
-  Widget _coverPage(BuildContext context, SongFile song, int lyricIndex) {
+  Widget _coverPage(QTokens t, SongFile song, int lyricIndex) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -5374,6 +5455,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                         child: (raw == 0 && !_deferredReady)
                             ? const SizedBox.shrink()
                             : _lyricsList(
+                                t: t,
                                 controller: _coverLyricScroll,
                                 lyricIndex: lyricIndex,
                                 cover: true,
@@ -5388,7 +5470,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                   left: titleX,
                   top: titleY,
                   width: titleWidth,
-                  child: _titleBlock(context, song, size: _lerp(25, 22, v)),
+                  child: _titleBlock(t, song, size: _lerp(25, 22, v)),
                 ),
                 Positioned(
                   left: coverX,
@@ -5429,7 +5511,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 
   /// 样式一全屏歌词：小封面在顶（点按回封面页），无框歌词
   /// 当前行放大居中同步滚动、上下淡出。
-  Widget _lyricsPage(BuildContext context, SongFile song, int lyricIndex) {
+  Widget _lyricsPage(QTokens t, SongFile song, int lyricIndex) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -5445,12 +5527,13 @@ class _NowPlayingPageState extends State<NowPlayingPage>
               child: QSongCover(song: song, size: 64, radius: 10),
             ),
             const SizedBox(width: 14),
-            Expanded(child: _titleBlock(context, song, size: 20)),
+            Expanded(child: _titleBlock(t, song, size: 20)),
           ],
         ),
         const SizedBox(height: 12),
         Expanded(
           child: _lyricsList(
+            t: t,
             controller: _lyricScroll,
             lyricIndex: lyricIndex,
             cover: false,
@@ -5462,8 +5545,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     );
   }
 
-  Widget _controls(BuildContext context, PlayerService player) {
-    final t = QTokens.of(context);
+  Widget _controls(QTokens t, PlayerService player) {
     // 随机+循环合二为一（原随机位）：点按轮换
     // 顺序→随机→列表循环→单曲循环，图标下小字标当前模式。
     final modeIcon = switch (player.mode) {
@@ -5538,7 +5620,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
               ),
               child: Icon(
                 player.playing ? QIcons.pause : QIcons.play,
-                color: Colors.white,
+                color: t.primaryText,
                 size: 30,
               ),
             ),
@@ -5659,6 +5741,9 @@ class _FluidBackground extends StatefulWidget {
 class _FluidBackgroundState extends State<_FluidBackground>
     with SingleTickerProviderStateMixin {
   static final _cache = <String, List<Color>>{};
+
+  /// 取色缓存更新通知：播放页跟色 tokens 靠它刷新。
+  static final cacheVersion = ValueNotifier<int>(0);
   static const _preset = [
     Color(0xFF88C6EC),
     Color(0xFF1687FF),
@@ -5671,7 +5756,25 @@ class _FluidBackgroundState extends State<_FluidBackground>
     vsync: this,
     duration: const Duration(seconds: 42),
   )..repeat();
-  List<Color> _colors = _preset;
+  List<Color> _fromColors = _preset;
+  List<Color> _toColors = _preset;
+  late final _colorAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 600),
+  );
+
+  List<Color> get _colors => [
+    for (var i = 0; i < 4; i++)
+      Color.lerp(_fromColors[i], _toColors[i], _colorAnim.value) ??
+          _toColors[i],
+  ];
+
+  void _setColors(List<Color> colors) {
+    _fromColors = _colors;
+    _toColors = colors;
+    _colorAnim.forward(from: 0);
+    cacheVersion.value++;
+  }
 
   @override
   void initState() {
@@ -5688,12 +5791,12 @@ class _FluidBackgroundState extends State<_FluidBackground>
   Future<void> _extract() async {
     final song = widget.song;
     if (song == null) {
-      setState(() => _colors = _preset);
+      _setColors(_preset);
       return;
     }
     final hit = _cache[song.path];
     if (hit != null) {
-      setState(() => _colors = hit);
+      _setColors(hit);
       return;
     }
     final bytes = await CoverArtService.load(
@@ -5706,7 +5809,7 @@ class _FluidBackgroundState extends State<_FluidBackground>
     if (!mounted || widget.song?.path != song.path) return;
     if (bytes == null) {
       _cache[song.path] = _preset;
-      setState(() => _colors = _preset);
+      _setColors(_preset);
       return;
     }
     try {
@@ -5749,16 +5852,17 @@ class _FluidBackgroundState extends State<_FluidBackground>
       ];
       _cache[song.path] = colors;
       if (mounted && widget.song?.path == song.path) {
-        setState(() => _colors = colors);
+        _setColors(colors);
       }
     } catch (_) {
-      if (mounted) setState(() => _colors = _preset);
+      if (mounted) _setColors(_preset);
     }
   }
 
   @override
   void dispose() {
     _anim.dispose();
+    _colorAnim.dispose();
     super.dispose();
   }
 
@@ -5766,7 +5870,7 @@ class _FluidBackgroundState extends State<_FluidBackground>
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: _anim,
+        animation: Listenable.merge([_anim, _colorAnim]),
         builder: (context, _) => CustomPaint(
           painter: _FluidPainter(
             colors: _colors,
