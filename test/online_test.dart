@@ -375,4 +375,73 @@ void main() {
       );
     });
   });
+
+  group('下载段', () {
+    test('http 明文直链可下载，进度与字节数正确', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final payload = List<int>.filled(100000, 7);
+      server.listen((req) {
+        req.response.headers.contentType = ContentType('audio', 'mpeg');
+        req.response.contentLength = payload.length;
+        req.response.add(payload);
+        req.response.close();
+      });
+      final dir = await Directory.systemTemp.createTemp('ql_dl_test');
+      try {
+        final file = File('${dir.path}/a.mp3');
+        var lastReceived = 0;
+        var lastTotal = 0;
+        final bytes = await OnlineService.fetchToFile(
+          Uri.parse('http://127.0.0.1:${server.port}/a.mp3'),
+          null,
+          file,
+          onProgress: (received, total) {
+            lastReceived = received;
+            lastTotal = total;
+          },
+        );
+        expect(bytes, payload.length);
+        expect(await file.length(), payload.length);
+        expect(lastReceived, payload.length);
+        expect(lastTotal, payload.length);
+      } finally {
+        await server.close(force: true);
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('空内容与 HTTP 错误判失败', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        if (req.uri.path == '/empty') {
+          req.response.close();
+        } else {
+          req.response.statusCode = 403;
+          req.response.close();
+        }
+      });
+      final dir = await Directory.systemTemp.createTemp('ql_dl_test');
+      try {
+        await expectLater(
+          OnlineService.fetchToFile(
+            Uri.parse('http://127.0.0.1:${server.port}/empty'),
+            null,
+            File('${dir.path}/e.mp3'),
+          ),
+          throwsA(isA<OnlineException>()),
+        );
+        await expectLater(
+          OnlineService.fetchToFile(
+            Uri.parse('http://127.0.0.1:${server.port}/no'),
+            null,
+            File('${dir.path}/n.mp3'),
+          ),
+          throwsA(isA<OnlineException>()),
+        );
+      } finally {
+        await server.close(force: true);
+        await dir.delete(recursive: true);
+      }
+    });
+  });
 }

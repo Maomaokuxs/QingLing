@@ -1241,6 +1241,7 @@ class _LibraryPageState extends State<_LibraryPage>
     PlaylistService.playlists.addListener(_playlistsChanged);
     // 音源导入/删光时边栏「在线」入口随之显隐。
     OnlineService.sourcesNotifier.addListener(_sourcesChanged);
+    OnlineService.downloadedNotifier.addListener(_downloadedChanged);
     SharedPreferences.getInstance().then((prefs) {
       if (mounted) {
         setState(
@@ -1317,6 +1318,14 @@ class _LibraryPageState extends State<_LibraryPage>
     if (mounted) setState(() {});
   }
 
+  /// 在线下载完成：自动重扫，下载的歌直接进本地曲库，
+  /// 不用用户回曲库手动下拉刷新。
+  void _downloadedChanged() {
+    if (!widget.coordinator.scanning) {
+      unawaited(widget.coordinator.scan());
+    }
+  }
+
   void _playlistsChanged() {
     _resolvedCache = null;
     _resolvedKey = null;
@@ -1331,6 +1340,7 @@ class _LibraryPageState extends State<_LibraryPage>
   void dispose() {
     PlaylistService.playlists.removeListener(_playlistsChanged);
     OnlineService.sourcesNotifier.removeListener(_sourcesChanged);
+    OnlineService.downloadedNotifier.removeListener(_downloadedChanged);
     _searchCloseTimer?.cancel();
     _librarySearchOpen.value = false;
     _searchController.dispose();

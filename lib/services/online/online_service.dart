@@ -951,10 +951,76 @@ class OnlineService {
     }
   }
 
+  /// 下载完成通知（曲库页监听后自动重扫，下载的歌
+  /// 不用手动下拉刷新就进本地曲库）。
+  static final downloadedNotifier = ValueNotifier<int>(0);
+
+  /// 正在下载的歌曲 path 集合：同一首不重复下。
+  static final _downloading = <String>{};
+
+  /// 把直链内容下载到 [file]（纯下载段，可测）：
+  /// Dart HttpClient 走自己的 socket，不受 Android
+  /// 明文策略限制（那只管 Java 网络栈/播放器），
+  /// http 直链下载本身不受影响；上层仍优先 https、
+  /// 失败回退 http。[onProgress] 报已收/总字节
+  /// （总长未知为 -1）。空内容视为失败不落盘。
+  static Future<int> fetchToFile(
+    Uri uri,
+    Map<String, String>? headers,
+    File file, {
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final client = HttpClient();
+    try {
+      final req = await client.getUrl(uri);
+      headers?.forEach(req.headers.set);
+      final resp = await req.close();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
+      }
+      final total = resp.contentLength;
+      var received = 0;
+      final sink = file.openWrite();
+      try {
+        await for (final chunk in resp) {
+          received += chunk.length;
+          sink.add(chunk);
+          onProgress?.call(received, total);
+        }
+      } finally {
+        await sink.close();
+      }
+      if (received == 0) {
+        throw const OnlineException('下载失败（内容为空）');
+      }
+      return received;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// 下载在线歌曲到数据目录「下载」子目录（命名
   /// 「歌手 - 歌名.扩展名」），与在线缓存隔离存放；
-  /// 下载后可被本地扫描收进曲库。返回落点说明。
-  static Future<String> downloadSong(SongFile song) async {
+  /// 完成后通知曲库自动重扫收进本地曲库。
+  /// 返回落点说明。
+  static Future<String> downloadSong(
+    SongFile song, {
+    void Function(int received, int total)? onProgress,
+  }) async {
+    if (!_downloading.add(song.path)) {
+      throw const OnlineException('这首歌正在下载');
+    }
+    try {
+      return await _downloadSong(song, onProgress: onProgress);
+    } finally {
+      _downloading.remove(song.path);
+    }
+  }
+
+  static Future<String> _downloadSong(
+    SongFile song, {
+    void Function(int received, int total)? onProgress,
+  }) async {
     final resolved = await resolveMedia(song, force: true);
     final uri = Uri.parse(resolved.url);
     final ext = uri.pathSegments.isEmpty
@@ -965,38 +1031,41 @@ class OnlineService {
         ? ext
         : 'mp3';
     String clean(String v) => v.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
-    final name = '${clean(song.artist)} - ${clean(song.title)}.$safeExt';
+    final artist = clean(song.artist);
+    final title = clean(song.title).isEmpty ? '未命名' : clean(song.title);
+    final name = artist.isEmpty
+        ? '$title.$safeExt'
+        : '$artist - $title.$safeExt';
     final cache = await _cacheDir();
     final tmp = File(
       '${cache.path}/dl_${DateTime.now().millisecondsSinceEpoch}.$safeExt',
     );
-    Future<void> fetch(Uri u) async {
-      final client = HttpClient();
-      try {
-        final req = await client.getUrl(u);
-        resolved.headers?.forEach(req.headers.set);
-        final resp = await req.close();
-        if (resp.statusCode < 200 || resp.statusCode >= 300) {
-          throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
-        }
-        await resp.pipe(tmp.openWrite());
-      } finally {
-        client.close(force: true);
-      }
-    }
-
     try {
-      await fetch(uri);
-    } catch (_) {
-      // 升级的 https 下不动时回退原 http 直链再试一次。
-      if (!resolved.upgraded) rethrow;
-      await fetch(Uri.parse(downgradeMediaUrl(resolved.url)));
+      try {
+        await fetchToFile(uri, resolved.headers, tmp, onProgress: onProgress);
+      } catch (_) {
+        // 升级的 https 下不动时回退原 http 直链再试一次。
+        if (!resolved.upgraded) rethrow;
+        await fetchToFile(
+          Uri.parse(downgradeMediaUrl(resolved.url)),
+          resolved.headers,
+          tmp,
+          onProgress: onProgress,
+        );
+      }
+      await DataDir.load();
+      final ok = await DataDir.store.copyIn('下载', name, tmp.path);
+      if (!ok) throw const OnlineException('下载保存失败');
+      downloadedNotifier.value++;
+      return '${DataDir.displayPath}/下载/$name';
+    } finally {
+      // 临时文件用完即删，不占在线缓存 500MB 额度；
+      // 删不掉再靠 _trimCache 兜底清理最旧。
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      await _trimCache();
     }
-    await DataDir.load();
-    final ok = await DataDir.store.copyIn('下载', name, tmp.path);
-    await _trimCache();
-    if (!ok) throw const OnlineException('下载保存失败');
-    return '${DataDir.displayPath}/下载/$name';
   }
 
   /// 在线歌词：内置平台歌走平台歌词接口，插件歌走

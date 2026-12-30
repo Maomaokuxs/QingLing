@@ -947,8 +947,27 @@ class OnlineSongRow extends StatelessWidget {
         }
       case 'download':
         qSnack(context, '开始下载「${song.title}」');
+        var lastPercent = -1;
         try {
-          final where = await OnlineService.downloadSong(songFile);
+          final where = await OnlineService.downloadSong(
+            songFile,
+            onProgress: (received, total) {
+              if (!context.mounted) return;
+              if (total <= 0) {
+                // 总长未知：每满 1MB 报一次已下载量。
+                final mb = received ~/ (1024 * 1024);
+                if (mb <= lastPercent) return;
+                lastPercent = mb;
+                qSnack(context, '正在下载「${song.title}」已下载 $mb MB');
+                return;
+              }
+              final percent = received * 100 ~/ total;
+              // 每 10% 更新一次提示，不刷屏。
+              if (percent < lastPercent + 10 && percent < 100) return;
+              lastPercent = percent;
+              qSnack(context, '正在下载「${song.title}」$percent%');
+            },
+          );
           if (context.mounted) qSnack(context, '已下载到 $where');
         } catch (e) {
           if (context.mounted) {
