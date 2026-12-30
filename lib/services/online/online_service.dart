@@ -129,13 +129,40 @@ class OnlineService {
   static final ResolveHealthBook _health = ResolveHealthBook();
   static const _healthKey = 'online_resolve_health_v1';
 
+  /// 退出时所在页面（重启恢复口径）：上次停在在线页
+  /// 重启直接恢复在线页，停在本地恢复本地；平台/标签
+  /// 一并恢复。main 启动已 await 本 load（只读本地
+  /// prefs 与插件索引，不等在线直链/插件加载），
+  /// 首帧即可定页面，不闪不卡。音源删光时调用方
+  /// 不恢复在线（回曲库）。
+  static bool restoreOnlinePage = false;
+  static int restoreBrowseTab = 0;
+  static String restoreBrowsePlatform = 'wy';
+
   static Future<void> load() async {
     try {
       _quality = await loadQuality();
       final prefs = await SharedPreferences.getInstance();
       _health.decode(prefs.getString(_healthKey));
+      restoreOnlinePage = prefs.getBool('last_page_online') ?? false;
+      restoreBrowseTab = (prefs.getInt('online_browse_tab') ?? 0).clamp(0, 4);
+      restoreBrowsePlatform = validBrowsePlatform(
+        prefs.getString('online_browse_platform'),
+      );
     } catch (_) {}
     await _store.load();
+  }
+
+  static Future<void> saveLastPageOnline(bool online) async {
+    restoreOnlinePage = online;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('last_page_online', online);
+  }
+
+  static Future<void> saveBrowseTab(int tab) async {
+    restoreBrowseTab = tab.clamp(0, 4);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('online_browse_tab', restoreBrowseTab);
   }
 
   static void _saveHealth() {
@@ -365,6 +392,7 @@ class OnlineService {
   }
 
   static Future<void> saveBrowsePlatform(String platform) async {
+    restoreBrowsePlatform = validBrowsePlatform(platform);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       'online_browse_platform',

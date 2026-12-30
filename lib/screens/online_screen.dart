@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -18,29 +17,29 @@ import '../services/playlist_service.dart';
 import '../services/scan_coordinator.dart';
 import '../ui/qingling_ui.dart';
 import '../widgets/add_to_playlist_sheet.dart';
-import 'prism_shell.dart'
-    show PlaylistDrawerLayer, PlaylistDrawerLayerState, QMiniPlayer;
-
-/// 在线页边栏点本地歌单后带回曲库的结果：
-/// playlistId 为 null 表示全部歌曲。
-class OnlineExitResult {
-  const OnlineExitResult(this.playlistId);
-  final String? playlistId;
-}
+import 'prism_shell.dart' show QMiniPlayer;
 
 /// 在线页（边栏「在线」，仅导入音源插件后出现）：
 /// 五标签（歌曲/歌单/歌手/排行/音源）套曲库顶栏胶囊；
 /// 浏览分平台（标题旁下拉，选择落盘保持），搜索聚合
-/// 五平台（右下搜索浮钮点开，底部升起搜索框）；
-/// 底部只留简约播放器。音源管理在本页「音源」标签，
-/// 设置只保留导入入口。在线与本地切换只走歌单边栏
-/// （与曲库同组件同手势），不设返回箭头；切换不丢
+/// 五平台（右下搜索浮钮点开，底部升起搜索框）。
+/// 嵌入曲库页同一歌单边栏层下切换（与进入歌单同
+/// 动画：内容原地换、边栏 280ms 收回），底部用外壳
+/// 完整一体底栏（播放行+选项卡合一，与曲库同款），
+/// 本页不自带边栏/播放器。不设返回箭头；切换不丢
 /// 本页状态（平台、标签、搜索、浏览缓存静态保活）。
 class OnlineHomePage extends StatefulWidget {
-  const OnlineHomePage({super.key, this.coordinator});
+  const OnlineHomePage({
+    super.key,
+    this.onExitOnline,
+    this.onSearchOpenChanged,
+  });
 
-  /// 边栏歌单封面取本地曲库，曲库页进入时传入。
-  final ScanCoordinator? coordinator;
+  /// 系统返回（搜索未开）/音源删光时回本地。
+  final VoidCallback? onExitOnline;
+
+  /// 搜索开合通知外层：边栏手势开关 + 底栏下沉同步。
+  final ValueChanged<bool>? onSearchOpenChanged;
 
   @override
   State<OnlineHomePage> createState() => _OnlineHomePageState();
@@ -51,8 +50,8 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
 
   // 切回本地再进在线不丢状态：标签、平台、浏览缓存、
   // 搜索词与结果静态保活（音源删光时清空）。
-  static int _tab = 0;
-  static String _platform = 'wy';
+  static int _tab = OnlineService.restoreBrowseTab;
+  static String _platform = OnlineService.restoreBrowsePlatform;
   static final _hotCache = <String, List<OnlineSong>>{};
   static final _sheetCache = <String, List<OnlinePlaylist>>{};
   static final _artistCache = <String, List<OnlineArtist>>{};
@@ -77,9 +76,6 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
 
   // 已加入主页的在线歌单：sheetKey -> {playlistId,title,sourceId,onlineId}
   static Map<String, Map<String, String>> _joined = {};
-
-  final _drawerKey = GlobalKey<PlaylistDrawerLayerState>();
-  bool _drawerVisible = false;
 
   @override
   void initState() {
@@ -121,7 +117,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
       _aggSongs = const [];
       _aggSheets = const [];
       _aggArtists = const [];
-      Navigator.pop(context);
+      widget.onExitOnline?.call();
       return;
     }
     setState(() {});
@@ -177,6 +173,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
 
   void _setTab(int i) {
     setState(() => _tab = i);
+    OnlineService.saveBrowseTab(i);
     if (i >= 3) _closeSearch();
     _loadBrowse();
   }
@@ -188,6 +185,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   /// 再卸载，浮钮同步淡出。
   void _openSearch() {
     _searchCloseTimer?.cancel();
+    widget.onSearchOpenChanged?.call(true);
     setState(() {
       _searchOpen = true;
       _searchClosing = false;
@@ -202,6 +200,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
 
   void _closeSearch() {
     if (!_searchOpen || _searchClosing) return;
+    widget.onSearchOpenChanged?.call(false);
     _searchFocus.unfocus();
     setState(() {
       _searchClosing = true;
@@ -378,24 +377,13 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     }
   }
 
-  // ---------- 边栏切换 ----------
-
-  /// 边栏点本地歌单：带歌单 id 回曲库浏览（不停播）。
-  void _exitToPlaylist(String? playlistId) {
-    Navigator.pop(context, OnlineExitResult(playlistId));
-  }
-
-  /// 边栏新建歌单：建好直接切回本地看该歌单。
-  Future<void> _createPlaylistFromDrawer() async {
-    final name = await showPlaylistNameDialog(
-      context,
-      title: '新建歌单',
-      confirm: '新建',
-    );
-    if (name == null || !mounted) return;
-    final created = await PlaylistService.create(name);
-    if (created != null && mounted) _exitToPlaylist(created.id);
-  }
+  /// 完整一体底栏占位（与曲库同公式）：列表底部留白
+  /// 与搜索浮钮位置都按它算，不写死像素。
+  double get _dockInset =>
+      MediaQuery.paddingOf(context).bottom +
+      QTokens.dockCardHeightPlaying +
+      QTokens.dockBottomMargin +
+      14;
 
   // ---------- 界面 ----------
 
@@ -403,224 +391,139 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     final hasEnabled = OnlineService.enabledSources.isNotEmpty;
-    // 系统返回与曲库一致：搜索开着先退搜索，边栏开着
-    // 先收边栏，其余走系统默认（回曲库），不设返回入口。
-    return Scaffold(
-      backgroundColor: t.page,
-      body: PopScope(
-        canPop: !_searchOpen && !_drawerVisible,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          if (_searchOpen) {
-            _closeSearch();
-          } else if (_drawerVisible) {
-            _drawerKey.currentState?.close();
-          }
-        },
-        child: PlaylistDrawerLayer(
-          key: _drawerKey,
-          allSongs: widget.coordinator?.allSongs ?? const [],
-          selectedPlaylistId: null,
-          onlineSelected: true,
-          gestureEnabled: !_searchOpen,
-          bottomInset:
-              MediaQuery.paddingOf(context).bottom +
-              QTokens.dockBottomMargin +
-              QTokens.dockPlayHeight +
-              14,
-          onSelectPlaylist: _exitToPlaylist,
-          onSelectOnline: () {},
-          onCreatePlaylist: _createPlaylistFromDrawer,
-          onOpenChanged: (visible) {
-            if (mounted && visible != _drawerVisible) {
-              setState(() => _drawerVisible = visible);
-            }
-          },
-          child: ColoredBox(
-            color: t.page,
-            child: SafeArea(
-              bottom: false,
-              child: Stack(
+    // 系统返回：搜索开着先退搜索，否则回本地（与边栏
+    // 点本地歌单同一去向），不设返回入口。整页不被
+    // 键盘顶起由外壳 Scaffold 保证（与曲库一致），
+    // 搜索框自己贴键盘升起。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_searchOpen) {
+          _closeSearch();
+        } else {
+          widget.onExitOnline?.call();
+        }
+      },
+      child: ColoredBox(
+        color: t.page,
+        child: SafeArea(
+          bottom: false,
+          child: Stack(
+            children: [
+              Column(
                 children: [
-                  Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
-                        child: SizedBox(
-                          height: 44,
-                          child: Row(
-                            children: [
-                              Text('在线', style: t.pageTitle),
-                              const SizedBox(width: 12),
-                              if (_tab < 4)
-                                QDropdown<String>(
-                                  value: _platform,
-                                  options: {
-                                    for (final p in builtinPlatformKeys)
-                                      p: builtinPlatformLabel(p),
-                                  },
-                                  onChanged: _setPlatform,
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                        child: QElasticTabs(
-                          labels: _tabs,
-                          index: _tab,
-                          capsuleColor: t.card,
-                          height: 38,
-                          onChanged: _setTab,
-                        ),
-                      ),
-                      Expanded(
-                        // 结果就在当前标签页列表里出现，动画套曲库同款：
-                        // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
-                        child: AnimatedOpacity(
-                          opacity: (_searchClosing || _searchEntering)
-                              ? 0.35
-                              : 1,
-                          duration: const Duration(milliseconds: 260),
-                          curve: Curves.easeOutCubic,
-                          child: QTabContentTransition(
-                            switchKey:
-                                '$_tab:${_searchOpen && _query.isNotEmpty}',
-                            direction: 1,
-                            child: !hasEnabled && _tab != 4
-                                ? const QEmpty(
-                                    '还没有启用的音源插件\n在「音源」标签导入后，这里会出现在线内容',
-                                    icon: QIcons.online,
-                                  )
-                                : _searchOpen && _query.isNotEmpty
-                                ? _searchBody(t)
-                                : _tabBody(t),
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          QTokens.dockHorizontalMargin,
-                          8,
-                          QTokens.dockHorizontalMargin,
-                          MediaQuery.paddingOf(context).bottom +
-                              QTokens.dockBottomMargin,
-                        ),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: t.card,
-                            borderRadius: BorderRadius.circular(
-                              QTokens.dockRadius,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
+                    child: SizedBox(
+                      height: 44,
+                      child: Row(
+                        children: [
+                          Text('在线', style: t.pageTitle),
+                          const SizedBox(width: 12),
+                          if (_tab < 4)
+                            QDropdown<String>(
+                              value: _platform,
+                              options: {
+                                for (final p in builtinPlatformKeys)
+                                  p: builtinPlatformLabel(p),
+                              },
+                              onChanged: _setPlatform,
                             ),
-                            border: Border.all(color: t.divider),
-                          ),
-                          child: const QMiniPlayer(),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_tab < 3)
-                    Positioned(
-                      right: 20,
-                      bottom: MediaQuery.paddingOf(context).bottom + 110,
-                      child: AnimatedOpacity(
-                        opacity: _searchOpen ? 0 : 1,
-                        duration: const Duration(milliseconds: 260),
-                        curve: Curves.easeOutCubic,
-                        child: IgnorePointer(
-                          ignoring: _searchOpen,
-                          child: Semantics(
-                            button: true,
-                            label: '搜索',
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: _openSearch,
-                              child: Container(
-                                width: 52,
-                                height: 52,
-                                decoration: BoxDecoration(
-                                  color: t.card,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: t.divider),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.12,
-                                      ),
-                                      blurRadius: 18,
-                                      offset: const Offset(0, 6),
-                                    ),
-                                  ],
-                                ),
-                                child: Icon(
-                                  QIcons.search,
-                                  size: 26,
-                                  color: t.muted,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
+                        ],
                       ),
                     ),
-                  // 搜索框升起/收回与曲库同款：贴键盘上方 10，
-                  // 静止位在简约播放器上方，260ms easeOutCubic。
-                  if (_searchOpen)
-                    AnimatedPositioned(
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: QElasticTabs(
+                      labels: _tabs,
+                      index: _tab,
+                      capsuleColor: t.card,
+                      height: 38,
+                      onChanged: _setTab,
+                    ),
+                  ),
+                  Expanded(
+                    // 结果就在当前标签页列表里出现，动画套曲库同款：
+                    // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
+                    child: AnimatedOpacity(
+                      opacity: (_searchClosing || _searchEntering) ? 0.35 : 1,
                       duration: const Duration(milliseconds: 260),
                       curve: Curves.easeOutCubic,
-                      left: 12,
-                      right: 12,
-                      bottom: _searchClosing
-                          ? MediaQuery.paddingOf(context).bottom +
-                                QTokens.dockBottomMargin +
-                                QTokens.dockPlayHeight +
-                                10
-                          : math.max(
-                              MediaQuery.paddingOf(context).bottom +
-                                  QTokens.dockBottomMargin +
-                                  QTokens.dockPlayHeight +
-                                  10,
-                              MediaQuery.viewInsetsOf(context).bottom + 10,
+                      child: QTabContentTransition(
+                        switchKey: '$_tab:${_searchOpen && _query.isNotEmpty}',
+                        direction: 1,
+                        child: !hasEnabled && _tab != 4
+                            ? const QEmpty(
+                                '还没有启用的音源插件\n在「音源」标签导入后，这里会出现在线内容',
+                                icon: QIcons.online,
+                              )
+                            : _searchOpen && _query.isNotEmpty
+                            ? _searchBody(t)
+                            : _tabBody(t),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_tab < 3)
+                Positioned(
+                  right: 48,
+                  bottom: _dockInset + 12,
+                  child: AnimatedOpacity(
+                    opacity: _searchOpen ? 0 : 1,
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    child: IgnorePointer(
+                      ignoring: _searchOpen,
+                      child: Semantics(
+                        button: true,
+                        label: '搜索',
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _openSearch,
+                          child: Container(
+                            width: 52,
+                            height: 52,
+                            decoration: BoxDecoration(
+                              color: t.card,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: t.divider),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.12),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ],
                             ),
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: t.card,
-                          borderRadius: BorderRadius.circular(28),
-                          border: Border.all(color: t.divider),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.16),
-                              blurRadius: 24,
-                              offset: const Offset(0, 8),
+                            child: Icon(
+                              QIcons.search,
+                              size: 26,
+                              color: t.muted,
                             ),
-                          ],
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: QSearch(
-                                hint: '聚合搜索${_tabs[_tab]}',
-                                controller: _searchController,
-                                focusNode: _searchFocus,
-                                onChanged: _onQueryChanged,
-                              ),
-                            ),
-                            QButton(
-                              label: '取消',
-                              secondary: true,
-                              compact: true,
-                              onTap: _closeSearch,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
-                ],
-              ),
-            ),
+                  ),
+                ),
+              // 搜索框与曲库共用同一组件与位置公式：搜索时
+              // 外壳底栏下沉裁切选项卡行，静止位紧贴播放行
+              // 上边缘 10，键盘升起贴键盘上方 10。
+              if (_searchOpen)
+                QBottomSearchBar(
+                  hint: '聚合搜索${_tabs[_tab]}',
+                  controller: _searchController,
+                  focusNode: _searchFocus,
+                  closing: _searchClosing,
+                  restBottom:
+                      QTokens.dockBottomMargin + QTokens.dockPlayHeight + 10,
+                  onChanged: _onQueryChanged,
+                  onCancel: _closeSearch,
+                ),
+            ],
           ),
         ),
       ),
@@ -702,7 +605,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
       return const QEmpty('暂时没有歌曲', icon: QIcons.music);
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
       children: [
         QSection(title),
         QCard(
@@ -858,7 +761,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
         }
         final songs = [for (final a in _aggSongs) withAlternatives(a)];
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
           children: [
             const QSection('聚合搜索结果'),
             QCard(
@@ -880,7 +783,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
           return const QEmpty('没有找到相关歌单', icon: QIcons.search);
         }
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
           children: [
             const QSection('聚合搜索结果'),
             QCard(
