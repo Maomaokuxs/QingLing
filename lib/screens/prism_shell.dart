@@ -1334,22 +1334,24 @@ class _LibraryPageState extends State<_LibraryPage>
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
             onLongPress: onLongPress,
-            // 边栏项纵向间距只有 10：QPress 默认阴影模糊 16 会溢到
-            // 相邻按钮成一片底色，选中 1.04 再叠按压 1.04 卡片也
-            // 侵入间距。故缩小按压且关阴影，只留膨大与选中柔白卡。
+            // 按压底色偏到相邻按钮根因不在阴影：选中柔白卡底色在
+            // 双层缩放过冲下侵入相邻项——QPress 弹簧过冲叠
+            // AnimatedScale elasticOut 过冲，卡片动画中放大越过
+            // 只有 10 的项间距。选中缩放改无过冲曲线、间距加大到
+            // 16，底色只在被按按钮范围内；按压膨大保留。
             child: QPress(
               scale: 1.02,
               shadow: false,
               child: AnimatedScale(
-                scale: selected ? 1.04 : 1.0,
-                duration: const Duration(milliseconds: 450),
-                curve: Curves.elasticOut,
+                scale: selected ? 1.03 : 1.0,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 320),
                   curve: Curves.easeOutCubic,
                   margin: const EdgeInsets.symmetric(
                     horizontal: 2,
-                    vertical: 5,
+                    vertical: 8,
                   ),
                   padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
                   decoration: BoxDecoration(
