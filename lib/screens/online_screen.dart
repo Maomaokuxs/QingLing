@@ -1889,10 +1889,11 @@ class SourceManageBody extends StatelessWidget {
                       itemBuilder: (context, si) {
                         final meta = sources[si];
                         // 无手柄：长按行任意位置拖动排序。
+                        // key 必须在列表直接子项上，否则构建异常整块灰盒。
                         return ReorderableDelayedDragStartListener(
+                          key: ValueKey('source-${meta.id}'),
                           index: si,
                           child: QRow(
-                            key: ValueKey('source-${meta.id}'),
                             leading: const QIconTile(QIcons.sourcePlugin),
                             title: meta.platform,
                             subtitle: [
