@@ -132,4 +132,28 @@ void main() {
       expect(h.emaMs, isNotNull);
     });
   });
+  group('手动优先级与健康降权', () {
+    test('健康接近时按手动顺序', () {
+      final book = ResolveHealthBook();
+      final sorted = book.sortedWithPriority(['a', 'b', 'c'], (s) => s, 'wy');
+      expect(sorted, ['a', 'b', 'c']);
+    });
+
+    test('靠前源常失败被后面能播源 超过 降权', () {
+      final book = ResolveHealthBook();
+      book.recordFail('a', 'wy');
+      book.recordFail('a', 'wy');
+      book.recordOk('b', 'wy', const Duration(seconds: 1));
+      final sorted = book.sortedWithPriority(['a', 'b'], (s) => s, 'wy');
+      expect(sorted.first, 'b');
+    });
+
+    test('手动靠前可抵小幅健康差', () {
+      final book = ResolveHealthBook();
+      book.recordOk('a', 'wy', const Duration(seconds: 8));
+      book.recordOk('b', 'wy', const Duration(seconds: 6));
+      final sorted = book.sortedWithPriority(['a', 'b'], (s) => s, 'wy');
+      expect(sorted.first, 'a');
+    });
+  });
 }

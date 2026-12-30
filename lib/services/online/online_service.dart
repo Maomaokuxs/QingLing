@@ -290,6 +290,11 @@ class OnlineService {
     }
   }
 
+  /// 调整音源优先级（上移/下移一位）：落盘保持，
+  /// 下次解析即时按新顺序，退出应用不丢失。
+  static Future<void> moveSource(String id, int delta) =>
+      _store.move(id, delta);
+
   static Future<void> deleteSource(String id) async {
     _pool.invalidate(id);
     _lxPool.invalidate(id);
@@ -769,8 +774,14 @@ class OnlineService {
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
     if (unsorted.isEmpty) return (url: null, error: null, upgraded: false);
-    // 健康分排序：最近成功且快的源先发。
-    final candidates = _health.sorted(unsorted, (m) => m.id, lxPlatform);
+    // 手动优先级为主、健康分动态降权：unsorted 已是
+    // 用户在音源页排的顺序（落盘保持），慢/失败的源
+    // 健康分低自动靠后，能播的优先先发。
+    final candidates = _health.sortedWithPriority(
+      unsorted,
+      (m) => m.id,
+      lxPlatform,
+    );
     final musicInfo = buildLxMusicInfo(
       lxPlatform: lxPlatform,
       onlineId: online.onlineId,

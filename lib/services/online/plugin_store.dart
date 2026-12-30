@@ -110,11 +110,13 @@ class PluginStore {
         await File('${dir.path}/${existing.fileName}').delete();
       } catch (_) {}
     }
-    sources.value = [
-      for (final s in sources.value)
-        if (!sameSource(s)) s,
-      saved,
-    ];
+    // 更新替换保留原优先级位置，新导入追加末尾。
+    sources.value = existing == null
+        ? [...sources.value, saved]
+        : [
+            for (final s in sources.value)
+              if (sameSource(s)) saved else s,
+          ];
     await _saveIndex();
     return saved;
   }
@@ -136,6 +138,21 @@ class PluginStore {
       for (final s in sources.value)
         if (s.id == id) s.copyWith(enabled: enabled) else s,
     ];
+    await _saveIndex();
+  }
+
+  /// 调整优先级：把 [id] 与相邻源交换位置（delta
+  /// -1 上移/+1 下移），顺序即手动优先级，落盘保持，
+  /// 退出应用不丢失；随时可再调，调完即时生效。
+  Future<void> move(String id, int delta) async {
+    final list = [...sources.value];
+    final i = list.indexWhere((s) => s.id == id);
+    final j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    final tmp = list[i];
+    list[i] = list[j];
+    list[j] = tmp;
+    sources.value = list;
     await _saveIndex();
   }
 

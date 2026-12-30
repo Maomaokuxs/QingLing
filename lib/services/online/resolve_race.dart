@@ -226,6 +226,27 @@ class ResolveHealthBook {
     return [for (final e in indexed) e.$2];
   }
 
+  /// 手动优先级 + 健康分动态降权排序：[items] 已按
+  /// 用户手动顺序传入，靠前为先。有效分 = 健康分 -
+  /// 手动名次×0.15：手动顺序是基线（相邻名次健康
+  /// 接近时按手动），但慢/常失败的源健康分低会被
+  /// 后面的能播源 超过 自动降权；用户随时可
+  /// 重新排序，健康分也随每次成败动态变化。
+  List<T> sortedWithPriority<T>(
+    List<T> items,
+    String Function(T item) sourceIdOf,
+    String platform,
+  ) {
+    final indexed = [for (var i = 0; i < items.length; i++) (i, items[i])];
+    double effective((int, T) e) =>
+        of(sourceIdOf(e.$2), platform).score - e.$1 * 0.15;
+    indexed.sort((a, b) {
+      final byScore = effective(b).compareTo(effective(a));
+      return byScore != 0 ? byScore : a.$1.compareTo(b.$1);
+    });
+    return [for (final e in indexed) e.$2];
+  }
+
   String encode() =>
       jsonEncode({for (final e in _map.entries) e.key: e.value.toJson()});
 
