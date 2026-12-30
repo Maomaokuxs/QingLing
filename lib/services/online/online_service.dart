@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/song_file.dart';
 import '../app_log.dart';
 import '../cache_service.dart';
+import 'aggregate_search.dart';
 import 'link_platform.dart';
 import 'lx_runtime.dart';
 import 'lx_source.dart';
@@ -228,6 +230,40 @@ class OnlineService {
     int page = 1,
   }) => searchPlatformSongs(platform, query, page: page);
 
+  /// 浏览平台选择保持：落盘记住上次平台，
+  /// 切标签、退出、重启都恢复；非法值回退默认。
+  static String validBrowsePlatform(String? v) =>
+      builtinPlatformKeys.contains(v) ? v! : 'wy';
+
+  static Future<String> loadBrowsePlatform() async {
+    final prefs = await SharedPreferences.getInstance();
+    return validBrowsePlatform(prefs.getString('online_browse_platform'));
+  }
+
+  static Future<void> saveBrowsePlatform(String platform) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'online_browse_platform',
+      validBrowsePlatform(platform),
+    );
+  }
+
+  /// 聚合搜索：五平台并行查、交错合并、去重，
+  /// 单平台失败不拖垮整次搜索；全失败才报错。
+  static Future<List<AggregatedSong>> searchAggregated(String query) async {
+    final results = await Future.wait([
+      for (final platform in builtinPlatformKeys)
+        searchPlatform(
+          platform,
+          query,
+        ).then((page) => page.items).catchError((_) => <OnlineSong>[]),
+    ]);
+    if (results.every((e) => e.isEmpty)) {
+      throw const OnlineException('聚合搜索没有结果，检查网络后再试');
+    }
+    return aggregateSongs(interleaveSongs(results));
+  }
+
   /// 某平台当前有没有可用的播放解析源（已启用落雪源
   /// 声明了该平台）。没有时界面明示能搜不能播。
   static bool hasResolverForPlatform(String platform) =>
@@ -297,6 +333,11 @@ class OnlineService {
     OnlinePlaylist sheet, {
     int page = 1,
   }) async {
+    final builtin = builtinPlatformOf(sheet.sourceId);
+    if (builtin != null) {
+      final songs = await platformPlaylistSongs(builtin, sheet.onlineId);
+      return OnlinePage(items: songs, isEnd: true);
+    }
     final meta = _metaOf(sheet.sourceId);
     final raw = await _call(sheet.sourceId, 'getMusicSheetInfo', [
       sheet.raw,
@@ -314,6 +355,11 @@ class OnlineService {
     OnlinePlaylist topList, {
     int page = 1,
   }) async {
+    final builtin = builtinPlatformOf(topList.sourceId);
+    if (builtin != null) {
+      final songs = await platformPlaylistSongs(builtin, topList.onlineId);
+      return OnlinePage(items: songs, isEnd: true);
+    }
     final meta = _metaOf(topList.sourceId);
     final raw = await _call(topList.sourceId, 'getTopListDetail', [
       topList.raw,
@@ -330,7 +376,33 @@ class OnlineService {
   /// getMediaSource 并回写缓存到歌曲对象（落盘随播放状态）。
   /// 音源被删/停用/解析失败抛 [OnlineException]，
   /// 播放层据此跳过该曲不崩。
+  /// 解析入口：主来源失败时换聚合的其它平台来源兜底。
   static Future<({String url, Map<String, String>? headers})> resolveMedia(
+    SongFile song, {
+    bool force = false,
+  }) async {
+    try {
+      return await _resolveMediaOne(song, force: force);
+    } on OnlineException {
+      final online = OnlineSong.fromSongFile(song);
+      if (online == null) rethrow;
+      for (final alt in alternativesOf(online)) {
+        try {
+          final altFile = alt.toSongFile();
+          final r = await _resolveMediaOne(altFile, force: force);
+          song.onlineUrl = r.url;
+          song.onlineHeaders = r.headers;
+          song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+          return r;
+        } catch (_) {
+          continue;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  static Future<({String url, Map<String, String>? headers})> _resolveMediaOne(
     SongFile song, {
     bool force = false,
   }) async {
