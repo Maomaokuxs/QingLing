@@ -1860,7 +1860,7 @@ class SourceManageBody extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                       child: Text(
                         '排序主要由软件按成功率与速度自动完成；'
-                        '长按手柄拖动可手动调整，手动顺序作兜底，'
+                        '长按任意一行拖动可手动调整，手动顺序作兜底，'
                         '调整后短期优先。',
                         style: QTokens.of(context).caption,
                       ),
@@ -1888,54 +1888,57 @@ class SourceManageBody extends StatelessWidget {
                           OnlineService.reorderSource(oldIndex, newIndex),
                       itemBuilder: (context, si) {
                         final meta = sources[si];
-                        return QRow(
-                          key: ValueKey('source-${meta.id}'),
-                          leading: const QIconTile(QIcons.sourcePlugin),
-                          title: meta.platform,
-                          subtitle: [
-                            '手动顺序 ${si + 1}',
-                            meta.kind.label,
-                            if (meta.version.isNotEmpty) 'v${meta.version}',
-                            if (meta.author.isNotEmpty) meta.author,
-                            if (meta.isLx && meta.lxSources.isNotEmpty)
-                              '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
-                            if (!meta.enabled) '已停用',
-                          ].join(' · '),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (meta.userVariables.isNotEmpty)
-                                IconButton(
-                                  icon: const Icon(QIcons.settings, size: 20),
-                                  tooltip: '插件设置',
-                                  onPressed: () =>
-                                      _editVariables(context, meta),
+                        // 无手柄：长按行任意位置拖动排序。
+                        return ReorderableDelayedDragStartListener(
+                          index: si,
+                          child: QRow(
+                            key: ValueKey('source-${meta.id}'),
+                            leading: const QIconTile(QIcons.sourcePlugin),
+                            title: meta.platform,
+                            subtitle: [
+                              '手动顺序 ${si + 1}',
+                              meta.kind.label,
+                              if (meta.version.isNotEmpty) 'v${meta.version}',
+                              if (meta.author.isNotEmpty) meta.author,
+                              if (meta.isLx && meta.lxSources.isNotEmpty)
+                                '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
+                              if (!meta.enabled) '已停用',
+                            ].join(' · '),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (meta.userVariables.isNotEmpty)
+                                  IconButton(
+                                    icon: const Icon(QIcons.settings, size: 20),
+                                    tooltip: '插件设置',
+                                    onPressed: () =>
+                                        _editVariables(context, meta),
+                                  ),
+                                QSwitch(
+                                  value: meta.enabled,
+                                  onChanged: (v) =>
+                                      OnlineService.setEnabled(meta.id, v),
                                 ),
-                              QSwitch(
-                                value: meta.enabled,
-                                onChanged: (v) =>
-                                    OnlineService.setEnabled(meta.id, v),
-                              ),
-                              IconButton(
-                                icon: const Icon(QIcons.delete, size: 20),
-                                tooltip: '删除音源插件',
-                                onPressed: () async {
-                                  final ok = await qConfirm(
-                                    context,
-                                    title: '删除音源插件',
-                                    content:
-                                        '删除「${meta.platform}」？歌单与收藏里的'
-                                        '在线歌曲会保留，但没有音源时无法播放。',
-                                    confirm: '删除',
-                                    danger: true,
-                                  );
-                                  if (ok) {
-                                    await OnlineService.deleteSource(meta.id);
-                                  }
-                                },
-                              ),
-                              QDragHandle(index: si, height: 68),
-                            ],
+                                IconButton(
+                                  icon: const Icon(QIcons.delete, size: 20),
+                                  tooltip: '删除音源插件',
+                                  onPressed: () async {
+                                    final ok = await qConfirm(
+                                      context,
+                                      title: '删除音源插件',
+                                      content:
+                                          '删除「${meta.platform}」？歌单与收藏里的'
+                                          '在线歌曲会保留，但没有音源时无法播放。',
+                                      confirm: '删除',
+                                      danger: true,
+                                    );
+                                    if (ok) {
+                                      await OnlineService.deleteSource(meta.id);
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       },
