@@ -245,6 +245,11 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 点播标记、误触发下一首解析与连跳链。
   int _suppressIndexEvents = 0;
 
+  /// 最近一次建队列/跳播完成时刻：其后短窗口内到达的
+  /// 非自然推进索引事件按陈旧事件处理（见
+  /// [isStaleIndexEvent]），不许把点播索引改回第一首。
+  DateTime? _lastQueueBuildAt;
+
   /// 随机/单曲下手动下一首/上一首走引擎 seek，落点索引
   /// 事先不知道：先记标记，索引事件到达时把落点认作
   /// 用户点播（失败零跳），而不是自动续播。
@@ -310,6 +315,33 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     required bool engineReal,
   }) => isOnline && (!resolved || !engineReal);
 
+  /// 陈旧索引事件判定（纯逻辑可测）：建队列/跳播后
+  /// 短窗口内，顺序类模式下引擎报来的索引若不是自然
+  /// 推进的下一首、也不是手动切歌落点，就是上一队列
+  /// 或建队列过程残留的事件（如切本地点任意首却报
+  /// 第一首），必须忽略，不能改点播索引。随机模式
+  /// 自然推进落点不可预测，不做此判定。
+  static bool isStaleIndexEvent({
+    required PlayMode mode,
+    required int current,
+    required int event,
+    required int length,
+    required bool nextUserTapped,
+    required Duration sinceBuild,
+  }) {
+    if (nextUserTapped) return false;
+    if (sinceBuild > const Duration(seconds: 15)) return false;
+    if (mode != PlayMode.sequential && mode != PlayMode.repeatAll) {
+      return false;
+    }
+    final expected = sequentialNextIndex(
+      mode: mode,
+      current: current,
+      length: length,
+    );
+    return event != expected;
+  }
+
   bool _needsResolveOrSwap(SongFile s) => needsResolveOrSwap(
     isOnline: s.isOnline,
     resolved: _isResolved(s),
@@ -358,6 +390,28 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     if (i == null || i < 0 || i >= _queue.length || i == _index) {
+      notifyListeners();
+      return;
+    }
+    final builtAt = _lastQueueBuildAt;
+    if (builtAt != null &&
+        isStaleIndexEvent(
+          mode: _mode,
+          current: _index,
+          event: i,
+          length: _queue.length,
+          nextUserTapped: _nextIndexUserTapped,
+          sinceBuild: DateTime.now().difference(builtAt),
+        )) {
+      // 陈旧事件：不改点播索引。若引擎真落在错误索引
+      // （音频也串到第一首），seek 回点播曲；引擎已在
+      // 点播曲只是事件迟到则不动，免得重播开头。
+      AppLog.warn('player stale index event ignored event=$i current=$_index');
+      if (_player.currentIndex == i) {
+        unawaited(
+          _player.seek(Duration.zero, index: _index).catchError((_) {}),
+        );
+      }
       notifyListeners();
       return;
     }
@@ -978,6 +1032,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await _player.setAudioSources([
         for (final s in _queue) _sourceOf(s),
       ], initialIndex: index);
+      if (_player.currentIndex != null && _player.currentIndex != index) {
+        await _player.seek(Duration.zero, index: index);
+      }
+      _lastQueueBuildAt = DateTime.now();
       await _player.pause();
     } catch (e) {
       AppLog.warn('player align engine failed', e);
@@ -1428,6 +1486,18 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         for (final s in songs) _sourceOf(s),
       ], initialIndex: _index);
       if (generation != _generation) return;
+      // 设源后核对引擎真索引：上一队列残留状态可能让
+      // 引擎落在第一首（在线切本地点哪首都播第一首），
+      // 不一致就 seek 回点播索引再起播。
+      if (_player.currentIndex != null && _player.currentIndex != _index) {
+        AppLog.warn(
+          'player queue index mismatch engine=${_player.currentIndex} '
+          'want=$_index, seek back',
+        );
+        await _player.seek(Duration.zero, index: _index);
+        if (generation != _generation) return;
+      }
+      _lastQueueBuildAt = DateTime.now();
       _prefetchOnline(_index);
       await _applyMode();
       if (generation != _generation) return;
@@ -1767,6 +1837,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       }
       if (generation != _generation) return;
       await _player.seek(Duration.zero, index: i);
+      _lastQueueBuildAt = DateTime.now();
       _resetSustainAnchor();
       _prefetchOnline(i);
       _persistSoon();

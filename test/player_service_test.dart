@@ -368,4 +368,40 @@ void main() {
       );
     });
   });
+
+  group('在线切本地索引不串线', () {
+    bool stale({
+      PlayMode mode = PlayMode.sequential,
+      int current = 7,
+      int event = 0,
+      bool nextUserTapped = false,
+      Duration sinceBuild = const Duration(seconds: 1),
+    }) => PlayerService.isStaleIndexEvent(
+      mode: mode,
+      current: current,
+      event: event,
+      length: 20,
+      nextUserTapped: nextUserTapped,
+      sinceBuild: sinceBuild,
+    );
+
+    test('切本地点任意首后报第一首是陈旧事件，忽略', () {
+      // 在线播着切本地点第 8 首，建队列后引擎残留事件
+      // 报 0：不能把点播索引改回第一首。
+      expect(stale(), isTrue);
+      expect(stale(current: 1), isTrue);
+      expect(stale(current: 19), isTrue);
+    });
+
+    test('自然推进到下一首不是陈旧事件', () {
+      expect(stale(event: 8), isFalse);
+      expect(stale(mode: PlayMode.repeatAll, current: 19, event: 0), isFalse);
+    });
+
+    test('手动切歌落点与窗口外事件不拦截', () {
+      expect(stale(nextUserTapped: true), isFalse);
+      expect(stale(sinceBuild: const Duration(seconds: 16)), isFalse);
+      expect(stale(mode: PlayMode.shuffle), isFalse);
+    });
+  });
 }
