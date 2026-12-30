@@ -442,6 +442,10 @@ class QTokens {
   static const dockRadius = 26.0;
   static const dockBottomMargin = 12.0;
 
+  /// 一体卡左右边距：底栏定位与播放页展开/收回终态矩形共用，
+  /// 收回落位边缘与底栏严丝合缝，不两处各写一份。
+  static const dockHorizontalMargin = 12.0;
+
   /// 胶囊进度分割带总高（线粗 4，上下留白），在播放行底部。
   static const dockDividerHeight = 9.0;
 
@@ -1890,9 +1894,9 @@ class QFloatingNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onChanged;
 
-  /// 播放行染色：播放页收回时先染成与播放页衔接的颜色，
-  /// 透明度由调用方逐帧驱动（收回后半程开始向原色渐变、
-  /// 落位后长尾收完），这里直接应用，不再叠一层快切动画。
+  /// 整卡染色：播放页收回前先给底栏着上衔接色（mock A），
+  /// 落位后长尾退回原色；透明度由调用方逐帧驱动，这里
+  /// 直接应用，不再叠一层快切动画。
   final Color? headerTint;
 
   /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
@@ -1926,50 +1930,49 @@ class QFloatingNav extends StatelessWidget {
           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
           child: ColoredBox(
             color: t.card.withValues(alpha: t.dark ? 0.72 : 0.78),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            child: Stack(
               children: [
-                if (header != null)
-                  Container(
-                    decoration: BoxDecoration(
-                      color: headerTint ?? Colors.transparent,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(QTokens.dockRadius),
+                // 整卡染色层：收回落位前底栏已着衔接色，
+                // 与缩回整页同色交接，落位后长尾退回。
+                if (headerTint != null)
+                  Positioned.fill(child: ColoredBox(color: headerTint!)),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ?header,
+                    // 底栏直接套标签栏 QElasticTabs，同一套运动。
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: QElasticTabs(
+                        labels: [for (final item in _items) item.$2],
+                        index: index,
+                        onChanged: onChanged,
+                        capsuleColor: t.accentSoft,
+                        height: QTokens.dockTabHeight,
+                        capsuleVerticalInset: 7,
+                        itemBuilder: (context, i, selected) => Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              _items[i].$1,
+                              size: 23,
+                              color: selected ? t.primary : t.muted,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _items[i].$2,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.15,
+                                fontWeight: FontWeight.w800,
+                                color: selected ? t.primary : t.muted,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    child: header,
-                  ),
-                // 底栏直接套标签栏 QElasticTabs，同一套运动。
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: QElasticTabs(
-                    labels: [for (final item in _items) item.$2],
-                    index: index,
-                    onChanged: onChanged,
-                    capsuleColor: t.accentSoft,
-                    height: QTokens.dockTabHeight,
-                    capsuleVerticalInset: 7,
-                    itemBuilder: (context, i, selected) => Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          _items[i].$1,
-                          size: 23,
-                          color: selected ? t.primary : t.muted,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _items[i].$2,
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.15,
-                            fontWeight: FontWeight.w800,
-                            color: selected ? t.primary : t.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  ],
                 ),
               ],
             ),

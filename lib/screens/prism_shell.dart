@@ -315,8 +315,8 @@ class _PrismShellState extends State<PrismShell>
                 return AnimatedPositioned(
                   duration: const Duration(milliseconds: 260),
                   curve: Curves.easeOutCubic,
-                  left: 12,
-                  right: 12,
+                  left: QTokens.dockHorizontalMargin,
+                  right: QTokens.dockHorizontalMargin,
                   bottom: searching
                       ? QTokens.dockBottomMargin - sink
                       : MediaQuery.paddingOf(context).bottom +
@@ -398,8 +398,8 @@ class _PrismShellState extends State<PrismShell>
                     angle = -0.06 * (1 - k);
                   }
                   return Positioned(
-                    left: 12,
-                    right: 12,
+                    left: QTokens.dockHorizontalMargin,
+                    right: QTokens.dockHorizontalMargin,
                     bottom:
                         MediaQuery.paddingOf(context).bottom +
                         QTokens.dockBottomMargin +
@@ -549,8 +549,11 @@ final _dockHeaderTint = ValueNotifier<_DockTint>((
   restoring: false,
 ));
 
-/// 染色恢复长尾：落位后剩余透明度用 750ms easeOutCubic 慢慢
-/// 收完，不在落位瞬间切回原色（此前 420ms 快切像闪烁）。
+/// 染色恢复长尾：落位时染色仍满格（与收回矩形颜色连续），
+/// 落位后用 900ms easeOutCubic 慢慢收完，不在落位瞬间切回
+/// 原色。此前收回后半程先把染色淡到 0.25，但那时不透明的
+/// 收回矩形正盖着播放行，淡变全程看不见，落位矩形一撤、
+/// 露出的已是淡掉的底栏，颜色像突然消失。
 class _DockTintedNav extends StatefulWidget {
   const _DockTintedNav({required this.builder});
   final Widget Function(BuildContext context, Color? tint) builder;
@@ -562,7 +565,7 @@ class _DockTintedNavState extends State<_DockTintedNav>
     with SingleTickerProviderStateMixin {
   late final _restore = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 750),
+    duration: const Duration(milliseconds: 900),
   );
   double _restoreFrom = 0;
 
@@ -656,20 +659,6 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
         );
       }
     });
-    curved.addListener(_onTick);
-  }
-
-  void _onTick() {
-    // 收回后半程（v 0.5→0）染色透明度 1→0.25 向原色渐变，
-    // 落位时已接近原色，剩余交给 750ms 长尾收完，全程无跳变。
-    if (widget.animation.status != AnimationStatus.reverse) return;
-    final v = curved.value.clamp(0.0, 1.0);
-    final opacity = v >= 0.5 ? 1.0 : 0.25 + 0.75 * (v / 0.5);
-    _dockHeaderTint.value = (
-      color: _playerDockTintColor(context),
-      opacity: opacity,
-      restoring: false,
-    );
   }
 
   void _onStatus(AnimationStatus status) {
@@ -680,10 +669,10 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
         restoring: false,
       );
     } else if (status == AnimationStatus.dismissed) {
-      // 落位时已渐变到 0.25，剩余长尾柔和恢复原色。
+      // 落位时染色满格与收回矩形同色衔接，再长尾柔和恢复。
       _dockHeaderTint.value = (
         color: _playerDockTintColor(context),
-        opacity: 0.25,
+        opacity: 1,
         restoring: true,
       );
     } else if (status == AnimationStatus.completed) {
@@ -694,7 +683,6 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
 
   @override
   void dispose() {
-    curved.removeListener(_onTick);
     widget.animation.removeStatusListener(_onStatus);
     curved.dispose();
     super.dispose();
@@ -714,41 +702,50 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
       animation: curved,
       builder: (context, child) {
         final v = curved.value.clamp(0.0, 1.0);
-        // 整页覆盖顶部：裁切矩形从简约播放器长满全屏，
+        // 整页覆盖顶部：裁切矩形从一体底栏整卡长满全屏，
         // 页内整体缩放上移；封面另有 Hero 从简约播放器
-        // 左侧飞到中央放大。收回整页反向收回。
+        // 左侧飞到中央放大。收回整页反向收回。终态矩形与
+        // 底栏整卡同宽高、同边距、同圆角（QTokens 单源），
+        // 此前只收回播放行高、底边圆角悬在选项卡行上方，
+        // 落位边缘与底栏尺寸对不上、尺寸跳变。
         final from = Rect.fromLTWH(
-          12,
+          QTokens.dockHorizontalMargin,
           miniTop,
-          size.width - 24,
-          QTokens.dockPlayHeight,
+          size.width - QTokens.dockHorizontalMargin * 2,
+          QTokens.dockCardHeightPlaying,
         );
         final rect = Rect.lerp(from, Offset.zero & size, v)!;
         return Stack(
           children: [
             Positioned.fromRect(
               rect: rect,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(
-                  QTokens.dockRadius * (1 - v),
-                ),
-                // 底色填满裁切矩形：页内缩放留下的边角空隙
-                // 不再透出底栏的蓝色选中胶囊残留。
-                child: ColoredBox(
-                  color: QTokens.of(context).page,
-                  child: OverflowBox(
-                    alignment: Alignment.bottomCenter,
-                    minWidth: size.width,
-                    maxWidth: size.width,
-                    minHeight: size.height,
-                    maxHeight: size.height,
-                    child: SizedBox(
-                      width: size.width,
-                      height: size.height,
-                      child: Transform.scale(
-                        scale: 0.92 + 0.08 * v,
-                        alignment: Alignment.bottomCenter,
-                        child: child,
+              // 末段交叉淡出：矩形缩到接近整卡时渐隐，露出
+              // 已染成衔接色的底栏，落位撤矩形无颜色跳变；
+              // 展开起步同理渐入。封面 Hero 独立飞行不受影响。
+              child: Opacity(
+                opacity: (v / 0.18).clamp(0.0, 1.0),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    QTokens.dockRadius * (1 - v),
+                  ),
+                  // 底色填满裁切矩形：页内缩放留下的边角空隙
+                  // 不再透出底栏的蓝色选中胶囊残留。
+                  child: ColoredBox(
+                    color: QTokens.of(context).page,
+                    child: OverflowBox(
+                      alignment: Alignment.bottomCenter,
+                      minWidth: size.width,
+                      maxWidth: size.width,
+                      minHeight: size.height,
+                      maxHeight: size.height,
+                      child: SizedBox(
+                        width: size.width,
+                        height: size.height,
+                        child: Transform.scale(
+                          scale: 0.92 + 0.08 * v,
+                          alignment: Alignment.bottomCenter,
+                          child: child,
+                        ),
                       ),
                     ),
                   ),
