@@ -114,11 +114,11 @@ class PluginHost {
       AppLog.warn('online http blocked host=${uri.host}');
       throw const OnlineException('音源请求被拦截：不允许访问本地网络');
     }
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..userAgent =
-          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
-          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+    // 共享连接池：落雪源后端 TLS 握手实测可达十余秒，
+    // 每请求新建连接等于每次解析都重付握手，令牌+取链
+    // 两趟就顶穿调用超时。复用连接后同域名后续请求
+    // 只剩服务端响应时间。空闲 60s 后由系统回收。
+    final client = _sharedClient;
     try {
       final request = await client.openUrl(method, uri);
       final headers = req['headers'];
@@ -171,9 +171,16 @@ class PluginHost {
         'dataBase64': base64Encode(bytes),
       };
     } finally {
-      client.close(force: true);
+      // 不关共享连接池：关掉就失去 keepalive 复用。
     }
   }
+
+  static final HttpClient _sharedClient = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 15)
+    ..idleTimeout = const Duration(seconds: 60)
+    ..userAgent =
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+        '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
 
   static bool isPrivateHost(String host) {
     final h = host.toLowerCase();

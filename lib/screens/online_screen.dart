@@ -72,6 +72,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   @override
   void initState() {
     super.initState();
+    OnlineService.prewarmLx();
     OnlineService.sourcesNotifier.addListener(_sourcesChanged);
     _loadHome();
   }

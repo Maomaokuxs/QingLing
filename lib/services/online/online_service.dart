@@ -52,6 +52,17 @@ class OnlineService {
 
   static Future<void> load() => _store.load();
 
+  /// 预热已启用落雪源运行时（进在线页/导入后调用）：
+  /// 脚本加载与令牌预取后台完成，点播解析不用冷等。
+  static void prewarmLx() {
+    for (final meta in enabledLxSources) {
+      _lxPool
+          .obtain(meta, () => _store.readCode(meta.id))
+          .then((runtime) => runtime.prewarm())
+          .catchError((_) {});
+    }
+  }
+
   /// 导入音源插件文件：自动识别 MusicFree / 落雪源，
   /// 探针验证后落盘进索引。失败抛 [OnlineException]，
   /// 不留半成品。本体不内置、不推荐任何具体音源。
@@ -338,7 +349,8 @@ class OnlineService {
     // 逐个试已启用且声明了该平台的落雪源；全失败再回退
     // 曲库插件自身 getMediaSource。日志记解析走了哪条路，
     // 不记 URL 本身。
-    final lxUrl = await _resolveViaLx(song, online);
+    final lx = await _resolveViaLx(song, online);
+    final lxUrl = lx.url;
     if (lxUrl != null) {
       song.onlineUrl = lxUrl;
       song.onlineHeaders = null;
@@ -356,7 +368,11 @@ class OnlineService {
           '落雪源才能播放，当前只能搜索',
         );
       }
-      throw OnlineException('落雪源没能解析这首$label歌曲的播放地址，请稍后再试');
+      final detail = lx.error;
+      throw OnlineException(
+        '落雪源没能解析这首$label歌曲的播放地址，请稍后再试'
+        '${detail == null || detail.isEmpty ? '' : '（$detail）'}',
+      );
     }
     final raw = await _call(song.sourceId!, 'getMediaSource', [
       online.raw,
@@ -383,18 +399,23 @@ class OnlineService {
     return (url: url, headers: headers);
   }
 
-  /// 落雪解析：成功返回校验过的 http(s) URL，推断不出平台/
-  /// 无匹配落雪源/全部失败返回 null（调用方回退曲库插件）。
-  static Future<String?> _resolveViaLx(SongFile song, OnlineSong online) async {
+  /// 落雪解析：成功返回校验过的 http(s) URL；推断不出平台/
+  /// 无匹配落雪源/全部失败返回 url 为 null 并带最后一个
+  /// 失败原因（调用方回退曲库插件或把原因透传给用户，
+  /// 不吞成一句笼统提示）。
+  static Future<({String? url, String? error})> _resolveViaLx(
+    SongFile song,
+    OnlineSong online,
+  ) async {
     final lxPlatform = inferLxPlatform(
       sourceName: song.sourceName ?? online.sourceName,
       raw: online.raw,
     );
-    if (lxPlatform == null) return null;
+    if (lxPlatform == null) return (url: null, error: null);
     final candidates = enabledLxSources
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
-    if (candidates.isEmpty) return null;
+    if (candidates.isEmpty) return (url: null, error: null);
     final musicInfo = buildLxMusicInfo(
       lxPlatform: lxPlatform,
       onlineId: online.onlineId,
@@ -405,6 +426,7 @@ class OnlineService {
       durationMs: online.durationMs,
       raw: online.raw,
     );
+    String? lastError;
     for (final meta in candidates) {
       final quality = pickLxQuality(meta.lxSources[lxPlatform] ?? const []);
       try {
@@ -421,6 +443,7 @@ class OnlineService {
         // 但最终都过同一道 http(s)/长度校验。
         final url = validateLxMusicUrl(result is Map ? result['url'] : result);
         if (url == null) {
+          lastError = '音源返回的播放地址不正确';
           AppLog.warn(
             'online resolve lx invalid url source=${meta.platform} '
             'lxPlatform=$lxPlatform',
@@ -431,8 +454,12 @@ class OnlineService {
           'online resolve via lx source=${meta.platform} '
           'lxPlatform=$lxPlatform quality=$quality',
         );
-        return url;
+        return (url: url, error: null);
       } catch (e) {
+        lastError = e is OnlineException ? e.message : '$e';
+        if (lastError.length > 80) {
+          lastError = '${lastError.substring(0, 80)}…';
+        }
         AppLog.warn(
           'online resolve lx failed source=${meta.platform} '
           'lxPlatform=$lxPlatform',
@@ -440,7 +467,7 @@ class OnlineService {
         );
       }
     }
-    return null;
+    return (url: null, error: lastError);
   }
 
   /// 在线歌词：内置平台歌走平台歌词接口，插件歌走

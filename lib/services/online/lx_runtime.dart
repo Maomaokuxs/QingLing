@@ -29,7 +29,10 @@ class LxRuntime {
   // 星海等落雪源首次解析要先拉配置/探活，实测约 12s，
   // 12s 上限会把首次点播判超时；放宽到 30s，
   // 超时仍销毁 runtime 下次重建，不无限等。
-  static const callTimeout = Duration(seconds: 30);
+  // 冷启动链：脚本加载后先取令牌再取链，后端 TLS 慢时
+  // 两趟可达三十余秒；连接池复用+预热后常态数秒，
+  // 上限放宽到 45s 兜冷启动，不无限等。
+  static const callTimeout = Duration(seconds: 45);
 
   /// 探针：临时 runtime 加载脚本，等它 send(inited)。
   /// 未 inited / 没注册 request 处理 / 代码报错都抛
@@ -221,6 +224,20 @@ class LxRuntime {
       _initedWaited = false;
       throw OnlineException('落雪源「${meta.platform}」响应超时');
     }
+  }
+
+  /// 预热：提前加载脚本并等初始化，让脚本的令牌预取
+  /// 在用户搜索期间后台完成，点播时不用冷等。
+  /// 失败静默：真解析时还会走完整链并明确报错。
+  Future<void> prewarm() async {
+    if (_disposed) return;
+    try {
+      final runtime = await _ensureRuntime();
+      if (!_initedReady && !_initedWaited) {
+        _initedWaited = true;
+        await _waitInited(runtime);
+      }
+    } catch (_) {}
   }
 
   void dispose() {
