@@ -19,6 +19,16 @@ class PlaylistEntry {
   final int durationMs;
   final String extension;
 
+  // 在线歌快照（本地歌全空）：path 是 online:// 键，
+  // rawJson 是插件媒体项整项，播放时还原交给音源解析。
+  final String? sourceId;
+  final String? sourceName;
+  final String? onlineId;
+  final String? artworkUrl;
+  final String? rawJson;
+
+  bool get isOnline => sourceId != null && sourceId!.isNotEmpty;
+
   const PlaylistEntry({
     required this.path,
     this.title = '',
@@ -27,6 +37,11 @@ class PlaylistEntry {
     this.displayName = '',
     this.durationMs = 0,
     this.extension = '',
+    this.sourceId,
+    this.sourceName,
+    this.onlineId,
+    this.artworkUrl,
+    this.rawJson,
   });
 
   factory PlaylistEntry.fromSong(SongFile s) => PlaylistEntry(
@@ -37,6 +52,11 @@ class PlaylistEntry {
     displayName: s.displayName,
     durationMs: s.durationMs,
     extension: s.extension,
+    sourceId: s.sourceId,
+    sourceName: s.sourceName,
+    onlineId: s.onlineId,
+    artworkUrl: s.artworkUrl,
+    rawJson: s.rawJson,
   );
 
   String get displayTitle {
@@ -60,6 +80,11 @@ class PlaylistEntry {
     durationMs: durationMs,
     sizeBytes: 0,
     extension: extension,
+    sourceId: sourceId,
+    sourceName: sourceName,
+    onlineId: onlineId,
+    artworkUrl: artworkUrl,
+    rawJson: rawJson,
   );
 
   Map<String, dynamic> toJson() => {
@@ -70,6 +95,14 @@ class PlaylistEntry {
     'displayName': displayName,
     'durationMs': durationMs,
     'extension': extension,
+    // 在线字段只在在线歌写出，旧备份/旧版本双向兼容。
+    if (isOnline) ...{
+      'sourceId': sourceId,
+      'sourceName': sourceName,
+      'onlineId': onlineId,
+      'artworkUrl': artworkUrl,
+      'rawJson': rawJson,
+    },
   };
 
   /// 路径缺失/类型不对直接抛，备份导入靠它整份拒绝坏数据；
@@ -80,6 +113,7 @@ class PlaylistEntry {
       throw const FormatException('playlist entry missing path');
     }
     String str(String k) => j[k] is String ? j[k] as String : '';
+    String? opt(String k) => j[k] is String ? j[k] as String : null;
     return PlaylistEntry(
       path: path,
       title: str('title'),
@@ -88,6 +122,11 @@ class PlaylistEntry {
       displayName: str('displayName'),
       durationMs: j['durationMs'] is int ? j['durationMs'] as int : 0,
       extension: str('extension'),
+      sourceId: opt('sourceId'),
+      sourceName: opt('sourceName'),
+      onlineId: opt('onlineId'),
+      artworkUrl: opt('artworkUrl'),
+      rawJson: opt('rawJson'),
     );
   }
 }

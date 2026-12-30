@@ -207,7 +207,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   ) {
     final inLibrary = library[entry.path];
     if (inLibrary != null) return (song: inLibrary, missing: false);
-    if (File(entry.path).existsSync()) {
+    if (entry.isOnline || File(entry.path).existsSync()) {
       return (song: entry.toSongFile(), missing: false);
     }
     // 曲库为空可能只是还没扫完，不判失效、不给清理，免得误删收藏。
