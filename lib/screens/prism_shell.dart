@@ -4294,7 +4294,7 @@ class _QDockPlayRowState extends State<QDockPlayRow>
   /// 波浪流动相位：只在解析/换源中转动，停下不耗电。
   late final AnimationController _wave = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 900),
+    duration: const Duration(milliseconds: 3000),
   );
 
   @override
@@ -4634,7 +4634,7 @@ class _QDockPlayRowState extends State<QDockPlayRow>
 }
 
 /// 换源波浪进度条（样式 A 整条波浪流动）：整条约
-/// [peaks] 个波峰，比加密版 mock 的约 9 个再密一档；
+/// [peaks] 个波峰、3 秒走一个波长（等比例 mock C 档）；
 /// 振幅压在分割带高度内，线宽 3 不糊成锯齿。相位
 /// 0~1 对应波形右移一个波长，循环无缝。
 class _WaveProgressPainter extends CustomPainter {
@@ -4643,7 +4643,7 @@ class _WaveProgressPainter extends CustomPainter {
   final Color color;
   final double phase;
 
-  static const peaks = 14;
+  static const peaks = 6;
   static const amplitude = 2.3;
 
   @override
