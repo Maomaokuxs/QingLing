@@ -139,28 +139,52 @@ class Playlist {
   final DateTime createdAt;
   final List<PlaylistEntry> entries;
 
+  /// 歌单封面 URL（在线歌单加入主页时落盘）：主页边栏
+  /// 优先用它，加载失败回退借首曲封面。本地自建歌单
+  /// 为空，封面借歌单内第一首有封面的歌。
+  final String? artworkUrl;
+
   const Playlist({
     required this.id,
     required this.name,
     required this.createdAt,
     this.entries = const [],
+    this.artworkUrl,
   });
+
+  /// 有效封面 URL：歌单自身封面优先，缺失时借第一首
+  /// 有封面 URL 的歌（旧歌单自愈补封面的来源）。
+  String? get effectiveArtworkUrl {
+    final own = artworkUrl;
+    if (own != null && own.isNotEmpty) return own;
+    for (final e in entries) {
+      final url = e.artworkUrl;
+      if (url != null && url.isNotEmpty) return url;
+    }
+    return null;
+  }
 
   bool get isFavorites => id == PlaylistService.favoritesId;
 
   bool contains(String path) => entries.any((e) => e.path == path);
 
-  Playlist copyWith({String? name, List<PlaylistEntry>? entries}) => Playlist(
+  Playlist copyWith({
+    String? name,
+    List<PlaylistEntry>? entries,
+    String? artworkUrl,
+  }) => Playlist(
     id: id,
     name: name ?? this.name,
     createdAt: createdAt,
     entries: entries ?? this.entries,
+    artworkUrl: artworkUrl ?? this.artworkUrl,
   );
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
     'createdAt': createdAt.toIso8601String(),
+    if (artworkUrl != null && artworkUrl!.isNotEmpty) 'artworkUrl': artworkUrl,
     'entries': entries.map((e) => e.toJson()).toList(),
   };
 
@@ -205,6 +229,10 @@ class Playlist {
           DateTime.tryParse(j['createdAt'] as String? ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
       entries: entries,
+      artworkUrl:
+          j['artworkUrl'] is String && (j['artworkUrl'] as String).isNotEmpty
+          ? j['artworkUrl'] as String
+          : null,
     );
   }
 }
@@ -331,7 +359,8 @@ class PlaylistService {
   }
 
   /// 新建歌单，名字为空返回 null。同名允许（靠 id 区分）。
-  static Future<Playlist?> create(String name) async {
+  /// [artworkUrl] 在线歌单加入主页时传歌单封面一并落盘。
+  static Future<Playlist?> create(String name, {String? artworkUrl}) async {
     final clean = _cleanName(name);
     if (clean == null) return null;
     final now = DateTime.now();
@@ -339,6 +368,9 @@ class PlaylistService {
       id: 'pl_${now.microsecondsSinceEpoch}',
       name: clean,
       createdAt: now,
+      artworkUrl: artworkUrl != null && artworkUrl.isNotEmpty
+          ? artworkUrl
+          : null,
     );
     playlists.value = [...playlists.value, created];
     await _save();
@@ -353,6 +385,31 @@ class PlaylistService {
     if (target.name == clean) return false;
     await _replace(target.copyWith(name: clean));
     return true;
+  }
+
+  /// 补/更新歌单封面 URL 并落盘（在线歌单加入/同步时
+  /// 用歌单封面，旧歌单自愈时借首曲封面）。空 URL 或
+  /// 与现有相同不写。返回是否写了。
+  static Future<bool> setArtworkUrl(String id, String? artworkUrl) async {
+    final target = byId(id);
+    if (target == null || artworkUrl == null || artworkUrl.isEmpty) {
+      return false;
+    }
+    if (target.artworkUrl == artworkUrl) return false;
+    await _replace(target.copyWith(artworkUrl: artworkUrl));
+    return true;
+  }
+
+  /// 旧歌单自愈补封面：自身没封面但歌里有封面 URL 时
+  /// 借第一首的落盘，打开边栏/歌单时调用。已有封面
+  /// 或无可借封面不写。返回是否补了。
+  static Future<bool> healArtworkUrl(String id) async {
+    final target = byId(id);
+    if (target == null) return false;
+    if (target.artworkUrl != null && target.artworkUrl!.isNotEmpty) {
+      return false;
+    }
+    return setArtworkUrl(id, target.effectiveArtworkUrl);
   }
 
   /// 删除歌单；我喜欢不可删。返回是否删了。

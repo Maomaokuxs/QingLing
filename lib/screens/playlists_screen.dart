@@ -83,9 +83,16 @@ class PlaylistsScreen extends StatelessWidget {
                   children: [
                     for (final p in playlists)
                       QRow(
-                        leading: QIconTile(
-                          p.isFavorites ? QIcons.heart : QIcons.playlist,
-                        ),
+                        // 在线歌单显示落盘封面（缺失借首曲），
+                        // 本地歌单无封面 URL 时保持图标块。
+                        leading: p.effectiveArtworkUrl != null
+                            ? QArtworkCover(
+                                artworkUrl: p.effectiveArtworkUrl,
+                                size: 44,
+                              )
+                            : QIconTile(
+                                p.isFavorites ? QIcons.heart : QIcons.playlist,
+                              ),
                         title: p.name,
                         subtitle: '${p.entries.length} 首',
                         trailing: Row(
@@ -188,6 +195,8 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   void initState() {
     super.initState();
     widget.coordinator.addListener(_changed);
+    // 打开旧歌单自愈补封面：借首曲封面 URL 落盘。
+    PlaylistService.healArtworkUrl(widget.playlistId);
   }
 
   @override
