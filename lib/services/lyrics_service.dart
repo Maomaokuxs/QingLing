@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import '../models/song_file.dart';
 import 'app_log.dart';
 import 'native_channels.dart';
@@ -30,6 +34,46 @@ class LyricLine {
   final Duration? end;
 
   bool get hasWords => words.isNotEmpty;
+}
+
+/// lyricInfo 规范序列化（limczhh/LyricInfo）：媒体会话 extras
+/// 里放 JSON 字符串，HyperLyric 等读它上超级岛。lyric 只放原文
+/// 逐行 LRC，rawLyric 放逐字增强，subs 整体进 translation；
+/// 可选字段非空才写，无带时间戳歌词返回 null（不写该字段）。
+String? buildLyricInfoJson(SongFile song, List<LyricLine> lines) {
+  String stamp(Duration d) {
+    final ms = d.inMilliseconds;
+    final m = (ms ~/ 60000).toString().padLeft(2, '0');
+    final sec = ((ms % 60000) ~/ 1000).toString().padLeft(2, '0');
+    final milli = (ms % 1000).toString().padLeft(3, '0');
+    return '$m:$sec.$milli';
+  }
+
+  final timed = [
+    for (final l in lines)
+      if (l.time != null && l.text.trim().isNotEmpty) l,
+  ];
+  if (timed.isEmpty) return null;
+  final lyric = timed.map((l) => '[${stamp(l.time!)}]${l.text}').join('\n');
+  final rawLines = [
+    for (final l in timed)
+      if (l.hasWords)
+        '[${stamp(l.time!)}]${l.words.map((w) => '<${stamp(w.time)}>${w.text}').join()}',
+  ];
+  final translationLines = [
+    for (final l in timed)
+      for (final sub in l.subs)
+        if (sub.trim().isNotEmpty) '[${stamp(l.time!)}]$sub',
+  ];
+  return jsonEncode({
+    'songName': song.title.isEmpty ? song.displayName : song.title,
+    if (song.artist.isNotEmpty) 'artist': song.artist,
+    if (song.album.isNotEmpty) 'album': song.album,
+    'songId': sha1.convert(utf8.encode(song.path)).toString(),
+    'lyric': lyric,
+    if (rawLines.isNotEmpty) 'rawLyric': rawLines.join('\n'),
+    if (translationLines.isNotEmpty) 'translation': translationLines.join('\n'),
+  });
 }
 
 /// 歌词获取与解析：同目录歌词文件优先（.ttml/.yrc/.lrc/.ass/.srt

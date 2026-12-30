@@ -15,7 +15,7 @@ void main() {
   // 开关名 → (notifier, prefs 键, 非默认值)
   final switches = <String, (dynamic, String, bool)>{
     '指纹匹配': (SettingsService.fingerprintEnabledNotifier, 'fingerprint_enabled', false),
-    '组内版本细分': (SettingsService.crossLingualEnabledNotifier, 'crosslingual_enabled', true),
+    '组内版本细分': (SettingsService.crossLingualEnabledNotifier, 'crosslingual_enabled', false),
     '短音频': (SettingsService.includeShortSongsNotifier, 'include_short_songs', true),
     '假无损': (SettingsService.spectralEnabledNotifier, 'spectral_enabled', true),
     '自动扫描': (SettingsService.autoScanNotifier, 'auto_scan', true),

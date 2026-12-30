@@ -85,6 +85,44 @@ class QIcons {
   static const dragHandle = MingCuteRegularConst.rows_3;
 }
 
+/// 顺序播放图标：两根平行同向（向右）箭头，自绘与通知栏
+/// ic_stat_mode_sequential 同形。上下箭头留足间隙、箭头头
+/// 不碰另一根，头不大、小尺寸下清晰不糊。
+class QSequentialIcon extends StatelessWidget {
+  const QSequentialIcon({super.key, required this.size, required this.color});
+  final double size;
+  final Color color;
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _SequentialPainter(color));
+}
+
+class _SequentialPainter extends CustomPainter {
+  const _SequentialPainter(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final k = size.width / 24;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 * k
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (final y in [8.0, 16.0]) {
+      canvas.drawLine(Offset(4 * k, y * k), Offset(16.5 * k, y * k), paint);
+      final head = Path()
+        ..moveTo(13.8 * k, (y - 2.6) * k)
+        ..lineTo(17.4 * k, y * k)
+        ..lineTo(13.8 * k, (y + 2.6) * k);
+      canvas.drawPath(head, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SequentialPainter old) => old.color != color;
+}
+
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
 /// ui-mock/flclash-motion-optimized.html。
 /// 白色表面 + 单一摄取高亮色：accent 为当前高亮色，
@@ -154,8 +192,19 @@ class DirectionLockedHorizontalDragGestureRecognizer
 /// 无底色、只膨大加暗灰阴影显眼但不夸张；不跟手拖动，页面静态不变。
 /// QRow、重复组行、曲库行共用。
 class QPress extends StatefulWidget {
-  const QPress({super.key, required this.child});
+  const QPress({
+    super.key,
+    required this.child,
+    this.scale = pressScale,
+    this.shadow = true,
+  });
   final Widget child;
+
+  /// 按住放大倍数；菜单等贴边容器里调小，避免行缘贴到容器边缘。
+  final double scale;
+
+  /// 是否绘边缘阴影；贴边容器里阴影会被裁切挤成细线，关掉。
+  final bool shadow;
 
   /// 按住时目标放大倍数。
   static const pressScale = 1.04;
@@ -213,11 +262,11 @@ class _QPressState extends State<QPress> with SingleTickerProviderStateMixin {
           final v = _c.value;
           final glow = v.clamp(0.0, 1.0);
           return Transform.scale(
-            scale: 1 + (QPress.pressScale - 1) * v,
+            scale: 1 + (widget.scale - 1) * v,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                if (glow > 0.01)
+                if (widget.shadow && glow > 0.01)
                   Positioned.fill(
                     child: IgnorePointer(
                       // 按键本身透明，BoxShadow 的模糊会透进内部成一层
@@ -312,8 +361,41 @@ class _QPressShadowPainter extends CustomPainter {
 }
 
 class QTokens {
-  const QTokens._(this.dark);
+  const QTokens._(
+    this.dark, {
+    this.primaryOverride,
+    this.primaryTextOverride,
+    this.pageOverride,
+    this.cardOverride,
+    this.textOverride,
+    this.mutedOverride,
+  });
   final bool dark;
+
+  /// 局部跟色覆盖（播放页流光开时按封面色注入），空则走主题色。
+  final Color? primaryOverride;
+  final Color? primaryTextOverride;
+  final Color? pageOverride;
+  final Color? cardOverride;
+  final Color? textOverride;
+  final Color? mutedOverride;
+
+  QTokens tinted({
+    Color? primary,
+    Color? primaryText,
+    Color? page,
+    Color? card,
+    Color? text,
+    Color? muted,
+  }) => QTokens._(
+    dark,
+    primaryOverride: primary,
+    primaryTextOverride: primaryText,
+    pageOverride: page,
+    cardOverride: card,
+    textOverride: text,
+    mutedOverride: muted,
+  );
   factory QTokens.forBrightness(bool dark) => QTokens._(dark);
   static QTokens of(BuildContext context) => QTokens._(
     prism.Theme.of(context).colorScheme.brightness == Brightness.dark,
@@ -339,12 +421,19 @@ class QTokens {
     Color(0xFF0097A7),
   ];
 
-  Color get primary => dark ? accentDark : accent;
-  Color get primaryText => Colors.white;
-  Color get page => dark ? const Color(0xFF101114) : const Color(0xFFF5F6F8);
-  Color get card => dark ? const Color(0xFF1C1E22) : Colors.white;
-  Color get text => dark ? const Color(0xFFF2F3F5) : const Color(0xFF15181C);
-  Color get muted => dark ? const Color(0xFF9AA3AD) : const Color(0xFF7B8490);
+  Color get primary => primaryOverride ?? (dark ? accentDark : accent);
+  Color get primaryText => primaryTextOverride ?? Colors.white;
+  Color get page =>
+      pageOverride ??
+      (dark ? const Color(0xFF101114) : const Color(0xFFF5F6F8));
+  Color get card =>
+      cardOverride ?? (dark ? const Color(0xFF1C1E22) : Colors.white);
+  Color get text =>
+      textOverride ??
+      (dark ? const Color(0xFFF2F3F5) : const Color(0xFF15181C));
+  Color get muted =>
+      mutedOverride ??
+      (dark ? const Color(0xFF9AA3AD) : const Color(0xFF7B8490));
   Color get section => muted;
 
   /// 高亮色 12% / 6% 混入表面（mock --accent-soft / --accent-softer）。
@@ -392,6 +481,10 @@ class QTokens {
   /// 这里推导，改高度只改这一处。
   static const dockRadius = 26.0;
   static const dockBottomMargin = 12.0;
+
+  /// 一体卡左右边距：底栏定位与播放页展开/收回终态矩形共用，
+  /// 收回落位边缘与底栏严丝合缝，不两处各写一份。
+  static const dockHorizontalMargin = 12.0;
 
   /// 胶囊进度分割带总高（线粗 4，上下留白），在播放行底部。
   static const dockDividerHeight = 9.0;
@@ -1836,9 +1929,15 @@ class QFloatingNav extends StatelessWidget {
     required this.index,
     required this.onChanged,
     this.header,
+    this.headerTint,
   });
   final int index;
   final ValueChanged<int> onChanged;
+
+  /// 整卡染色：播放页收回前先给底栏着上衔接色（mock A），
+  /// 落位后长尾退回原色；透明度由调用方逐帧驱动，这里
+  /// 直接应用，不再叠一层快切动画。
+  final Color? headerTint;
 
   /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
   /// 无播放时传占位播放行。
@@ -1871,41 +1970,49 @@ class QFloatingNav extends StatelessWidget {
           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
           child: ColoredBox(
             color: t.card.withValues(alpha: t.dark ? 0.72 : 0.78),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            child: Stack(
               children: [
-                ?header,
-                // 底栏直接套标签栏 QElasticTabs，同一套运动。
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: QElasticTabs(
-                    labels: [for (final item in _items) item.$2],
-                    index: index,
-                    onChanged: onChanged,
-                    capsuleColor: t.accentSoft,
-                    height: QTokens.dockTabHeight,
-                    capsuleVerticalInset: 7,
-                    itemBuilder: (context, i, selected) => Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          _items[i].$1,
-                          size: 23,
-                          color: selected ? t.primary : t.muted,
+                // 整卡染色层：收回落位前底栏已着衔接色，
+                // 与缩回整页同色交接，落位后长尾退回。
+                if (headerTint != null)
+                  Positioned.fill(child: ColoredBox(color: headerTint!)),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ?header,
+                    // 底栏直接套标签栏 QElasticTabs，同一套运动。
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: QElasticTabs(
+                        labels: [for (final item in _items) item.$2],
+                        index: index,
+                        onChanged: onChanged,
+                        capsuleColor: t.accentSoft,
+                        height: QTokens.dockTabHeight,
+                        capsuleVerticalInset: 7,
+                        itemBuilder: (context, i, selected) => Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              _items[i].$1,
+                              size: 23,
+                              color: selected ? t.primary : t.muted,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _items[i].$2,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.15,
+                                fontWeight: FontWeight.w800,
+                                color: selected ? t.primary : t.muted,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _items[i].$2,
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.15,
-                            fontWeight: FontWeight.w800,
-                            color: selected ? t.primary : t.muted,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
@@ -2100,82 +2207,92 @@ Future<T?> qShowMenu<T>(
             width: width,
             child: Material(
               color: Colors.transparent,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(QTokens.menuRadius),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Container(
-                    constraints: BoxConstraints(maxHeight: menuHeight),
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: t.card.withValues(alpha: t.dark ? 0.86 : 0.82),
-                      borderRadius: BorderRadius.circular(QTokens.menuRadius),
-                      border: Border.all(
-                        color: Colors.white.withValues(
-                          alpha: t.dark ? 0.12 : 0.7,
-                        ),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.16),
-                          blurRadius: 36,
-                          offset: const Offset(0, 14),
-                        ),
-                      ],
+              // 边框与阴影画在模糊裁切外层：此前边框在 BackdropFilter
+              // 内侧，与 ClipRRect 抗锯齿边缘叠加，右缘会出现竖向细线。
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(QTokens.menuRadius),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: t.dark ? 0.12 : 0.7),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.16),
+                      blurRadius: 36,
+                      offset: const Offset(0, 14),
                     ),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final e in items)
-                            QPress(
-                              child: InkWell(
-                                onTap: () =>
-                                    Navigator.pop(dialogContext, e.value),
-                                borderRadius: BorderRadius.circular(
-                                  QTokens.menuItemRadius,
-                                ),
-                                child: Container(
-                                  height: 48,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(QTokens.menuRadius),
+                  clipBehavior: Clip.antiAliasWithSaveLayer,
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      constraints: BoxConstraints(maxHeight: menuHeight),
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: t.card.withValues(alpha: t.dark ? 0.86 : 0.82),
+                        borderRadius: BorderRadius.circular(QTokens.menuRadius),
+                      ),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final e in items)
+                              // 菜单内边距只有 6：默认 1.04 放大会让行缘
+                              // 贴到菜单边缘、阴影被裁成竖线，故缩小且关阴影。
+                              QPress(
+                                scale: 1.02,
+                                shadow: false,
+                                child: InkWell(
+                                  onTap: () =>
+                                      Navigator.pop(dialogContext, e.value),
+                                  borderRadius: BorderRadius.circular(
+                                    QTokens.menuItemRadius,
                                   ),
-                                  decoration: BoxDecoration(
-                                    color: e.selected
-                                        ? t.accentSofter
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(
-                                      QTokens.menuItemRadius,
+                                  child: Container(
+                                    height: 48,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
                                     ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          e.label,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w800,
-                                            color: e.danger
-                                                ? t.danger
-                                                : e.selected
-                                                ? t.primary
-                                                : t.text,
+                                    decoration: BoxDecoration(
+                                      color: e.selected
+                                          ? t.accentSofter
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(
+                                        QTokens.menuItemRadius,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            e.label,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w800,
+                                              color: e.danger
+                                                  ? t.danger
+                                                  : e.selected
+                                                  ? t.primary
+                                                  : t.text,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      if (e.selected)
-                                        Icon(
-                                          QIcons.check,
-                                          size: 16,
-                                          color: t.primary,
-                                        ),
-                                    ],
+                                        if (e.selected)
+                                          Icon(
+                                            QIcons.check,
+                                            size: 16,
+                                            color: t.primary,
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),

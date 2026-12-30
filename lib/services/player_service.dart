@@ -15,6 +15,7 @@ import '../models/song_file.dart';
 import 'app_log.dart';
 import 'cache_service.dart';
 import 'loudness_service.dart';
+import 'lyrics_service.dart';
 import 'media_tags_service.dart';
 import 'settings_service.dart';
 
@@ -230,6 +231,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       unawaited(_requestFocus());
     }
   }
+
   List<SongFile> _queue = const [];
   int _index = -1;
   PlayMode _mode = PlayMode.sequential;
@@ -494,14 +496,22 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  MediaItem _mediaItemOf(SongFile s, {Uri? artUri}) => MediaItem(
-    id: s.path,
-    title: s.title.isEmpty ? s.displayName : s.title,
-    artist: s.artist.isEmpty ? null : s.artist,
-    album: s.album.isEmpty ? null : s.album,
-    duration: Duration(milliseconds: s.durationMs),
-    artUri: artUri,
-  );
+  MediaItem _mediaItemOf(SongFile s, {Uri? artUri}) {
+    // lyricInfo：歌词缓存命中直接带进 extras（audio_service 写进
+    // MediaMetadata extras，HyperLyric 读它上超级岛）；未命中先
+    // 发无歌词版，_attachLyrics 加载完再补发，不阻塞切歌。
+    final cached = LyricsService.cached(s);
+    final lyricInfo = cached == null ? null : buildLyricInfoJson(s, cached);
+    return MediaItem(
+      id: s.path,
+      title: s.title.isEmpty ? s.displayName : s.title,
+      artist: s.artist.isEmpty ? null : s.artist,
+      album: s.album.isEmpty ? null : s.album,
+      duration: Duration(milliseconds: s.durationMs),
+      artUri: artUri,
+      extras: lyricInfo == null ? null : {'lyricInfo': lyricInfo},
+    );
+  }
 
   /// 广播当前曲目到媒体会话/通知栏：先发无封面版不阻塞切歌，
   /// 封面字节异步落缓存文件后带 file Uri 补发（audio_service
@@ -560,6 +570,21 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 先发占位 A（已生成时）不阻塞切歌，真封面异步补发替换。
     mediaItem.add(_mediaItemOf(s, artUri: _placeholderUri));
     unawaited(_attachCover(s));
+    unawaited(_attachLyrics(s));
+  }
+
+  /// 歌词未缓存时异步加载，完成后仍是当前歌才补发带 lyricInfo
+  /// 的媒体项（保留已补发的封面 Uri），切歌后旧结果丢弃不串歌。
+  Future<void> _attachLyrics(SongFile s) async {
+    if (LyricsService.cached(s) != null) return;
+    try {
+      final lines = await LyricsService.load(s);
+      if (current?.path != s.path) return;
+      if (buildLyricInfoJson(s, lines) == null) return;
+      mediaItem.add(_mediaItemOf(s, artUri: mediaItem.value?.artUri));
+    } catch (e) {
+      AppLog.warn('player lyrics attach failed', e);
+    }
   }
 
   Future<void> _attachCover(SongFile s) async {
