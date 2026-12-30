@@ -16,6 +16,7 @@ import 'lx_source.dart';
 import 'musicfree_runtime.dart';
 import 'online_models.dart';
 import 'platform_search.dart';
+import 'resolve_race.dart';
 import 'plugin_store.dart';
 
 /// 在线音源门面：界面与播放层只跟这里打交道，统一模型进出；
@@ -83,11 +84,23 @@ class OnlineService {
   /// 超过就重新解析，不拿过期链接喂引擎。
   static const mediaUrlTtl = Duration(minutes: 20);
 
+  /// 解析源健康分：每源每平台最近成功/耗时，竞速排序用。
+  static final ResolveHealthBook _health = ResolveHealthBook();
+  static const _healthKey = 'online_resolve_health_v1';
+
   static Future<void> load() async {
     try {
       _quality = await loadQuality();
+      final prefs = await SharedPreferences.getInstance();
+      _health.decode(prefs.getString(_healthKey));
     } catch (_) {}
     await _store.load();
+  }
+
+  static void _saveHealth() {
+    SharedPreferences.getInstance()
+        .then((prefs) => prefs.setString(_healthKey, _health.encode()))
+        .catchError((_) => false);
   }
 
   /// 预热已启用落雪源运行时（进在线页/导入后调用）：
@@ -515,30 +528,54 @@ class OnlineService {
     SongFile song, {
     bool force = false,
   }) async {
+    final online = OnlineSong.fromSongFile(song);
+    final alternatives = online == null
+        ? const <OnlineSong>[]
+        : alternativesOf(online);
+    if (alternatives.isEmpty) {
+      return _resolveMediaOne(song, force: force);
+    }
+    // 聚合多平台来源竞速：主来源先发，2 秒未返回并行发
+    // 下一个平台来源，谁先成功用谁；主来源明确失败立刻
+    // 发下一个。胜出结果才写回歌曲缓存，落败路不写。
+    final files = [song, for (final alt in alternatives) alt.toSongFile()];
+    final labels = [
+      song.sourceName ?? '主来源',
+      for (final alt in alternatives) alt.sourceName,
+    ];
     try {
-      return await _resolveMediaOne(song, force: force);
-    } on OnlineException {
-      final online = OnlineSong.fromSongFile(song);
-      if (online == null) rethrow;
-      for (final alt in alternativesOf(online)) {
-        try {
-          final altFile = alt.toSongFile();
-          final r = await _resolveMediaOne(altFile, force: force);
-          song.onlineUrl = r.url;
-          song.onlineHeaders = r.headers;
-          song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
-          return r;
-        } catch (_) {
-          continue;
-        }
-      }
-      rethrow;
+      final win = await hedgedRace(
+        [
+          for (final file in files)
+            () => _resolveMediaOne(file, force: force, writeCache: false),
+        ],
+        onEvent: (e) => AppLog.event(
+          'online',
+          'resolve_race_platform',
+          fields: {
+            'kind': e.kind,
+            'source': labels[e.index],
+            'elapsedMs': e.elapsed.inMilliseconds,
+            'candidates': files.length,
+          },
+          warn: e.kind == 'fail' || e.kind == 'soft_timeout',
+        ),
+      );
+      song.onlineUrl = win.value.url;
+      song.onlineHeaders = win.value.headers;
+      song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+      return win.value;
+    } on RaceAllFailed catch (e) {
+      final last = e.lastError;
+      if (last is OnlineException) throw last;
+      throw OnlineException(last == null ? '没能解析播放地址，请稍后再试' : '$last');
     }
   }
 
   static Future<({String url, Map<String, String>? headers})> _resolveMediaOne(
     SongFile song, {
     bool force = false,
+    bool writeCache = true,
   }) async {
     if (!song.isOnline) throw const OnlineException('不是在线歌曲');
     final cachedAt = song.onlineUrlAtMs;
@@ -558,9 +595,11 @@ class OnlineService {
     final lx = await _resolveViaLx(song, online);
     final lxUrl = lx.url;
     if (lxUrl != null) {
-      song.onlineUrl = lxUrl;
-      song.onlineHeaders = null;
-      song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+      if (writeCache) {
+        song.onlineUrl = lxUrl;
+        song.onlineHeaders = null;
+        song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+      }
       return (url: lxUrl, headers: null);
     }
     // 内置平台搜来的歌没有曲库插件可回退：播放只走
@@ -604,9 +643,11 @@ class OnlineService {
       if (headers.isEmpty) headers = null;
     }
     AppLog.info('online resolve via musicfree source=${song.sourceName ?? ''}');
-    song.onlineUrl = url;
-    song.onlineHeaders = headers;
-    song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+    if (writeCache) {
+      song.onlineUrl = url;
+      song.onlineHeaders = headers;
+      song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+    }
     return (url: url, headers: headers);
   }
 
@@ -623,10 +664,12 @@ class OnlineService {
       raw: online.raw,
     );
     if (lxPlatform == null) return (url: null, error: null);
-    final candidates = enabledLxSources
+    final unsorted = enabledLxSources
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
-    if (candidates.isEmpty) return (url: null, error: null);
+    if (unsorted.isEmpty) return (url: null, error: null);
+    // 健康分排序：最近成功且快的源先发。
+    final candidates = _health.sorted(unsorted, (m) => m.id, lxPlatform);
     final musicInfo = buildLxMusicInfo(
       lxPlatform: lxPlatform,
       onlineId: online.onlineId,
@@ -637,13 +680,14 @@ class OnlineService {
       durationMs: online.durationMs,
       raw: online.raw,
     );
-    String? lastError;
-    for (final meta in candidates) {
+
+    Future<String> attempt(OnlineSourceMeta meta) async {
       final supported = meta.lxSources[lxPlatform] ?? const <String>[];
       final qualities = [
         for (final q in lxQualityOrder(_quality))
           if (supported.contains(q)) q,
       ];
+      Object? lastError;
       for (final quality in qualities.isEmpty ? ['128k'] : qualities) {
         try {
           final runtime = await _lxPool.obtain(
@@ -661,7 +705,7 @@ class OnlineService {
             result is Map ? result['url'] : result,
           );
           if (url == null) {
-            lastError = '音源返回的播放地址不正确';
+            lastError = OnlineException('音源返回的播放地址不正确');
             AppLog.warn(
               'online resolve lx invalid url source=${meta.platform} '
               'lxPlatform=$lxPlatform',
@@ -672,25 +716,73 @@ class OnlineService {
             'online resolve via lx source=${meta.platform} '
             'lxPlatform=$lxPlatform quality=$quality',
           );
-          return (url: url, error: null);
+          return url;
         } catch (e) {
-          lastError = e is OnlineException ? e.message : '$e';
-          if (lastError.length > 80) {
-            lastError = '${lastError.substring(0, 80)}…';
-          }
+          lastError = e;
+          final message = e is OnlineException ? e.message : '$e';
           AppLog.warn(
             'online resolve lx failed source=${meta.platform} '
             'lxPlatform=$lxPlatform',
             e,
           );
-          // 平台限制类失败换音质没用，直接换下一个来源/平台。
-          if (classifyResolveError(lastError) == ResolveFailKind.restricted) {
+          // 平台限制类失败换音质没用；超时是后端慢，
+          // 换低音质还是同一后端，同样直接认输本路，
+          // 让竞速的其它路接手。
+          final kind = classifyResolveError(message);
+          if (kind == ResolveFailKind.restricted ||
+              kind == ResolveFailKind.timeout) {
             break;
           }
         }
       }
+      throw lastError ?? const OnlineException('解析失败');
     }
-    return (url: null, error: lastError);
+
+    // 竞速：健康分第一先发，2 秒未返回并行发下一个，
+    // 明确失败立刻发下一个，单路 12 秒软超时落败，
+    // 45 秒总上限内迟到成功仍胜出（单源冷启动兜底）。
+    final launchElapsed = <int, Duration>{};
+    try {
+      final win = await hedgedRace(
+        [for (final meta in candidates) () => attempt(meta)],
+        onEvent: (e) {
+          final meta = candidates[e.index];
+          if (e.kind == 'launch') launchElapsed[e.index] = e.elapsed;
+          if (e.kind == 'win') {
+            _health.recordOk(
+              meta.id,
+              lxPlatform,
+              e.elapsed - (launchElapsed[e.index] ?? Duration.zero),
+            );
+            _saveHealth();
+          } else if (e.kind == 'fail' || e.kind == 'soft_timeout') {
+            _health.recordFail(meta.id, lxPlatform);
+            _saveHealth();
+          }
+          AppLog.event(
+            'online',
+            'resolve_race',
+            fields: {
+              'kind': e.kind,
+              'source': meta.platform,
+              'platform': lxPlatform,
+              'elapsedMs': e.elapsed.inMilliseconds,
+              'candidates': candidates.length,
+            },
+            warn: e.kind == 'fail' || e.kind == 'soft_timeout',
+          );
+        },
+      );
+      return (url: win.value, error: null);
+    } on RaceAllFailed catch (e) {
+      var message = e.lastError is OnlineException
+          ? (e.lastError! as OnlineException).message
+          : '${e.lastError ?? ''}';
+      if (message.length > 80) {
+        message = '${message.substring(0, 80)}…';
+      }
+      return (url: null, error: message.isEmpty ? null : message);
+    }
   }
 
   /// 在线缓存目录（与下载隔离）：应用私有目录，上限 500MB，

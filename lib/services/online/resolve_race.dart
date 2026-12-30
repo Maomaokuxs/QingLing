@@ -1,0 +1,247 @@
+import 'dart:async';
+import 'dart:convert';
+
+/// 解析竞速（hedged request）与源健康分：纯逻辑，不碰
+/// 插件运行时与界面，方便单测。
+///
+/// 策略：按健康分排序后先发第一个；超过 [hedgeDelay]
+/// 未返回就并行发下一个（不是无脑全并行，免得每个
+/// 后端都重复取令牌）；某个先失败立刻发下一个不等
+/// 对冲间隔；谁先成功用谁，其余结果忽略（底层调用
+/// 取消不了，只丢弃结果）。单路超过 [softTimeout]
+/// 视为本轮落败、继续发后面的，但它若在 [totalCap]
+/// 内迟到成功仍可胜出——只有一个源时冷启动解析
+/// 实测可达二十余秒，一刀切 12 秒会把能播的判死；
+/// 有其它源时 2 秒对冲 + 12 秒软超时保证不干等。
+
+class RaceWin<T> {
+  const RaceWin(this.value, this.index, this.elapsed);
+  final T value;
+
+  /// 胜出的是第几个候选（0 起，按传入顺序）。
+  final int index;
+  final Duration elapsed;
+}
+
+class RaceEvent {
+  const RaceEvent(this.kind, this.index, this.elapsed, [this.error]);
+  final String kind; // launch / win / fail / soft_timeout
+  final int index;
+  final Duration elapsed;
+  final Object? error;
+}
+
+/// 全部候选失败时抛出，带最后一个错误供上层透传原因。
+class RaceAllFailed implements Exception {
+  RaceAllFailed(this.lastError, this.errors);
+  final Object? lastError;
+  final List<Object?> errors;
+  @override
+  String toString() => '全部解析来源失败：$lastError';
+}
+
+Future<RaceWin<T>> hedgedRace<T>(
+  List<Future<T> Function()> tasks, {
+  Duration hedgeDelay = const Duration(seconds: 2),
+  Duration softTimeout = const Duration(seconds: 12),
+  Duration totalCap = const Duration(seconds: 45),
+  void Function(RaceEvent event)? onEvent,
+}) {
+  if (tasks.isEmpty) {
+    return Future.error(RaceAllFailed(null, const []));
+  }
+  final completer = Completer<RaceWin<T>>();
+  final watch = Stopwatch()..start();
+  final errors = List<Object?>.filled(tasks.length, null);
+  var launched = 0;
+  var settled = 0; // 已明确失败或软超时的路数
+  var running = 0; // 底层仍在跑（含软超时后迟到中的）
+  var done = false;
+  Timer? hedgeTimer;
+  Timer? capTimer;
+
+  void finishError() {
+    if (done) return;
+    done = true;
+    hedgeTimer?.cancel();
+    capTimer?.cancel();
+    Object? last;
+    for (final e in errors) {
+      if (e != null) last = e;
+    }
+    completer.completeError(RaceAllFailed(last, errors));
+  }
+
+  void maybeFinishError() {
+    // 还有没发的、或还有在跑的（含软超时迟到中）就继续等；
+    // 全部发完且都明确失败才认输。软超时的路在 totalCap
+    // 到点前仍有迟到胜出机会，由 capTimer 收尾。
+    if (launched < tasks.length) return;
+    if (running > 0) return;
+    finishError();
+  }
+
+  void launchNext() {
+    if (done || launched >= tasks.length) return;
+    final index = launched++;
+    running++;
+    onEvent?.call(RaceEvent('launch', index, watch.elapsed));
+    var softTimedOut = false;
+    final softTimer = Timer(softTimeout, () {
+      if (done) return;
+      softTimedOut = true;
+      settled++;
+      errors[index] ??= TimeoutException('解析软超时', softTimeout);
+      onEvent?.call(RaceEvent('soft_timeout', index, watch.elapsed));
+      // 本路太慢：立刻发下一个，不再等对冲间隔。
+      launchNext();
+      maybeFinishError();
+    });
+    Future<T> future;
+    try {
+      future = tasks[index]();
+    } catch (e) {
+      future = Future.error(e);
+    }
+    future.then(
+      (value) {
+        softTimer.cancel();
+        running--;
+        if (done) return;
+        done = true;
+        hedgeTimer?.cancel();
+        capTimer?.cancel();
+        onEvent?.call(RaceEvent('win', index, watch.elapsed));
+        completer.complete(RaceWin(value, index, watch.elapsed));
+      },
+      onError: (Object e) {
+        softTimer.cancel();
+        running--;
+        if (done) return;
+        if (!softTimedOut) {
+          settled++;
+          errors[index] = e;
+          onEvent?.call(RaceEvent('fail', index, watch.elapsed, e));
+          // 明确失败立刻发下一个，不等对冲间隔。
+          launchNext();
+        }
+        maybeFinishError();
+      },
+    );
+    // 对冲定时：本路发出 hedgeDelay 后还没胜出就发下一路。
+    hedgeTimer?.cancel();
+    if (launched < tasks.length) {
+      hedgeTimer = Timer(hedgeDelay, launchNext);
+    }
+  }
+
+  capTimer = Timer(totalCap, () {
+    if (done) return;
+    // 总上限到点：迟到成功也不再等，按失败收尾。
+    finishError();
+  });
+  launchNext();
+  // settled 只作可读性保留，避免未用警告时参与判断。
+  assert(settled >= 0);
+  return completer.future;
+}
+
+/// 单个源在单个平台上的健康记录。
+class SourceHealth {
+  SourceHealth({this.ok = 0, this.fail = 0, this.emaMs, this.lastOkAtMs = 0});
+  int ok;
+  int fail;
+
+  /// 成功耗时指数滑动平均（毫秒），无成功记录为 null。
+  double? emaMs;
+  int lastOkAtMs;
+
+  double get successRate {
+    final total = ok + fail;
+    return total == 0 ? 0.5 : ok / total;
+  }
+
+  /// 排序分：成功率优先、耗时其次；无记录居中，
+  /// 不让新源被老失败源压死，也不让它抢成功源前面。
+  double get score {
+    final rate = successRate;
+    final ema = emaMs ?? 6000;
+    // 耗时 0~20s 映射到 0~0.3 的扣分。
+    final latencyPenalty = (ema / 20000).clamp(0.0, 1.0) * 0.3;
+    return rate - latencyPenalty;
+  }
+
+  Map<String, Object?> toJson() => {
+    'ok': ok,
+    'fail': fail,
+    'emaMs': emaMs,
+    'lastOkAtMs': lastOkAtMs,
+  };
+
+  factory SourceHealth.fromJson(Map<dynamic, dynamic> json) => SourceHealth(
+    ok: (json['ok'] as num?)?.toInt() ?? 0,
+    fail: (json['fail'] as num?)?.toInt() ?? 0,
+    emaMs: (json['emaMs'] as num?)?.toDouble(),
+    lastOkAtMs: (json['lastOkAtMs'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// 源健康分簿：键为「源id|平台」，记录最近成功/失败
+/// 与耗时，排序时成功且快的源排前面。只记计数与耗时，
+/// 不记歌曲与链接。
+class ResolveHealthBook {
+  final _map = <String, SourceHealth>{};
+
+  static String keyOf(String sourceId, String platform) =>
+      '$sourceId|$platform';
+
+  SourceHealth of(String sourceId, String platform) =>
+      _map.putIfAbsent(keyOf(sourceId, platform), SourceHealth.new);
+
+  void recordOk(String sourceId, String platform, Duration elapsed) {
+    final h = of(sourceId, platform);
+    h.ok++;
+    final ms = elapsed.inMilliseconds.toDouble();
+    h.emaMs = h.emaMs == null ? ms : h.emaMs! * 0.6 + ms * 0.4;
+    h.lastOkAtMs = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  void recordFail(String sourceId, String platform) {
+    of(sourceId, platform).fail++;
+  }
+
+  /// 按健康分降序排候选；同分保持原顺序（稳定）。
+  List<T> sorted<T>(
+    List<T> items,
+    String Function(T item) sourceIdOf,
+    String platform,
+  ) {
+    final indexed = [for (var i = 0; i < items.length; i++) (i, items[i])];
+    indexed.sort((a, b) {
+      final sa = of(sourceIdOf(a.$2), platform).score;
+      final sb = of(sourceIdOf(b.$2), platform).score;
+      final byScore = sb.compareTo(sa);
+      return byScore != 0 ? byScore : a.$1.compareTo(b.$1);
+    });
+    return [for (final e in indexed) e.$2];
+  }
+
+  String encode() =>
+      jsonEncode({for (final e in _map.entries) e.key: e.value.toJson()});
+
+  void decode(String? raw) {
+    _map.clear();
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final e in decoded.entries) {
+        if (e.value is Map) {
+          _map['${e.key}'] = SourceHealth.fromJson(e.value as Map);
+        }
+      }
+    } catch (_) {
+      _map.clear();
+    }
+  }
+}
