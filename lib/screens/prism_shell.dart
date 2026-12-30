@@ -342,30 +342,34 @@ class _PrismShellState extends State<PrismShell>
                   ),
                 );
               },
-              child: QFloatingNav(
-                index: _tab,
-                header: IgnorePointer(
-                  ignoring: _launching,
-                  child: Opacity(
-                    opacity: _launching ? 0 : 1,
-                    child: QMiniPlayer(
-                      coordinator: coordinator,
-                      onLaunch: _launchMiniPlayer,
+              child: ValueListenableBuilder<Color?>(
+                valueListenable: _dockHeaderTint,
+                builder: (context, tint, _) => QFloatingNav(
+                  headerTint: tint,
+                  index: _tab,
+                  header: IgnorePointer(
+                    ignoring: _launching,
+                    child: Opacity(
+                      opacity: _launching ? 0 : 1,
+                      child: QMiniPlayer(
+                        coordinator: coordinator,
+                        onLaunch: _launchMiniPlayer,
+                      ),
                     ),
                   ),
+                  onChanged: (i) {
+                    if (i == _tab) return;
+                    setState(() => _tab = i);
+                    // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
+                    // 表现为某些方向没有平移动画；统一 easeOutCubic，
+                    // 三页任意方向同款整页横向平移。
+                    _pageController.animateToPage(
+                      i,
+                      duration: const Duration(milliseconds: 420),
+                      curve: Curves.easeOutCubic,
+                    );
+                  },
                 ),
-                onChanged: (i) {
-                  if (i == _tab) return;
-                  setState(() => _tab = i);
-                  // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
-                  // 表现为某些方向没有平移动画；统一 easeOutCubic，
-                  // 三页任意方向同款整页横向平移。
-                  _pageController.animateToPage(
-                    i,
-                    duration: const Duration(milliseconds: 420),
-                    curve: Curves.easeOutCubic,
-                  );
-                },
               ),
             ),
             // 彩蛋发射副本：从简约播放器原位飞出屏顶，停顿后
@@ -534,6 +538,24 @@ Widget _coverFlightShuttle(
   );
 }
 
+/// 简约播放器（底栏播放行）染色：播放页收回期间先染成与播放页
+/// 衔接的颜色（流光开取封面取色主色混播放页底色，关取底色），
+/// 落位后置空渐变恢复玻璃原色，避免收回完成瞬间跳色。
+/// 流光开时播放页是取色流体、底栏是白玻璃，跳色尤为明显。
+final _dockHeaderTint = ValueNotifier<Color?>(null);
+
+Color _playerDockTintColor(BuildContext context) {
+  final t = QTokens.of(context);
+  if (!SettingsService.fluidBackgroundNotifier.value) return t.page;
+  final song = PlayerService.instance.current;
+  final colors = song == null ? null : _FluidBackgroundState._cache[song.path];
+  final main = (colors != null && colors.isNotEmpty)
+      ? colors.first
+      : _FluidBackgroundState._preset.first;
+  // 流体是低透明色团叠在底色上：主色按比例混入底色近似其观感。
+  return Color.alphaBlend(main.withValues(alpha: 0.38), t.page);
+}
+
 class _PlayerExpandTransition extends StatefulWidget {
   const _PlayerExpandTransition({required this.animation, required this.child});
   final Animation<double> animation;
@@ -552,7 +574,30 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
   );
 
   @override
+  void initState() {
+    super.initState();
+    widget.animation.addStatusListener(_onStatus);
+    // 展开首帧播放行已被展开矩形盖住，此时染色不可见；
+    // 收回露出时已是衔接色，落位再渐变恢复。延到帧后设置，
+    // 避免在路由构建期通知底栏重建。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _dockHeaderTint.value = _playerDockTintColor(context);
+    });
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (status == AnimationStatus.reverse) {
+      _dockHeaderTint.value = _playerDockTintColor(context);
+    } else if (status == AnimationStatus.dismissed ||
+        status == AnimationStatus.completed) {
+      // 收回落位（或展开完成被盖住）后渐变恢复原色。
+      _dockHeaderTint.value = null;
+    }
+  }
+
+  @override
   void dispose() {
+    widget.animation.removeStatusListener(_onStatus);
     curved.dispose();
     super.dispose();
   }

@@ -1847,9 +1847,14 @@ class QFloatingNav extends StatelessWidget {
     required this.index,
     required this.onChanged,
     this.header,
+    this.headerTint,
   });
   final int index;
   final ValueChanged<int> onChanged;
+
+  /// 播放行染色：播放页收回时先染成与播放页衔接的颜色，
+  /// 落位后置空，AnimatedContainer 渐变恢复玻璃原色，不跳色。
+  final Color? headerTint;
 
   /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
   /// 无播放时传占位播放行。
@@ -1885,7 +1890,18 @@ class QFloatingNav extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ?header,
+                if (header != null)
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 420),
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      color: headerTint ?? Colors.transparent,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(QTokens.dockRadius),
+                      ),
+                    ),
+                    child: header,
+                  ),
                 // 底栏直接套标签栏 QElasticTabs，同一套运动。
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
