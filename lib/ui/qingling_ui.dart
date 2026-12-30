@@ -9,6 +9,7 @@ import 'package:flutter/physics.dart';
 import '../models/song_file.dart';
 import '../services/media_tags_service.dart';
 import '../services/online/online_service.dart';
+import '../services/search_service.dart';
 import '../services/settings_service.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -873,6 +874,56 @@ class QSection extends StatelessWidget {
   );
 }
 
+/// 搜索命中高亮文本：命中段高亮色加粗，与曲库
+/// 搜索同一口径（SearchService.highlightRanges，
+/// 含拼音首字母命中）。
+class QHighlightText extends StatelessWidget {
+  const QHighlightText(
+    this.text, {
+    super.key,
+    required this.query,
+    required this.style,
+    this.maxLines = 1,
+  });
+  final String text;
+  final String query;
+  final TextStyle style;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final ranges = SearchService.highlightRanges(text, query);
+    if (ranges.isEmpty) {
+      return Text(
+        text,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final spans = <TextSpan>[];
+    var pos = 0;
+    for (final (start, end) in ranges) {
+      if (start > pos) spans.add(TextSpan(text: text.substring(pos, start)));
+      spans.add(
+        TextSpan(
+          text: text.substring(start, end),
+          style: TextStyle(color: t.primary, fontWeight: FontWeight.w900),
+        ),
+      );
+      pos = end;
+    }
+    if (pos < text.length) spans.add(TextSpan(text: text.substring(pos)));
+    return Text.rich(
+      TextSpan(children: spans),
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
+  }
+}
+
 /// 列表行：mock .row，padding 11/10，gap 13，圆角 22；
 /// 选中浅高亮底 + 高亮标题，按压走 QPress 膨大。
 class QRow extends StatelessWidget {
@@ -887,6 +938,7 @@ class QRow extends StatelessWidget {
     this.selected = false,
     this.titleColor,
     this.pressable = false,
+    this.highlightQuery = '',
   });
   final Widget? leading;
   final String title;
@@ -902,6 +954,10 @@ class QRow extends StatelessWidget {
   /// 整行无 onTap、靠行尾开关/下拉/分段操作的选项行：
   /// 也走 QPress 膨大，点按手感与可点行一致。
   final bool pressable;
+
+  /// 搜索命中高亮词：标题与副标题里命中段高亮
+  /// （与曲库搜索同一高亮口径），空则不高亮。
+  final String highlightQuery;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -920,21 +976,20 @@ class QRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                QHighlightText(
                   title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  query: highlightQuery,
                   style: t.rowTitle.copyWith(
                     color: titleColor ?? (selected ? t.primary : t.text),
                   ),
                 ),
                 if (subtitle != null && subtitle!.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(
+                  QHighlightText(
                     subtitle!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    query: highlightQuery,
                     style: t.rowSub,
+                    maxLines: 2,
                   ),
                 ],
               ],
