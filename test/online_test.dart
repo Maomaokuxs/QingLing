@@ -319,4 +319,15 @@ void main() {
       expect(merged[1].subs, contains('世界'));
     });
   });
+
+  test('批量导入汇总：成功失败分开列原因', () {
+    final text = summarizePluginImports(const [
+      PluginImportOutcome(fileName: 'a.js', importedName: '源甲'),
+      PluginImportOutcome(fileName: 'b.js', error: '无法识别'),
+      PluginImportOutcome(fileName: 'c.js', importedName: '源乙'),
+    ]);
+    expect(text, contains('成功导入 2 个'));
+    expect(text, contains('失败 1 个'));
+    expect(text, contains('b.js：无法识别'));
+  });
 }

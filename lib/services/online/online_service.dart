@@ -26,6 +26,36 @@ import 'plugin_store.dart';
 /// 内置平台层（platform_search）只在已导入音源后提供
 /// 各平台公开搜索/歌单/歌词，播放解析仍只走用户导入的
 /// 落雪源 / MusicFree 插件，本体不内置任何解析源。
+/// 批量导入单个文件的结果（成功带显示名，失败带原因）。
+class PluginImportOutcome {
+  const PluginImportOutcome({
+    required this.fileName,
+    this.importedName,
+    this.error,
+  });
+  final String fileName;
+  final String? importedName;
+  final String? error;
+  bool get ok => error == null;
+}
+
+/// 批量导入汇总文案：成功几个、失败哪几个及原因。
+String summarizePluginImports(List<PluginImportOutcome> outcomes) {
+  final ok = outcomes.where((e) => e.ok).toList();
+  final bad = outcomes.where((e) => !e.ok).toList();
+  final buf = StringBuffer('成功导入 ${ok.length} 个');
+  if (ok.isNotEmpty) {
+    buf.write('：${ok.map((e) => e.importedName ?? e.fileName).join('、')}');
+  }
+  if (bad.isNotEmpty) {
+    buf.write('\n失败 ${bad.length} 个：');
+    for (final e in bad) {
+      buf.write('\n· ${e.fileName}：${e.error}');
+    }
+  }
+  return buf.toString();
+}
+
 class OnlineService {
   OnlineService._();
 
@@ -135,6 +165,40 @@ class OnlineService {
       '${saved.isLx ? ' lxPlatforms=${saved.lxSources.keys.join(',')}' : ''}',
     );
     return saved;
+  }
+
+  /// 批量导入：逐个识别/校验/导入，单个失败不影响其余；
+  /// 同名替换口径与单个导入一致（store.save 内处理）。
+  static Future<List<PluginImportOutcome>> importPluginFiles(
+    List<String> paths,
+  ) async {
+    final outcomes = <PluginImportOutcome>[];
+    for (final path in paths) {
+      final fileName = path.split('/').last;
+      try {
+        final meta = await importPluginFile(path);
+        outcomes.add(
+          PluginImportOutcome(fileName: fileName, importedName: meta.platform),
+        );
+      } catch (e) {
+        outcomes.add(
+          PluginImportOutcome(
+            fileName: fileName,
+            error: e is OnlineException ? e.message : '导入失败',
+          ),
+        );
+      }
+    }
+    AppLog.event(
+      'online',
+      'import_batch',
+      fields: {
+        'total': outcomes.length,
+        'ok': outcomes.where((e) => e.ok).length,
+        'failed': outcomes.where((e) => !e.ok).length,
+      },
+    );
+    return outcomes;
   }
 
   static Future<void> setEnabled(String id, bool enabled) async {
