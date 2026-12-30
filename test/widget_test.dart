@@ -25,9 +25,14 @@ void main() {
     await tester.pump();
     await tester.tap(find.text("我的").last);
     await tester.pumpAndSettle();
+    // 五类入口：外观/播放/设置/数据/关于，备份与恢复在数据二级页
+    expect(find.text("备份与恢复"), findsNothing);
+    expect(find.text("数据"), findsOneWidget);
+    await tester.tap(find.text("数据").last);
+    await tester.pumpAndSettle();
     expect(find.text("备份与恢复"), findsOneWidget);
-    // 三个入口不带左上角分组小标签，入口本身保留
-    expect(find.text("数据"), findsNothing);
+    await tester.tap(find.byType(QBackButton));
+    await tester.pumpAndSettle();
     // 外观收缩到二级页：我的页只留入口，六项不在一级页
     expect(find.text("外观"), findsOneWidget);
     expect(find.text("高亮色"), findsNothing);
@@ -38,13 +43,14 @@ void main() {
     expect(find.text("昼夜模式"), findsOneWidget);
     expect(find.text("字体"), findsOneWidget);
     expect(find.text("仪表盘样式"), findsOneWidget);
-    expect(find.text("预测性返回"), findsOneWidget);
-    expect(find.text("封面加歌词"), findsOneWidget);
+    // 预测性返回在设置二级页、封面加歌词在播放二级页，不在外观页
+    expect(find.text("预测性返回"), findsNothing);
+    expect(find.text("封面加歌词"), findsNothing);
     await tester.tap(find.byType(QBackButton));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).last, const Offset(0, -900));
     await tester.pumpAndSettle();
-    expect(find.text("扫描设置"), findsOneWidget);
+    expect(find.text("设置"), findsOneWidget);
     expect(find.text("关于清聆"), findsNothing);
     expect(find.text("关于"), findsOneWidget);
     expect(find.text("启动时检查更新"), findsNothing);
@@ -71,7 +77,7 @@ void main() {
     final b = tester.getRect(find.text("预计可释放"));
     expect((a.top - b.top).abs(), lessThan(1));
     // 空状态：待处理整段隐藏，只留轻提示；工具入口保留。
-    expect(find.text("曲库很干净，没有待处理项"), findsOneWidget);
+    expect(find.text("没有待处理项"), findsOneWidget);
     expect(find.text("待处理"), findsNothing);
     // 定版：整理页只留开始整理，无重新扫描按钮。
     expect(find.text("重新扫描"), findsNothing);

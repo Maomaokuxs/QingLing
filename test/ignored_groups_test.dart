@@ -64,6 +64,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(IgnoreService.ignored.value, isEmpty);
-    expect(find.text('没有被忽略的分组。'), findsOneWidget);
+    expect(find.text('没有忽略的分组'), findsOneWidget);
   });
 }
