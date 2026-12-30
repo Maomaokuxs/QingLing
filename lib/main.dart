@@ -60,7 +60,7 @@ void main() async {
     AppVersion.get().then((v) => AppLog.recordCrash(v, error, stack));
     return true;
   };
-  AppLog.info('app start');
+  AppLog.event('app', 'start');
   await SettingsService.load();
   await IgnoreService.load();
   await PlaylistService.load();
@@ -81,8 +81,11 @@ void main() async {
       if (n > 0) AppLog.info('[song_dedup] trash auto-purged $n records');
     });
   }
+  AppLog.event('app', 'services_loaded');
   await PlayerService.init();
+  AppLog.event('app', 'player_ready');
   runApp(const SongDedupApp());
+  AppLog.event('app', 'run_app');
 }
 
 /// 列表静态：不满屏不可拖，超屏到顶/到底直接停住，去掉拉伸与回弹，

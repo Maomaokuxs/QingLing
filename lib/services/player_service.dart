@@ -490,11 +490,20 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _mode = saved.mode;
       _intendedPlaying = false;
       _publishMediaItem(current!);
-      await _player.setAudioSources(
-        [for (final s in queue) _sourceOf(s)],
-        initialIndex: _index,
-        initialPosition: currentKept ? saved.position : Duration.zero,
-      );
+      // 恢复不加载在线直链（可能已过期/网络慢，会卡住启动白屏）：
+      // 在线歌先占位，点播放时再解析。整段加超时兜底。
+      await _player
+          .setAudioSources(
+            [for (final s in queue) _sourceOf(s, forRestore: true)],
+            initialIndex: _index,
+            initialPosition: currentKept ? saved.position : Duration.zero,
+          )
+          .timeout(
+            const Duration(seconds: 8),
+            onTimeout: () {
+              AppLog.event('player', 'restore_timeout'); return null;
+            },
+          );
       await _applyMode();
       await _player.pause();
       _restoring = false;
@@ -718,9 +727,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       DateTime.now().millisecondsSinceEpoch - s.onlineUrlAtMs <
           OnlineService.mediaUrlTtl.inMilliseconds;
 
-  AudioSource _sourceOf(SongFile s) {
+  AudioSource _sourceOf(SongFile s, {bool forRestore = false}) {
     if (!s.isOnline) return AudioSource.file(s.path);
-    if (_isResolved(s)) {
+    if (!forRestore && _isResolved(s)) {
       return AudioSource.uri(Uri.parse(s.onlineUrl!), headers: s.onlineHeaders);
     }
     return SilenceAudioSource(
