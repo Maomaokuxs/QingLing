@@ -7,6 +7,18 @@ import '../../models/song_file.dart';
 /// 字段整项保存在 [OnlineSong.raw]，后续调用原样传回插件，
 /// 统一模型只抽界面与播放需要的字段，不丢插件私有数据。
 
+/// 音源插件类型：MusicFree 是曲库型（搜索/推荐/歌单/解析
+/// 全套），落雪（LX）源只负责播放解析（musicUrl），
+/// 没有曲库能力。旧索引没有 kind 字段，一律按 MusicFree 读。
+enum SourceKind { musicfree, lx }
+
+extension SourceKindLabel on SourceKind {
+  String get label => switch (this) {
+    SourceKind.musicfree => 'MusicFree',
+    SourceKind.lx => '落雪源',
+  };
+}
+
 /// 音源能力：插件实际实现了哪些方法，界面按能力显隐入口
 /// （没实现推荐歌单的音源，首页就不出推荐区）。
 enum SourceCapability {
@@ -61,6 +73,7 @@ class OnlineSourceMeta {
   const OnlineSourceMeta({
     required this.id,
     required this.platform,
+    this.kind = SourceKind.musicfree,
     this.version = '',
     this.author = '',
     this.description = '',
@@ -70,6 +83,7 @@ class OnlineSourceMeta {
     this.capabilities = const {},
     this.userVariables = const [],
     this.userVariableValues = const {},
+    this.lxSources = const {},
   });
 
   /// 本地存储 id（导入时生成，与插件 platform 无关，
@@ -77,7 +91,11 @@ class OnlineSourceMeta {
   final String id;
 
   /// 插件 platform（必填），界面显示的音源名。
+  /// 落雪源没有 platform 概念，这里放脚本头注释的 @name。
   final String platform;
+
+  /// 插件类型（曲库型 / 落雪解析型）。
+  final SourceKind kind;
   final String version;
   final String author;
   final String description;
@@ -90,7 +108,17 @@ class OnlineSourceMeta {
   final List<SourceUserVariable> userVariables;
   final Map<String, String> userVariableValues;
 
+  /// 落雪源声明的平台与音质：平台 key（kw/kg/tx/wy/mg/local）
+  /// → qualitys 列表（如 ['128k', '320k', 'flac']）。
+  /// 只收声明了 musicUrl 的平台；MusicFree 插件恒为空。
+  final Map<String, List<String>> lxSources;
+
   bool has(SourceCapability c) => capabilities.contains(c);
+
+  bool get isLx => kind == SourceKind.lx;
+
+  /// 曲库型插件（能搜索/推荐/歌单）：在线首页只认这类。
+  bool get isLibrary => kind == SourceKind.musicfree;
 
   OnlineSourceMeta copyWith({
     bool? enabled,
@@ -98,6 +126,7 @@ class OnlineSourceMeta {
   }) => OnlineSourceMeta(
     id: id,
     platform: platform,
+    kind: kind,
     version: version,
     author: author,
     description: description,
@@ -107,11 +136,13 @@ class OnlineSourceMeta {
     capabilities: capabilities,
     userVariables: userVariables,
     userVariableValues: userVariableValues ?? this.userVariableValues,
+    lxSources: lxSources,
   );
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'platform': platform,
+    'kind': kind.name,
     'version': version,
     'author': author,
     'description': description,
@@ -121,6 +152,7 @@ class OnlineSourceMeta {
     'capabilities': [for (final c in capabilities) c.name],
     'userVariables': [for (final v in userVariables) v.toJson()],
     'userVariableValues': userVariableValues,
+    'lxSources': lxSources,
   };
 
   factory OnlineSourceMeta.fromJson(Map<String, dynamic> j) {
@@ -136,6 +168,10 @@ class OnlineSourceMeta {
     return OnlineSourceMeta(
       id: str('id'),
       platform: str('platform'),
+      // 旧索引无 kind：默认 MusicFree，向后兼容。
+      kind: j['kind'] == SourceKind.lx.name
+          ? SourceKind.lx
+          : SourceKind.musicfree,
       version: str('version'),
       author: str('author'),
       description: str('description'),
@@ -154,8 +190,41 @@ class OnlineSourceMeta {
           for (final e in (j['userVariableValues'] as Map).entries)
             if (e.value is String) '${e.key}': e.value as String,
       },
+      lxSources: {
+        if (j['lxSources'] is Map)
+          for (final e in (j['lxSources'] as Map).entries)
+            if (e.value is List)
+              '${e.key}': [
+                for (final q in e.value as List)
+                  if (q is String) q,
+              ],
+      },
     );
   }
+
+  /// 从落雪脚本头注释 + inited 声明（已白名单过滤）建元数据。
+  /// platform 显示名用脚本 @name；能力只有播放解析。
+  factory OnlineSourceMeta.fromLx({
+    required String id,
+    required String fileName,
+    required String name,
+    String version = '',
+    String author = '',
+    String description = '',
+    String homepage = '',
+    required Map<String, List<String>> lxSources,
+  }) => OnlineSourceMeta(
+    id: id,
+    platform: name,
+    kind: SourceKind.lx,
+    version: version,
+    author: author,
+    description: description,
+    srcUrl: homepage,
+    fileName: fileName,
+    capabilities: const {SourceCapability.mediaSource},
+    lxSources: lxSources,
+  );
 
   /// 从插件探针结果（JS 侧挑出的导出字段）建元数据。
   /// platform 缺失视为不是 MusicFree 插件，抛 [FormatException]。
