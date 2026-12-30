@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../models/song_file.dart';
+import '../services/online/lx_source.dart';
 import '../services/online/online_models.dart';
 import '../services/online/online_service.dart';
 import '../services/player_service.dart';
@@ -47,8 +48,9 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   int _searchPage = 1;
   bool _searchEnd = true;
 
+  /// 首页曲库型插件（落雪源不进搜索/推荐切换）。
   OnlineSourceMeta? get _source {
-    final enabled = OnlineService.enabledSources;
+    final enabled = OnlineService.enabledLibrarySources;
     if (enabled.isEmpty) return null;
     for (final s in enabled) {
       if (s.id == _sourceId) return s;
@@ -217,6 +219,8 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
     final source = _source;
+    // 纯落雪源：没有曲库型插件，首页只说明分工，不出搜索。
+    final lxOnly = source == null && OnlineService.enabledLxSources.isNotEmpty;
     return Scaffold(
       backgroundColor: t.page,
       body: SafeArea(
@@ -237,9 +241,12 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Text('在线', style: t.pageTitle),
-                          if (source != null)
+                          if (source != null || lxOnly)
                             Text(
-                              source.platform,
+                              source?.platform ??
+                                  OnlineService.enabledLxSources
+                                      .map((s) => s.platform)
+                                      .join(' · '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: t.caption,
@@ -251,22 +258,23 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                 ),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: QSearch(
-                hint: '搜索歌曲、歌单',
-                controller: _searchController,
-                onChanged: _onQueryChanged,
+            if (source != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: QSearch(
+                  hint: '搜索歌曲、歌单',
+                  controller: _searchController,
+                  onChanged: _onQueryChanged,
+                ),
               ),
-            ),
-            if (OnlineService.enabledSources.length > 1)
+            if (OnlineService.enabledLibrarySources.length > 1)
               SizedBox(
                 height: 40,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   children: [
-                    for (final s in OnlineService.enabledSources) ...[
+                    for (final s in OnlineService.enabledLibrarySources) ...[
                       QChip(
                         label: s.platform,
                         selected: source?.id == s.id,
@@ -285,7 +293,9 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                 ),
               ),
             Expanded(
-              child: source == null
+              child: lxOnly
+                  ? _lxOnlyBody(t)
+                  : source == null
                   ? const QEmpty(
                       '还没有启用的音源插件\n在设置里导入音源插件后，这里会出现在线内容',
                       icon: QIcons.online,
@@ -314,6 +324,47 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// 纯落雪源首页：落雪源只负责播放解析，搜索/推荐/歌单
+  /// 链接导入都需要曲库型插件，这里如实说明，不内置搜索。
+  Widget _lxOnlyBody(QTokens t) {
+    final lxSources = OnlineService.enabledLxSources;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      children: [
+        QCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const QSection('已导入落雪源'),
+              Text(
+                '落雪源只负责播放解析：从歌单、收藏或播放队列播放'
+                '在线歌曲时，会优先用它解析播放地址。',
+                style: t.rowSub,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '搜索、推荐歌单与歌单链接导入需要曲库型音源插件，'
+                '可在设置 → 音源里再导入。',
+                style: t.rowSub,
+              ),
+              const SizedBox(height: 12),
+              for (final meta in lxSources)
+                QRow(
+                  leading: const QIconTile(QIcons.sourcePlugin),
+                  title: meta.platform,
+                  subtitle: [
+                    '落雪源',
+                    if (meta.lxSources.isNotEmpty)
+                      '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
+                  ].join(' · '),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -923,7 +974,17 @@ class _LinkImportPageState extends State<LinkImportPage> {
                   onTap: _parsing ? null : _parse,
                 ),
                 const SizedBox(height: 8),
-                Text('链接由你已导入的音源插件解析，清聆本身不提供音源。', style: t.caption),
+                Text(
+                  OnlineService.enabledLibrarySources.any(
+                        (s) => s.has(SourceCapability.importSheet),
+                      )
+                      ? '链接由你已导入的音源插件解析，清聆本身不提供音源。'
+                      : OnlineService.enabledLxSources.isNotEmpty
+                      ? '当前只有落雪源，它只负责播放解析，不能解析歌单链接；'
+                            '链接导入需要曲库型音源插件。'
+                      : '链接由你已导入的音源插件解析，清聆本身不提供音源。',
+                  style: t.caption,
+                ),
               ],
             ),
           ),
@@ -1105,8 +1166,11 @@ class SourceSettingsPage extends StatelessWidget {
                           leading: const QIconTile(QIcons.sourcePlugin),
                           title: meta.platform,
                           subtitle: [
+                            meta.kind.label,
                             if (meta.version.isNotEmpty) 'v${meta.version}',
                             if (meta.author.isNotEmpty) meta.author,
+                            if (meta.isLx && meta.lxSources.isNotEmpty)
+                              '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
                             if (!meta.enabled) '已停用',
                           ].join(' · '),
                           trailing: Row(
@@ -1157,7 +1221,7 @@ class SourceSettingsPage extends StatelessWidget {
                     QRow(
                       leading: const QIconTile(QIcons.download),
                       title: '导入音源插件',
-                      subtitle: '选择插件文件（.js），导入后可在边栏进入「在线」',
+                      subtitle: '选择插件文件（.js），支持 MusicFree 与落雪源，导入后可在边栏进入「在线」',
                       trailing: const QChevron(),
                       onTap: () => _import(context),
                     ),

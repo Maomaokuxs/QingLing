@@ -2718,7 +2718,7 @@ class _LibraryPageState extends State<_LibraryPage>
               subtitle: OnlineService.enabledSources.isEmpty
                   ? '音源插件已停用'
                   : OnlineService.enabledSources
-                        .map((s) => s.platform)
+                        .map((s) => s.isLx ? '${s.platform}（落雪）' : s.platform)
                         .join(' · '),
               icon: QIcons.online,
               onTap: () => _push(context, const OnlineHomePage()),
