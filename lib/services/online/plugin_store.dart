@@ -141,17 +141,16 @@ class PluginStore {
     await _saveIndex();
   }
 
-  /// 调整优先级：把 [id] 与相邻源交换位置（delta
-  /// -1 上移/+1 下移），顺序即手动优先级，落盘保持，
-  /// 退出应用不丢失；随时可再调，调完即时生效。
-  Future<void> move(String id, int delta) async {
+  /// 拖动调整手动顺序：把 [oldIndex] 移到 [newIndex]
+  /// （ReorderableListView.onReorderItem 口径，newIndex
+  /// 已是移动后最终索引）。顺序即手动优先级，落盘保持
+  /// 不变，退出应用不丢失；调完即时生效。
+  Future<void> reorder(int oldIndex, int newIndex) async {
     final list = [...sources.value];
-    final i = list.indexWhere((s) => s.id == id);
-    final j = i + delta;
-    if (i < 0 || j < 0 || j >= list.length) return;
-    final tmp = list[i];
-    list[i] = list[j];
-    list[j] = tmp;
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    final target = newIndex.clamp(0, list.length - 1);
+    if (target == oldIndex) return;
+    list.insert(target, list.removeAt(oldIndex));
     sources.value = list;
     await _saveIndex();
   }

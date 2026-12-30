@@ -226,20 +226,31 @@ class ResolveHealthBook {
     return [for (final e in indexed) e.$2];
   }
 
-  /// 手动优先级 + 健康分动态降权排序：[items] 已按
-  /// 用户手动顺序传入，靠前为先。有效分 = 健康分 -
-  /// 手动名次×0.15：手动顺序是基线（相邻名次健康
-  /// 接近时按手动），但慢/常失败的源健康分低会被
-  /// 后面的能播源 超过 自动降权；用户随时可
-  /// 重新排序，健康分也随每次成败动态变化。
+  /// 手动名次每步的扣分（常态）：只作兜底。健康分差
+  /// 超过相邻名次×此值就按健康分走，手动顺序只在
+  /// 健康接近/无数据（同分）时决定先后。
+  static const manualStepFallback = 0.02;
+
+  /// 手动名次每步的扣分（用户刚拖动调整后的短期优先
+  /// 窗口内）：手动顺序临时压过小幅健康差，让用户刚
+  /// 排的顺序立刻生效；窗口过后回到常态兜底步长，
+  /// 排序重新由健康分主导。
+  static const manualStepBoosted = 0.15;
+
+  /// 健康分主导排序：[items] 已按用户手动顺序传入。
+  /// 有效分 = 健康分 - 手动名次×[manualStep]。常态
+  /// [manualStepFallback] 很小，排序主要由软件按成功率/
+  /// 耗时自动完成，手动顺序只是备用兜底；用户明确
+  /// 拖动后短期传 [manualStepBoosted] 让手动顺序优先。
   List<T> sortedWithPriority<T>(
     List<T> items,
     String Function(T item) sourceIdOf,
-    String platform,
-  ) {
+    String platform, {
+    double manualStep = manualStepFallback,
+  }) {
     final indexed = [for (var i = 0; i < items.length; i++) (i, items[i])];
     double effective((int, T) e) =>
-        of(sourceIdOf(e.$2), platform).score - e.$1 * 0.15;
+        of(sourceIdOf(e.$2), platform).score - e.$1 * manualStep;
     indexed.sort((a, b) {
       final byScore = effective(b).compareTo(effective(a));
       return byScore != 0 ? byScore : a.$1.compareTo(b.$1);

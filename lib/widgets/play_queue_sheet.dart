@@ -106,7 +106,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                 ],
               ),
               const SizedBox(height: 6),
-              Text('拖手柄排序 · 左滑移除 · 长按设为下一首', style: t.caption),
+              Text('长按手柄拖动排序 · 左滑移除 · 长按设为下一首', style: t.caption),
               const SizedBox(height: 10),
               if (songs.isEmpty)
                 SizedBox(
@@ -150,22 +150,14 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                           }
                         });
                       },
-                      // 拖拽代理固定缩放与阴影，不逐帧动画
-                      // elevation/缩放，拖动不卡。
-                      proxyDecorator: (child, _, _) => Transform.scale(
-                        scale: 1.02,
-                        child: Material(
-                          color: t.card,
-                          elevation: 8,
-                          shadowColor: Colors.black.withValues(
-                            alpha: t.dark ? 0.4 : 0.18,
+                      // 拖拽代理与音源优先级共用同款参数。
+                      proxyDecorator: (child, index, animation) =>
+                          qReorderProxyDecorator(
+                            context,
+                            child,
+                            index,
+                            animation,
                           ),
-                          borderRadius: BorderRadius.circular(
-                            QTokens.rowRadius,
-                          ),
-                          child: child,
-                        ),
-                      ),
                       itemBuilder: (context, i) => RepaintBoundary(
                         key: ValueKey('queue-${songs[i].path}'),
                         child: _row(context, songs[i], i, player, t),
@@ -269,17 +261,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                 ),
               ),
             ),
-            ReorderableDragStartListener(
-              index: i,
-              child: Semantics(
-                label: '拖动排序',
-                child: SizedBox(
-                  width: 40,
-                  height: _rowHeight,
-                  child: Icon(QIcons.dragHandle, size: 20, color: t.muted),
-                ),
-              ),
-            ),
+            QDragHandle(index: i, height: _rowHeight),
           ],
         ),
       ),

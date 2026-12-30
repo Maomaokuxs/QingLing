@@ -132,7 +132,7 @@ void main() {
       expect(h.emaMs, isNotNull);
     });
   });
-  group('手动优先级与健康降权', () {
+  group('健康主导与手动兜底', () {
     test('健康接近时按手动顺序', () {
       final book = ResolveHealthBook();
       final sorted = book.sortedWithPriority(['a', 'b', 'c'], (s) => s, 'wy');
@@ -148,12 +148,32 @@ void main() {
       expect(sorted.first, 'b');
     });
 
-    test('手动靠前可抵小幅健康差', () {
+    test('常态健康分主导，手动靠前抵不过明确健康差', () {
       final book = ResolveHealthBook();
       book.recordOk('a', 'wy', const Duration(seconds: 8));
       book.recordOk('b', 'wy', const Duration(seconds: 6));
       final sorted = book.sortedWithPriority(['a', 'b'], (s) => s, 'wy');
+      expect(sorted.first, 'b');
+    });
+
+    test('拖动后短期优先窗口内手动顺序压过小幅健康差', () {
+      final book = ResolveHealthBook();
+      book.recordOk('a', 'wy', const Duration(seconds: 8));
+      book.recordOk('b', 'wy', const Duration(seconds: 6));
+      final sorted = book.sortedWithPriority(
+        ['a', 'b'],
+        (s) => s,
+        'wy',
+        manualStep: ResolveHealthBook.manualStepBoosted,
+      );
       expect(sorted.first, 'a');
+    });
+
+    test('无数据同分时手动顺序兜底', () {
+      final book = ResolveHealthBook();
+      book.recordOk('c', 'wy', const Duration(seconds: 1));
+      final sorted = book.sortedWithPriority(['a', 'b', 'c'], (s) => s, 'wy');
+      expect(sorted, ['c', 'a', 'b']);
     });
   });
 }
