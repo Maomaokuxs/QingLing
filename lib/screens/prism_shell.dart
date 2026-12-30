@@ -1236,7 +1236,12 @@ class _LibraryPageState extends State<_LibraryPage>
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
             onLongPress: onLongPress,
+            // 边栏项纵向间距只有 10：QPress 默认阴影模糊 16 会溢到
+            // 相邻按钮成一片底色，选中 1.04 再叠按压 1.04 卡片也
+            // 侵入间距。故缩小按压且关阴影，只留膨大与选中柔白卡。
             child: QPress(
+              scale: 1.02,
+              shadow: false,
               child: AnimatedScale(
                 scale: selected ? 1.04 : 1.0,
                 duration: const Duration(milliseconds: 450),
