@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter_js_runtime/flutter_js_runtime.dart';
 
 import '../app_log.dart';
 import '../app_version.dart';
 import 'js_shims.dart';
 import 'online_models.dart';
+import 'plugin_host.dart';
 
 /// MusicFree 插件运行时：每个插件独立 JS runtime（QuickJS），
 /// 注入沙箱 shim 后加载插件代码，方法调用走 __ql_call 桥
@@ -34,7 +33,7 @@ class MusicFreeRuntime {
   static Future<Map<String, dynamic>> probe(String code) async {
     final runtime = getJavascriptRuntime(xhr: false);
     try {
-      _installHostHttp(runtime);
+      PluginHost.install(runtime);
       await _installEnv(runtime, const {});
       final load = runtime.evaluate(_loadScript(code));
       if (load.isError) {
@@ -88,116 +87,11 @@ class MusicFreeRuntime {
     );
   }
 
-  /// 宿主代发 HTTP：axios/fetch 的请求都到这里，Dart HttpClient
-  /// 发出，响应 {status, headers, data, dataText, dataBase64}
-  /// 回 JS。data 能 JSON 解析就给对象（axios 口径），
-  /// 解析不了给文本；二进制走 dataBase64。
-  static void _installHostHttp(JavascriptRuntime runtime) {
-    runtime.onMessage('__ql_http', (dynamic args) async {
-      try {
-        final req = args is String
-            ? jsonDecode(args) as Map<String, dynamic>
-            : Map<String, dynamic>.from(args as Map);
-        return jsonEncode(await _hostHttp(req));
-      } catch (e) {
-        return jsonEncode({'__ql_error': '网络请求失败：$e'});
-      }
-    });
-  }
-
-  static Future<Map<String, dynamic>> _hostHttp(
-    Map<String, dynamic> req,
-  ) async {
-    final method = (req['method'] as String? ?? 'GET').toUpperCase();
-    final url = req['url'] as String? ?? '';
-    final uri = Uri.tryParse(url);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      throw const OnlineException('音源请求地址不正确');
-    }
-    // 插件网络由宿主代发：拦本机/局域网地址，插件够不到
-    // 用户内网服务；日志只记域名，不记路径与参数。
-    if (_isPrivateHost(uri.host)) {
-      AppLog.warn('online http blocked host=${uri.host}');
-      throw const OnlineException('音源请求被拦截：不允许访问本地网络');
-    }
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..userAgent =
-          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
-          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
-    try {
-      final request = await client.openUrl(method, uri);
-      final headers = req['headers'];
-      if (headers is Map) {
-        headers.forEach((k, v) {
-          if (v != null) request.headers.set('$k', '$v');
-        });
-      }
-      final body = req['body'];
-      if (body is String && body.isNotEmpty) {
-        request.add(utf8.encode(body));
-      } else if (body is Map && body['__ql_base64'] is String) {
-        request.add(base64Decode(body['__ql_base64'] as String));
-      }
-      final timeoutMs = (req['timeout'] as num?)?.toInt();
-      final response = await request.close().timeout(
-        Duration(milliseconds: timeoutMs ?? 10000),
-      );
-      final bytes = <int>[];
-      await for (final chunk in response) {
-        bytes.addAll(chunk);
-        // 插件响应不该是几十 MB，超限截断防内存爆。
-        if (bytes.length > 16 * 1024 * 1024) break;
-      }
-      final responseHeaders = <String, String>{};
-      response.headers.forEach((name, values) {
-        responseHeaders[name] = values.join(', ');
-      });
-      final text = utf8.decode(bytes, allowMalformed: true);
-      Object? data = text;
-      try {
-        data = jsonDecode(text);
-      } catch (_) {
-        data = text;
-      }
-      AppLog.info(
-        'online http $method host=${uri.host} status=${response.statusCode}',
-      );
-      return {
-        'status': response.statusCode,
-        'statusText': response.reasonPhrase,
-        'headers': responseHeaders,
-        'data': data,
-        'dataText': text,
-        'dataBase64': base64Encode(bytes),
-      };
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  static bool _isPrivateHost(String host) {
-    final h = host.toLowerCase();
-    if (h == 'localhost' || h.endsWith('.local') || h == '::1') return true;
-    final parts = h.split('.');
-    if (parts.length == 4 && parts.every((e) => int.tryParse(e) != null)) {
-      final a = int.parse(parts[0]);
-      final b = int.parse(parts[1]);
-      return a == 0 ||
-          a == 10 ||
-          a == 127 ||
-          (a == 172 && b >= 16 && b <= 31) ||
-          (a == 192 && b == 168) ||
-          (a == 169 && b == 254);
-    }
-    return h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
-  }
-
   Future<JavascriptRuntime> _ensureRuntime() async {
     final existing = _runtime;
     if (existing != null) return existing;
     final runtime = getJavascriptRuntime(xhr: false);
-    _installHostHttp(runtime);
+    PluginHost.install(runtime);
     await _installEnv(runtime, meta.userVariableValues);
     final load = runtime.evaluate(_loadScript(_code));
     if (load.isError) {

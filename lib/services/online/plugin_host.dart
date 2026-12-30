@@ -1,0 +1,168 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_js_runtime/flutter_js_runtime.dart';
+
+import '../app_log.dart';
+import 'online_models.dart';
+
+/// 音源插件宿主桥（MusicFree 与落雪共用）：插件的网络与
+/// zlib 都由宿主代发/代算，插件自己开不了连接、碰不到
+/// 文件系统。HTTP 拦本机/局域网，响应大小封顶；
+/// 插件返回一律只当数据。
+class PluginHost {
+  PluginHost._();
+
+  /// 给 runtime 装上 __ql_http / __ql_zlib 两个宿主消息，
+  /// 并注入安全随机种子（JS 侧据此播种 Math.random，
+  /// randomBytes/盐值不走可预测的默认随机）。
+  static void install(JavascriptRuntime runtime) {
+    final random = Random.secure();
+    final seed = [for (var i = 0; i < 16; i++) random.nextInt(256)];
+    runtime.evaluate('globalThis.__ql_random_seed = ${jsonEncode(seed)};');
+    runtime.onMessage('__ql_http', (dynamic args) async {
+      try {
+        final req = args is String
+            ? jsonDecode(args) as Map<String, dynamic>
+            : Map<String, dynamic>.from(args as Map);
+        return jsonEncode(await hostHttp(req));
+      } catch (e) {
+        return jsonEncode({'__ql_error': '网络请求失败：$e'});
+      }
+    });
+    runtime.onMessage('__ql_zlib', (dynamic args) async {
+      try {
+        final req = args is String
+            ? jsonDecode(args) as Map<String, dynamic>
+            : Map<String, dynamic>.from(args as Map);
+        final op = req['op'] as String? ?? '';
+        final data = base64Decode(req['dataBase64'] as String? ?? '');
+        if (data.length > 16 * 1024 * 1024) {
+          return jsonEncode({'__ql_error': 'zlib 数据过大，已拒绝'});
+        }
+        final out = zlibTransform(op, data);
+        if (out.length > 16 * 1024 * 1024) {
+          return jsonEncode({'__ql_error': 'zlib 结果过大，已拒绝'});
+        }
+        return jsonEncode({'dataBase64': base64Encode(out)});
+      } catch (e) {
+        return jsonEncode({'__ql_error': 'zlib 处理失败：$e'});
+      }
+    });
+  }
+
+  /// zlib 变换（Node zlib.deflate/inflate 同格式：RFC1950
+  /// zlib 封装）。inflate 宽容一点：zlib 解不了再试 gzip
+  /// 与 raw deflate，脚本拿到哪种都能解；deflate 恒出
+  /// zlib 格式。未知操作抛错，不假成功。
+  static Uint8List zlibTransform(String op, List<int> data) {
+    switch (op) {
+      case 'deflate':
+        return Uint8List.fromList(ZLibCodec().encode(data));
+      case 'inflate':
+        try {
+          return Uint8List.fromList(ZLibCodec().decode(data));
+        } catch (_) {
+          try {
+            return Uint8List.fromList(GZipCodec().decode(data));
+          } catch (_) {
+            return Uint8List.fromList(ZLibCodec(raw: true).decode(data));
+          }
+        }
+      default:
+        throw OnlineException('不支持的 zlib 操作：$op');
+    }
+  }
+
+  /// 宿主代发 HTTP：请求 {method,url,headers,body,timeout}，
+  /// body 是字符串或 {__ql_base64}；响应 {status, headers,
+  /// data, dataText, dataBase64}，data 能 JSON 解析就给
+  /// 对象（axios/落雪 callback 口径），解析不了给文本。
+  static Future<Map<String, dynamic>> hostHttp(Map<String, dynamic> req) async {
+    final method = (req['method'] as String? ?? 'GET').toUpperCase();
+    final url = req['url'] as String? ?? '';
+    final uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw const OnlineException('音源请求地址不正确');
+    }
+    // 插件网络由宿主代发：拦本机/局域网地址，插件够不到
+    // 用户内网服务；日志只记域名，不记路径与参数。
+    if (isPrivateHost(uri.host)) {
+      AppLog.warn('online http blocked host=${uri.host}');
+      throw const OnlineException('音源请求被拦截：不允许访问本地网络');
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..userAgent =
+          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+    try {
+      final request = await client.openUrl(method, uri);
+      final headers = req['headers'];
+      if (headers is Map) {
+        headers.forEach((k, v) {
+          if (v != null) request.headers.set('$k', '$v');
+        });
+      }
+      final body = req['body'];
+      if (body is String && body.isNotEmpty) {
+        request.add(utf8.encode(body));
+      } else if (body is Map && body['__ql_base64'] is String) {
+        request.add(base64Decode(body['__ql_base64'] as String));
+      }
+      final timeoutMs = (req['timeout'] as num?)?.toInt();
+      final response = await request.close().timeout(
+        Duration(milliseconds: timeoutMs ?? 10000),
+      );
+      final bytes = <int>[];
+      await for (final chunk in response) {
+        bytes.addAll(chunk);
+        // 插件响应不该是几十 MB，超限截断防内存爆。
+        if (bytes.length > 16 * 1024 * 1024) break;
+      }
+      final responseHeaders = <String, String>{};
+      response.headers.forEach((name, values) {
+        responseHeaders[name] = values.join(', ');
+      });
+      final text = utf8.decode(bytes, allowMalformed: true);
+      Object? data = text;
+      try {
+        data = jsonDecode(text);
+      } catch (_) {
+        data = text;
+      }
+      AppLog.info(
+        'online http $method host=${uri.host} status=${response.statusCode}',
+      );
+      return {
+        'status': response.statusCode,
+        'statusText': response.reasonPhrase,
+        'headers': responseHeaders,
+        'data': data,
+        'dataText': text,
+        'dataBase64': base64Encode(bytes),
+      };
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static bool isPrivateHost(String host) {
+    final h = host.toLowerCase();
+    if (h == 'localhost' || h.endsWith('.local') || h == '::1') return true;
+    final parts = h.split('.');
+    if (parts.length == 4 && parts.every((e) => int.tryParse(e) != null)) {
+      final a = int.parse(parts[0]);
+      final b = int.parse(parts[1]);
+      return a == 0 ||
+          a == 10 ||
+          a == 127 ||
+          (a == 172 && b >= 16 && b <= 31) ||
+          (a == 192 && b == 168) ||
+          (a == 169 && b == 254);
+    }
+    return h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
+  }
+}
