@@ -80,4 +80,26 @@ void main() {
     expect(OnlineService.validBrowsePlatform('xx'), 'kw');
     expect(OnlineService.validBrowsePlatform(null), 'kw');
   });
+
+  test('聚合主来源无封面时借其他来源封面', () {
+    const a = OnlineSong(
+      sourceId: 'builtin_kw',
+      sourceName: 'a',
+      onlineId: '1',
+      title: '晴天',
+      artist: '周杰伦',
+      durationMs: 269000,
+    );
+    const b = OnlineSong(
+      sourceId: 'builtin_wy',
+      sourceName: 'b',
+      onlineId: '2',
+      title: '晴天',
+      artist: '周杰伦',
+      artworkUrl: 'https://example.com/c.jpg',
+      durationMs: 268000,
+    );
+    final merged = withAlternatives(aggregateSongs([a, b]).single);
+    expect(merged.artworkUrl, 'https://example.com/c.jpg');
+  });
 }

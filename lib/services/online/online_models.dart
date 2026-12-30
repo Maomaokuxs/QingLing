@@ -329,7 +329,7 @@ class OnlineSong {
       final v = raw[k];
       if (v is! String) return '';
       final t = v.trim();
-      return t.length > 500 ? t.substring(0, 500) : t;
+      return t.runes.length > 500 ? String.fromCharCodes(t.runes.take(500)) : t;
     }
 
     final title = str('title');
@@ -431,7 +431,7 @@ class OnlinePlaylist {
       final v = raw[k];
       if (v is! String) return '';
       final t = v.trim();
-      return t.length > 500 ? t.substring(0, 500) : t;
+      return t.runes.length > 500 ? String.fromCharCodes(t.runes.take(500)) : t;
     }
 
     var artwork = str('artwork').isNotEmpty ? str('artwork') : str('coverImg');

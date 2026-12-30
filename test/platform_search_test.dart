@@ -509,4 +509,39 @@ void main() {
       expect(converted.translation, contains('[00:01.000]译文一'));
     });
   });
+
+  group('封面与歌单名特殊字符', () {
+    test('榜单条目无封面字段时解析不造假、时长取完整时长', () {
+      final kw = parseKwPlaylist({
+        'result': 'ok',
+        'musiclist': [
+          {
+            'id': '1',
+            'name': '歌',
+            'artist': '歌手',
+            'album': '专辑',
+            'albumid': '2',
+            'duration': '46',
+            'song_duration': '189',
+          },
+        ],
+      });
+      expect(kw.single.artworkUrl, isNull);
+      expect(kw.single.durationMs, 189000);
+    });
+
+    test('歌单名 emoji/符号/实体还原，孤代理清除', () {
+      expect(decodePlatformName('夜跑 🏃‍♀️ | 100%'), '夜跑 🏃‍♀️ | 100%');
+      expect(decodePlatformName('&#x1F600; 笑 &amp; 泪'), '😀 笑 & 泪');
+      expect(decodePlatformName('&#55357;&#56832;好'), '😀好');
+      expect(decodePlatformName('【风靡】『精选』丨热歌~'), '【风靡】『精选』丨热歌~');
+      expect(decodePlatformName('坏\uD83D名'), '坏名');
+    });
+
+    test('长名按码点截断不切半个 emoji', () {
+      final t = truncateRunes('歌😀歌😀歌', 3);
+      expect(t, '歌😀歌');
+      expect(t.runes.length, 3);
+    });
+  });
 }

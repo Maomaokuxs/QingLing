@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import '../app_log.dart';
 import 'lx_source.dart';
 import 'online_models.dart';
 import 'plugin_host.dart';
@@ -57,6 +58,9 @@ Map<String, dynamic> _map(Object? v) =>
 List<dynamic> _list(Object? v) => v is List ? v : const [];
 
 /// 平台返回的名字常带 HTML 实体（&amp; 等），解码后显示。
+/// 数字实体含十六进制与代理对写法（emoji 常被写成
+/// &#x1F600; 或 &#55357;&#56832;），都要还原；孤代理与
+/// 控制字符清掉，免得渲染成问号菱形或截断后半个字符。
 String decodePlatformName(String raw) {
   var s = raw
       .replaceAll('&amp;', '&')
@@ -66,11 +70,55 @@ String decodePlatformName(String raw) {
       .replaceAll('&#39;', "'")
       .replaceAll('&apos;', "'")
       .replaceAll('&nbsp;', ' ');
+  // 先拼代理对实体，再解单个数字实体。
+  s = s.replaceAllMapped(RegExp(r'&#(\d+);&#(\d+);'), (m) {
+    final hi = int.tryParse(m.group(1)!) ?? 0;
+    final lo = int.tryParse(m.group(2)!) ?? 0;
+    if (hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF) {
+      return String.fromCharCode(
+        0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00),
+      );
+    }
+    return m.group(0)!;
+  });
+  s = s.replaceAllMapped(RegExp(r'&#[xX]([0-9a-fA-F]+);'), (m) {
+    final code = int.tryParse(m.group(1)!, radix: 16);
+    return code == null || code > 0x10FFFF
+        ? m.group(0)!
+        : String.fromCharCode(code);
+  });
   s = s.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
     final code = int.tryParse(m.group(1)!);
-    return code == null ? m.group(0)! : String.fromCharCode(code);
+    return code == null || code > 0x10FFFF
+        ? m.group(0)!
+        : String.fromCharCode(code);
   });
-  return s.trim();
+  // 清孤代理与控制字符（保留正常符号/emoji/ZWJ 组合）。
+  final buf = StringBuffer();
+  final units = s.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final u = units[i];
+    if (u >= 0xD800 && u <= 0xDBFF) {
+      if (i + 1 < units.length &&
+          units[i + 1] >= 0xDC00 &&
+          units[i + 1] <= 0xDFFF) {
+        buf.writeCharCode(u);
+        buf.writeCharCode(units[++i]);
+      }
+      continue;
+    }
+    if (u >= 0xDC00 && u <= 0xDFFF) continue;
+    if (u < 0x20 && u != 0x09) continue;
+    buf.writeCharCode(u);
+  }
+  return buf.toString().trim();
+}
+
+/// 按码点安全截断：不切半个 emoji/增补平面字符。
+String truncateRunes(String s, int maxRunes) {
+  final runes = s.runes;
+  if (runes.length <= maxRunes) return s;
+  return String.fromCharCodes(runes.take(maxRunes));
 }
 
 /// 落雪 sizeFormate 同口径：字节 → 「10.29 MiB」。
@@ -704,6 +752,72 @@ Future<OnlinePage<OnlineSong>> _searchKw(
   return parseKwSearch(body, page: page, limit: limit);
 }
 
+/// 榜单条目本身不带封面字段（实测只有 id/name/albumid），
+/// 歌单详情条目带 albumpic；统一在这里兜底取图字段。
+String _kwCoverOf(Map<String, dynamic> item) {
+  for (final k in ['albumpic', 'pic', 'img', 'cover']) {
+    final v = _s(item[k]);
+    if (v.startsWith('http')) return v.replaceFirst('/120/', '/500/');
+  }
+  return '';
+}
+
+/// 给没有封面的歌曲补封面：逐首问图片服务要专辑图地址
+/// （返回纯文本链接），并发限流、失败只记日志不拖列表。
+Future<List<OnlineSong>> fillKwCovers(List<OnlineSong> songs) async {
+  final missing = [
+    for (var i = 0; i < songs.length; i++)
+      if (songs[i].artworkUrl == null || songs[i].artworkUrl!.isEmpty) i,
+  ];
+  if (missing.isEmpty) return songs;
+  final out = List<OnlineSong>.of(songs);
+  var filled = 0;
+  for (var start = 0; start < missing.length; start += 8) {
+    final batch = missing.skip(start).take(8);
+    await Future.wait([
+      for (final i in batch)
+        () async {
+          try {
+            final resp = await _request(
+              'kw',
+              '封面获取',
+              method: 'GET',
+              url:
+                  'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
+                  '&type=rid_pic&pictype=500&size=500'
+                  '&rid=${out[i].onlineId}',
+            );
+            final url = _s(resp['dataText']);
+            if (url.startsWith('http')) {
+              final o = out[i];
+              out[i] = OnlineSong(
+                sourceId: o.sourceId,
+                sourceName: o.sourceName,
+                onlineId: o.onlineId,
+                title: o.title,
+                artist: o.artist,
+                album: o.album,
+                artworkUrl: url,
+                durationMs: o.durationMs,
+                raw: {...o.raw, 'artwork': url, 'img': url},
+              );
+              filled++;
+            }
+          } catch (_) {
+            // 单首封面失败不影响整列，行内灰占位兜底。
+          }
+        }(),
+    ]);
+  }
+  AppLog.event(
+    'online',
+    'cover_fill',
+    fields: {'platform': 'kw', 'missing': missing.length, 'filled': filled},
+    warn: filled < missing.length,
+  );
+  return out;
+}
+
 /// 酷我歌单详情解析（nplserver musiclist 形状）。
 List<OnlineSong> parseKwPlaylist(Map<String, dynamic> body) {
   if (_s(body['result']) != 'ok') throw _fail('kw', '歌单解析');
@@ -720,8 +834,10 @@ List<OnlineSong> parseKwPlaylist(Map<String, dynamic> body) {
         singer: decodePlatformName(_s(item['artist'])).replaceAll('&', '、'),
         albumName: decodePlatformName(_s(item['album'])),
         albumId: _s(item['albumid']),
-        img: _s(item['albumpic']).replaceFirst('/120/', '/500/'),
-        durationSec: _i(item['duration']),
+        img: _kwCoverOf(item),
+        durationSec: _i(item['song_duration']) > 0
+            ? _i(item['song_duration'])
+            : _i(item['duration']),
         types: _kwTypes(_s(item['N_MINFO'])),
       ),
     );
@@ -1413,16 +1529,30 @@ OnlinePlaylist _sheet(
   String img = '',
   num? playCount,
   int? songCount,
-}) => OnlinePlaylist(
-  sourceId: builtinSourceId(platform),
-  sourceName: builtinPlatformLabel(platform),
-  onlineId: '$id',
-  title: title.isEmpty ? '未命名歌单' : title,
-  artworkUrl: img.startsWith('http') ? img : null,
-  playCount: playCount,
-  songCount: songCount,
-  raw: {'id': id, 'title': title, 'platform': platform},
-);
+}) {
+  if (title.isEmpty || title.contains('\uFFFD')) {
+    AppLog.event(
+      'online',
+      'playlist_title_bad',
+      fields: {
+        'platform': platform,
+        'empty': title.isEmpty,
+        'len': title.length,
+      },
+      warn: true,
+    );
+  }
+  return OnlinePlaylist(
+    sourceId: builtinSourceId(platform),
+    sourceName: builtinPlatformLabel(platform),
+    onlineId: '$id',
+    title: title.isEmpty ? '未命名歌单' : title,
+    artworkUrl: img.startsWith('http') ? img : null,
+    playCount: playCount,
+    songCount: songCount,
+    raw: {'id': id, 'title': title, 'platform': platform},
+  );
+}
 
 OnlineArtist _artist(
   String platform,
@@ -1525,7 +1655,7 @@ Future<List<OnlineSong>> browseRankSongsOf(
         'musiclist': body['musiclist'],
       });
       if (songs.isEmpty) throw _fail('kw', '排行榜加载');
-      return songs;
+      return fillKwCovers(songs);
     case 'kg':
       final rankid = hot ? 8888 : 74534;
       final resp = await _request(
@@ -1561,7 +1691,11 @@ Future<List<OnlineSong>> browseRankSongsOf(
                 : (at > 0 ? filename.substring(at + 3) : filename),
             singer: at > 0 ? filename.substring(0, at) : '',
             albumName: decodePlatformName(_s(item['album_name'])),
-            img: _s(item['imgurl']).replaceAll('{size}', '400'),
+            img:
+                (_s(item['imgurl']).isNotEmpty
+                        ? _s(item['imgurl'])
+                        : _s(item['album_sizable_cover']))
+                    .replaceAll('{size}', '400'),
             durationSec: _i(item['duration']),
             types: types,
             extra: {'hash': hash, 'albumAudioId': item['album_audio_id']},
@@ -1632,7 +1766,8 @@ Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
         '推荐歌单加载',
         'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg'
             '?picmid=1&g_tk=5381&format=json&categoryId=10000000'
-            '&sortId=5&sin=0&ein=29&platform=yqq&hostUin=0&needNewCode=0',
+            '&sortId=5&sin=0&ein=29&platform=yqq&hostUin=0&needNewCode=0'
+            '&inCharset=utf8&outCharset=utf-8',
         headers: const {'Referer': 'https://y.qq.com/portal/playlist.html'},
       );
       return [

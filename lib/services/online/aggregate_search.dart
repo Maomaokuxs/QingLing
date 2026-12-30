@@ -98,8 +98,27 @@ List<OnlineSong> interleaveSongs(List<List<OnlineSong>> perPlatform) {
 /// 把 alternatives 写进 primary.raw，入队/入歌单后
 /// 解析失败仍能换来源（rawJson 随 SongFile 保存）。
 OnlineSong withAlternatives(AggregatedSong agg) {
-  if (agg.alternatives.isEmpty) return agg.primary;
   final p = agg.primary;
+  // 主来源没封面时借同组其他来源的封面，列表不空白。
+  final cover = (p.artworkUrl != null && p.artworkUrl!.isNotEmpty)
+      ? p.artworkUrl
+      : agg.alternatives
+            .map((a) => a.artworkUrl)
+            .firstWhere((u) => u != null && u.isNotEmpty, orElse: () => null);
+  if (agg.alternatives.isEmpty) {
+    if (cover == p.artworkUrl) return p;
+    return OnlineSong(
+      sourceId: p.sourceId,
+      sourceName: p.sourceName,
+      onlineId: p.onlineId,
+      title: p.title,
+      artist: p.artist,
+      album: p.album,
+      artworkUrl: cover,
+      durationMs: p.durationMs,
+      raw: {...p.raw, 'artwork': cover ?? '', 'img': cover ?? ''},
+    );
+  }
   return OnlineSong(
     sourceId: p.sourceId,
     sourceName: p.sourceName,
@@ -107,10 +126,12 @@ OnlineSong withAlternatives(AggregatedSong agg) {
     title: p.title,
     artist: p.artist,
     album: p.album,
-    artworkUrl: p.artworkUrl,
+    artworkUrl: cover,
     durationMs: p.durationMs,
     raw: {
       ...p.raw,
+      'artwork': cover ?? '',
+      'img': cover ?? '',
       '__alternatives': [
         for (final a in agg.alternatives)
           {
