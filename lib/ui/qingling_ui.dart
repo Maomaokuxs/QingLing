@@ -739,11 +739,15 @@ class QSearch extends StatefulWidget {
     required this.hint,
     this.onChanged,
     this.controller,
+    this.focusNode,
     this.dense = false,
   });
   final String hint;
   final ValueChanged<String>? onChanged;
   final TextEditingController? controller;
+
+  /// 外部焦点（搜索升起动画后由页面请求焦点，与曲库同款）。
+  final FocusNode? focusNode;
 
   /// 紧凑档：重复页顶部控件收窄高度用。
   final bool dense;
@@ -752,7 +756,7 @@ class QSearch extends StatefulWidget {
 }
 
 class _QSearchState extends State<QSearch> {
-  final _focus = FocusNode();
+  late final _focus = widget.focusNode ?? FocusNode();
   bool _focused = false;
 
   @override
@@ -763,7 +767,7 @@ class _QSearchState extends State<QSearch> {
 
   @override
   void dispose() {
-    _focus.dispose();
+    if (widget.focusNode == null) _focus.dispose();
     super.dispose();
   }
 
@@ -2222,7 +2226,8 @@ Future<T?> qShowMenu<T>(
       if (top + menuHeight > overlay.size.height - 12) {
         top = rect.top - menuHeight - 8;
       }
-      top = top.clamp(12.0, overlay.size.height - 12 - menuHeight);
+      final minTop = MediaQuery.paddingOf(context).top + 12;
+      top = top.clamp(minTop, overlay.size.height - 12 - menuHeight);
       return Stack(
         children: [
           Positioned(
