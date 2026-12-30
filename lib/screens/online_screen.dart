@@ -646,14 +646,24 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
         final songs = _hotCache[_platform] ?? const <OnlineSong>[];
         return _songList(t, '热门歌曲', songs);
       case 1:
-        return _sheetList(t, _sheetCache[_platform] ?? const []);
+        return _sheetList(
+          t,
+          _sheetCache[_platform] ?? const [],
+          // mg 无推荐歌单接口，榜单聚合如实标注。
+          title: _platform == 'mg' ? '榜单聚合' : '推荐歌单',
+        );
       case 2:
-        return _artistList(t, _artistCache[_platform] ?? const []);
+        return _artistList(
+          t,
+          _artistCache[_platform] ?? const [],
+          // kw/mg 无热门歌手接口，榜单聚合如实标注。
+          title: (_platform == 'kw' || _platform == 'mg') ? '榜单聚合歌手' : '热门歌手',
+        );
       default:
         final hot = _rankCache['$_platform:hot'] ?? const <OnlineSong>[];
         final fresh = _rankCache['$_platform:new'] ?? const <OnlineSong>[];
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
           children: [
             const QSection('热歌榜'),
             QCard(
@@ -752,11 +762,15 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     if (action == 'join' && !joined) _joinSheet(sheet);
   }
 
-  Widget _sheetList(QTokens t, List<OnlinePlaylist> sheets) {
+  Widget _sheetList(
+    QTokens t,
+    List<OnlinePlaylist> sheets, {
+    String title = '推荐歌单',
+  }) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
       children: [
-        const QSection('推荐歌单'),
+        QSection(title),
         if (sheets.isEmpty)
           const QEmpty('暂时没有推荐歌单', icon: QIcons.playlist, compact: true)
         else
@@ -789,14 +803,18 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     );
   }
 
-  Widget _artistList(QTokens t, List<OnlineArtist> artists) {
+  Widget _artistList(
+    QTokens t,
+    List<OnlineArtist> artists, {
+    String title = '热门歌手',
+  }) {
     if (artists.isEmpty) {
       return const QEmpty('暂时没有歌手', icon: QIcons.artist);
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
       children: [
-        const QSection('热门歌手'),
+        QSection(title),
         QCard(
           child: Column(
             children: [

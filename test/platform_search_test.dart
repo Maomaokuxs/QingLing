@@ -544,4 +544,38 @@ void main() {
       expect(t.runes.length, 3);
     });
   });
+
+  group('榜单聚合歌手', () {
+    OnlineSong song(String artist, {String? img}) => OnlineSong(
+      sourceId: 'builtin_kw',
+      sourceName: '测试',
+      onlineId: artist,
+      title: '歌',
+      artist: artist,
+      artworkUrl: img,
+    );
+
+    test('去重、合唱拆分、次数多者在前、借封面', () {
+      final artists = aggregateArtistsFromSongs('kw', [
+        song('甲、乙', img: 'https://img.example.com/1.jpg'),
+        song('丙'),
+        song('甲'),
+        song('乙&丙', img: 'https://img.example.com/2.jpg'),
+      ]);
+      expect(artists.map((a) => a.name), ['甲', '乙', '丙']);
+      expect(artists.first.artworkUrl, 'https://img.example.com/1.jpg');
+      expect(artists.first.onlineId, '甲');
+      expect(artists.first.songCount, isNull);
+    });
+
+    test('空歌手跳过，limit 生效', () {
+      final artists = aggregateArtistsFromSongs('mg', [
+        song(''),
+        song('甲'),
+        song('乙'),
+      ], limit: 1);
+      expect(artists.length, 1);
+      expect(artists.single.name, '甲');
+    });
+  });
 }

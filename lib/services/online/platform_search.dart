@@ -1484,7 +1484,11 @@ Future<List<OnlineSong>> platformPlaylistSongs(
     'tx' => _txPlaylist(playlistId),
     'kw' => _kwPlaylist(playlistId),
     'kg' => _kgPlaylist(playlistId),
-    'mg' => _mgPlaylist(playlistId),
+    // mg 歌单页是榜单聚合：rank:hot / rank:new 直达榜单歌曲。
+    'mg' =>
+      playlistId.startsWith('rank:')
+          ? browseRankSongsOf('mg', hot: playlistId == 'rank:hot')
+          : _mgPlaylist(playlistId),
     _ => throw OnlineException('不支持的平台：$platform'),
   };
   if (songs.isEmpty) {
@@ -1520,7 +1524,11 @@ Future<({String rawLrc, String translation})> platformLyric(
 // ---------- 浏览（热门/推荐/歌手/排行） ----------
 // 接口 2026-12-30 电脑逐个实测；通不了的平台抛
 // OnlineException 明确说明，界面出空状态，不造假数据。
-// kw/mg 推荐歌单与热门歌手无免登录公开接口，属已知缺口。
+// kw 推荐歌单有免登录接口（wapi getRcmPlayList 实测通，
+// 歌单详情走既有 nplserver 通路）；kw 热门歌手、mg
+// 推荐歌单与热门歌手无免登录公开接口（www 歌手列表
+// 返回 illegal、mg 歌单/歌手路由不支持，均实测），
+// 退而用该平台榜单聚合，界面标注「榜单聚合」。
 
 OnlinePlaylist _sheet(
   String platform,
@@ -1739,7 +1747,7 @@ Future<List<OnlineSong>> browseRankSongsOf(
   }
 }
 
-/// 推荐歌单（kw/mg 无免登录接口，明确抛错）。
+/// 推荐歌单（mg 无免登录接口，用榜单聚合，界面标注）。
 Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
   switch (platform) {
     case 'wy':
@@ -1799,6 +1807,51 @@ Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
             songCount: _i(_map(raw)['songcount']),
           ),
       ];
+    case 'kw':
+      final body = await _getJson(
+        'kw',
+        '推荐歌单加载',
+        'https://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList'
+            '?loginUid=0&loginSid=0&appUid=76039576&pn=1&rn=30&order=hot',
+      );
+      final list = _list(_map(body['data'])['data']);
+      final sheets = [
+        for (final raw in list)
+          if (_s(_map(raw)['id']).isNotEmpty)
+            _sheet(
+              'kw',
+              _s(_map(raw)['id']),
+              decodePlatformName(_s(_map(raw)['name'])),
+              img: _s(_map(raw)['img']),
+              playCount: num.tryParse(_s(_map(raw)['listencnt'])),
+              songCount: _i(_map(raw)['total']),
+            ),
+      ];
+      if (sheets.isEmpty) throw _fail('kw', '推荐歌单加载');
+      return sheets;
+    case 'mg':
+      // 无免登录推荐歌单接口：用热歌/新歌榜作可逛列表，
+      // 标题与分区如实标注榜单聚合，不冒充推荐歌单。
+      final ranks = await Future.wait([
+        browseRankSongsOf('mg', hot: true),
+        browseRankSongsOf('mg', hot: false),
+      ]);
+      return [
+        _sheet(
+          'mg',
+          'rank:hot',
+          '热歌榜',
+          img: ranks[0].firstOrNull?.artworkUrl ?? '',
+          songCount: ranks[0].length,
+        ),
+        _sheet(
+          'mg',
+          'rank:new',
+          '新歌榜',
+          img: ranks[1].firstOrNull?.artworkUrl ?? '',
+          songCount: ranks[1].length,
+        ),
+      ];
     default:
       throw OnlineException(
         '${builtinPlatformLabel(platform)}暂无可用的推荐歌单接口，'
@@ -1807,7 +1860,40 @@ Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
   }
 }
 
-/// 热门歌手（kw/mg 无免登录接口，明确抛错）。
+/// 榜单歌曲聚合歌手（纯逻辑可测）：按歌手名拆分去重，
+/// 榜单内出现次数多者在前、同次数按首次出现顺序；
+/// 头像借该歌手第一首歌的封面。id 用歌手名，点开走
+/// 按名搜索（与无歌手接口平台的既有回退一致）。
+List<OnlineArtist> aggregateArtistsFromSongs(
+  String platform,
+  List<OnlineSong> songs, {
+  int limit = 30,
+}) {
+  final order = <String, int>{};
+  final counts = <String, int>{};
+  final covers = <String, String>{};
+  for (final song in songs) {
+    for (final name in song.artist.split(RegExp(r'[、&/]'))) {
+      final n = name.trim();
+      if (n.isEmpty) continue;
+      order.putIfAbsent(n, () => order.length);
+      counts[n] = (counts[n] ?? 0) + 1;
+      final img = song.artworkUrl ?? '';
+      if (img.isNotEmpty) covers.putIfAbsent(n, () => img);
+    }
+  }
+  final names = order.keys.toList()
+    ..sort((a, b) {
+      final byCount = counts[b]!.compareTo(counts[a]!);
+      return byCount != 0 ? byCount : order[a]!.compareTo(order[b]!);
+    });
+  return [
+    for (final n in names.take(limit))
+      _artist(platform, n, n, img: covers[n] ?? ''),
+  ];
+}
+
+/// 热门歌手（kw/mg 无免登录接口，用榜单聚合，界面标注）。
 Future<List<OnlineArtist>> browseHotArtistsOf(String platform) async {
   switch (platform) {
     case 'wy':
@@ -1878,6 +1964,18 @@ Future<List<OnlineArtist>> browseHotArtistsOf(String platform) async {
             img: _s(_map(raw)['imgurl']).replaceAll('{size}', '400'),
           ),
       ];
+    case 'kw':
+    case 'mg':
+      final ranks = await Future.wait([
+        browseRankSongsOf(platform, hot: true),
+        browseRankSongsOf(platform, hot: false),
+      ]);
+      final artists = aggregateArtistsFromSongs(platform, [
+        ...ranks[0],
+        ...ranks[1],
+      ]);
+      if (artists.isEmpty) throw _fail(platform, '热门歌手加载');
+      return artists;
     default:
       throw OnlineException(
         '${builtinPlatformLabel(platform)}暂无可用的热门歌手接口，'
