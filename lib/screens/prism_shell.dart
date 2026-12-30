@@ -342,9 +342,8 @@ class _PrismShellState extends State<PrismShell>
                   ),
                 );
               },
-              child: ValueListenableBuilder<Color?>(
-                valueListenable: _dockHeaderTint,
-                builder: (context, tint, _) => QFloatingNav(
+              child: _DockTintedNav(
+                builder: (context, tint) => QFloatingNav(
                   headerTint: tint,
                   index: _tab,
                   header: IgnorePointer(
@@ -542,7 +541,75 @@ Widget _coverFlightShuttle(
 /// 衔接的颜色（流光开取封面取色主色混播放页底色，关取底色），
 /// 落位后置空渐变恢复玻璃原色，避免收回完成瞬间跳色。
 /// 流光开时播放页是取色流体、底栏是白玻璃，跳色尤为明显。
-final _dockHeaderTint = ValueNotifier<Color?>(null);
+typedef _DockTint = ({Color? color, double opacity, bool restoring});
+
+final _dockHeaderTint = ValueNotifier<_DockTint>((
+  color: null,
+  opacity: 0,
+  restoring: false,
+));
+
+/// 染色恢复长尾：落位后剩余透明度用 750ms easeOutCubic 慢慢
+/// 收完，不在落位瞬间切回原色（此前 420ms 快切像闪烁）。
+class _DockTintedNav extends StatefulWidget {
+  const _DockTintedNav({required this.builder});
+  final Widget Function(BuildContext context, Color? tint) builder;
+  @override
+  State<_DockTintedNav> createState() => _DockTintedNavState();
+}
+
+class _DockTintedNavState extends State<_DockTintedNav>
+    with SingleTickerProviderStateMixin {
+  late final _restore = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 750),
+  );
+  double _restoreFrom = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _dockHeaderTint.addListener(_onTint);
+  }
+
+  void _onTint() {
+    final v = _dockHeaderTint.value;
+    if (v.restoring) {
+      _restoreFrom = v.opacity;
+      _restore.forward(from: 0);
+    } else {
+      _restore.stop();
+      _restore.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _dockHeaderTint.removeListener(_onTint);
+    _restore.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<_DockTint>(
+      valueListenable: _dockHeaderTint,
+      builder: (context, tint, _) => AnimatedBuilder(
+        animation: _restore,
+        builder: (context, _) {
+          final opacity = tint.restoring
+              ? _restoreFrom *
+                    (1 - Curves.easeOutCubic.transform(_restore.value))
+              : tint.opacity;
+          final color = (tint.color == null || opacity <= 0.001)
+              ? null
+              : tint.color!.withValues(alpha: opacity.clamp(0.0, 1.0));
+          return widget.builder(context, color);
+        },
+      ),
+    );
+  }
+}
 
 Color _playerDockTintColor(BuildContext context) {
   final t = QTokens.of(context);
@@ -581,22 +648,53 @@ class _PlayerExpandTransitionState extends State<_PlayerExpandTransition> {
     // 收回露出时已是衔接色，落位再渐变恢复。延到帧后设置，
     // 避免在路由构建期通知底栏重建。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _dockHeaderTint.value = _playerDockTintColor(context);
+      if (mounted) {
+        _dockHeaderTint.value = (
+          color: _playerDockTintColor(context),
+          opacity: 1,
+          restoring: false,
+        );
+      }
     });
+    curved.addListener(_onTick);
+  }
+
+  void _onTick() {
+    // 收回后半程（v 0.5→0）染色透明度 1→0.25 向原色渐变，
+    // 落位时已接近原色，剩余交给 750ms 长尾收完，全程无跳变。
+    if (widget.animation.status != AnimationStatus.reverse) return;
+    final v = curved.value.clamp(0.0, 1.0);
+    final opacity = v >= 0.5 ? 1.0 : 0.25 + 0.75 * (v / 0.5);
+    _dockHeaderTint.value = (
+      color: _playerDockTintColor(context),
+      opacity: opacity,
+      restoring: false,
+    );
   }
 
   void _onStatus(AnimationStatus status) {
     if (status == AnimationStatus.reverse) {
-      _dockHeaderTint.value = _playerDockTintColor(context);
-    } else if (status == AnimationStatus.dismissed ||
-        status == AnimationStatus.completed) {
-      // 收回落位（或展开完成被盖住）后渐变恢复原色。
-      _dockHeaderTint.value = null;
+      _dockHeaderTint.value = (
+        color: _playerDockTintColor(context),
+        opacity: 1,
+        restoring: false,
+      );
+    } else if (status == AnimationStatus.dismissed) {
+      // 落位时已渐变到 0.25，剩余长尾柔和恢复原色。
+      _dockHeaderTint.value = (
+        color: _playerDockTintColor(context),
+        opacity: 0.25,
+        restoring: true,
+      );
+    } else if (status == AnimationStatus.completed) {
+      // 展开完成时播放行被盖住，直接清掉染色待下次收回。
+      _dockHeaderTint.value = (color: null, opacity: 0, restoring: false);
     }
   }
 
   @override
   void dispose() {
+    curved.removeListener(_onTick);
     widget.animation.removeStatusListener(_onStatus);
     curved.dispose();
     super.dispose();

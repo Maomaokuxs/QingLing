@@ -1853,7 +1853,8 @@ class QFloatingNav extends StatelessWidget {
   final ValueChanged<int> onChanged;
 
   /// 播放行染色：播放页收回时先染成与播放页衔接的颜色，
-  /// 落位后置空，AnimatedContainer 渐变恢复玻璃原色，不跳色。
+  /// 透明度由调用方逐帧驱动（收回后半程开始向原色渐变、
+  /// 落位后长尾收完），这里直接应用，不再叠一层快切动画。
   final Color? headerTint;
 
   /// 卡内上半部分（播放行，含底部胶囊进度分割条）；常驻显示，
@@ -1891,9 +1892,7 @@ class QFloatingNav extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (header != null)
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 420),
-                    curve: Curves.easeOutCubic,
+                  Container(
                     decoration: BoxDecoration(
                       color: headerTint ?? Colors.transparent,
                       borderRadius: const BorderRadius.vertical(
