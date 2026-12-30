@@ -8,6 +8,7 @@ import 'package:flutter/physics.dart';
 
 import '../models/song_file.dart';
 import '../services/media_tags_service.dart';
+import '../services/online/online_service.dart';
 import '../services/settings_service.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -79,6 +80,8 @@ class QIcons {
   static const playlist = MingCuteFilledConst.playlist;
   static const add = MingCuteFilledConst.add;
   static const album = MingCuteFilledConst.album;
+  static const online = MingCuteFilledConst.earth;
+  static const sourcePlugin = MingCuteFilledConst.cloud;
   static const artist = MingCuteFilledConst.user_3;
   // 队列拖拽手柄选 A 细线版（Regular），不用 Filled 粗版；
   // 全应用图标实心口径的唯一例外。
@@ -1071,6 +1074,27 @@ class _QSongCoverState extends State<QSongCover> {
   int get _maxSize => (widget.size * 3).ceil().clamp(128, 512);
 
   void _resolve() {
+    // 在线歌封面走 artworkUrl 下载缓存，口径同本地：
+    // 同步命中首帧出图，未下载先透明占位不闪灰音符。
+    if (widget.song.isOnline) {
+      final (hit, bytes) = OnlineService.peekCoverSync(widget.song.artworkUrl);
+      if (hit) {
+        _bytes = bytes;
+        _resolved = true;
+        return;
+      }
+      _bytes = null;
+      _resolved = false;
+      final path = widget.song.path;
+      OnlineService.coverBytes(widget.song.artworkUrl).then((bytes) {
+        if (!mounted || widget.song.path != path) return;
+        setState(() {
+          _bytes = bytes;
+          _resolved = true;
+        });
+      });
+      return;
+    }
     // 同步命中优先：预建/缓存已建好时首帧就是真图（或确认无封面
     // 直接占位），不先闪一帧占位再换真图。
     final (hit, bytes) = CoverArtService.peekSync(
