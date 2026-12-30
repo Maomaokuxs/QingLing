@@ -15,6 +15,24 @@ const String musicFreeShimJs = r'''
   'use strict';
   var g = globalThis;
 
+  // 宿主注入的安全随机种子播种 Math.random：QuickJS 默认
+  // 随机可能可预测，插件的盐值/randomBytes 不该走它。
+  if (Array.isArray(g.__ql_random_seed) && g.__ql_random_seed.length >= 4) {
+    var seedState = 0;
+    g.__ql_random_seed.forEach(function (b, i) {
+      seedState = (seedState ^ ((b & 0xff) << ((i % 4) * 8))) >>> 0;
+      seedState = (Math.imul(seedState, 2654435761) >>> 0);
+    });
+    if (seedState === 0) seedState = 0x9e3779b9;
+    Math.random = function () {
+      seedState = (seedState + 0x6d2b79f5) >>> 0;
+      var t = seedState;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
   // ---------- 基础工具 ----------
   function utf8Encode(str) {
     var bytes = [];
@@ -111,9 +129,12 @@ const String musicFreeShimJs = r'''
     return arr;
   }
   var BufferShim = {
-    from: function (input, enc) {
+    from: function (input, enc, length) {
       if (typeof input === 'string') {
         if (enc === 'base64') return QBuffer(base64ToBytes(input));
+        if (enc === 'base64url') {
+          return QBuffer(base64ToBytes(input.replace(/-/g, '+').replace(/_/g, '/')));
+        }
         if (enc === 'hex') return QBuffer(hexToBytes(input));
         if (enc === 'latin1' || enc === 'binary') {
           var bytes = []; for (var i = 0; i < input.length; i++) bytes.push(input.charCodeAt(i) & 0xff);
@@ -121,8 +142,18 @@ const String musicFreeShimJs = r'''
         }
         return QBuffer(utf8Encode(input));
       }
-      if (input instanceof ArrayBuffer) return QBuffer(Array.from(new Uint8Array(input)));
+      if (input instanceof ArrayBuffer) {
+        // Buffer.from(arrayBuffer, byteOffset, length) 形状。
+        var offset = typeof enc === 'number' ? enc : 0;
+        var view = length === undefined
+          ? new Uint8Array(input, offset)
+          : new Uint8Array(input, offset, length);
+        return QBuffer(Array.from(view));
+      }
       if (Array.isArray(input) || input instanceof Uint8Array) return QBuffer(Array.from(input));
+      if (ArrayBuffer.isView(input)) {
+        return QBuffer(Array.from(new Uint8Array(input.buffer, input.byteOffset, input.byteLength)));
+      }
       return QBuffer([]);
     },
     alloc: function (n) { return QBuffer(new Array(n).fill(0)); },
@@ -990,6 +1021,25 @@ const String musicFreeShimJs = r'''
       methods: methods.filter(function (m) { return typeof p[m] === 'function'; })
     });
   };
+  // 落雪垫片（lx_shims.dart）复用的内部工具：同一沙箱口径，
+  // 不另抄一份加密/编码实现。只给宿主垫片用，插件代码
+  // 本来就在同一 runtime 里，这不扩大隔离边界。
+  g.__ql_internal = {
+    utf8Encode: utf8Encode,
+    utf8Decode: utf8Decode,
+    bytesToBase64: bytesToBase64,
+    base64ToBytes: base64ToBytes,
+    bytesToHex: bytesToHex,
+    hexToBytes: hexToBytes,
+    QBuffer: QBuffer,
+    BufferShim: BufferShim,
+    hostHttp: hostHttp,
+    qsStringify: qsStringify,
+    md5Bytes: md5Bytes,
+    aesKeyExpand: aesKeyExpand,
+    aesBlock: aesBlock
+  };
+
   g.__ql_call = async function (name, argsJson) {
     try {
       var p = g.__ql_plugin || {};
