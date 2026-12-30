@@ -14,6 +14,7 @@ import '../services/app_version.dart';
 import '../services/ignore_service.dart';
 import '../services/lyrics_service.dart';
 import '../services/media_tags_service.dart';
+import '../services/online/online_service.dart';
 import '../services/pinyin_initial.dart';
 import '../services/pending_fix_service.dart';
 import '../services/player_service.dart';
@@ -34,6 +35,7 @@ import '../widgets/update_prompt.dart';
 import 'about_screen.dart';
 import 'dir_stats_screen.dart';
 import 'home_screen.dart';
+import 'online_screen.dart';
 import 'lrc_dedup_screen.dart';
 import 'pending_fix_screen.dart';
 import 'settings_screen.dart';
@@ -885,6 +887,8 @@ class _LibraryPageState extends State<_LibraryPage>
   void initState() {
     super.initState();
     PlaylistService.playlists.addListener(_playlistsChanged);
+    // 音源导入/删光时边栏「在线」入口随之显隐。
+    OnlineService.sourcesNotifier.addListener(_sourcesChanged);
     SharedPreferences.getInstance().then((prefs) {
       if (mounted) {
         setState(
@@ -957,6 +961,10 @@ class _LibraryPageState extends State<_LibraryPage>
     await prefs.remove(_recentKey);
   }
 
+  void _sourcesChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _playlistsChanged() {
     _resolvedCache = null;
     _resolvedKey = null;
@@ -970,6 +978,7 @@ class _LibraryPageState extends State<_LibraryPage>
   @override
   void dispose() {
     PlaylistService.playlists.removeListener(_playlistsChanged);
+    OnlineService.sourcesNotifier.removeListener(_sourcesChanged);
     _searchCloseTimer?.cancel();
     _librarySearchOpen.value = false;
     _searchController.dispose();
@@ -1004,7 +1013,7 @@ class _LibraryPageState extends State<_LibraryPage>
       final inLibrary = library[e.path];
       if (inLibrary != null) {
         resolved.add(inLibrary);
-      } else if (File(e.path).existsSync()) {
+      } else if (e.isOnline || File(e.path).existsSync()) {
         resolved.add(e.toSongFile());
       }
     }
@@ -1076,6 +1085,13 @@ class _LibraryPageState extends State<_LibraryPage>
 
   /// 格式并入副信息：歌手 · 专辑 · 格式（无损写格式名，有损带码率）。
   String _subtitle(SongFile s) {
+    if (s.isOnline) {
+      return [
+        if (s.artist.isNotEmpty) s.artist,
+        if (s.album.isNotEmpty) s.album,
+        '在线',
+      ].join(' · ');
+    }
     final ext = s.extension.toLowerCase();
     final fmt = (ext == 'flac' || ext == 'wav' || ext == 'aiff')
         ? ext.toUpperCase()
@@ -1312,7 +1328,7 @@ class _LibraryPageState extends State<_LibraryPage>
       for (final e in playlist.entries)
         if (library[e.path] != null)
           library[e.path]!
-        else if (File(e.path).existsSync())
+        else if (e.isOnline || File(e.path).existsSync())
           e.toSongFile(),
     ];
     Widget item({
@@ -1402,7 +1418,7 @@ class _LibraryPageState extends State<_LibraryPage>
                   onTap: () => _selectPlaylist(null),
                   icon: _DrawerGlyph(t: t, kind: 'disc'),
                 ),
-                for (final playlist in playlists)
+                for (final playlist in playlists) ...[
                   item(
                     name: playlist.name,
                     candidates: candidatesOf(playlist),
@@ -1417,6 +1433,21 @@ class _LibraryPageState extends State<_LibraryPage>
                         ? _DrawerGlyph(t: t, kind: 'heart')
                         : null,
                   ),
+                  // 「在线」只在导入音源插件后出现，位于我喜欢之下；
+                  // 没导入/删光时全应用无在线入口。
+                  if (playlist.isFavorites && OnlineService.hasAnySource)
+                    item(
+                      name: '在线',
+                      candidates: const [],
+                      coverKey: 'online',
+                      selected: false,
+                      onTap: () {
+                        _setDrawer(false);
+                        _push(context, const OnlineHomePage());
+                      },
+                      icon: _DrawerGlyph(t: t, kind: 'online'),
+                    ),
+                ],
                 item(
                   name: '新建歌单',
                   candidates: const [],
@@ -1450,7 +1481,7 @@ class _LibraryPageState extends State<_LibraryPage>
       for (final e in PlaylistService.favorites.entries)
         if (library[e.path] != null)
           library[e.path]!
-        else if (File(e.path).existsSync())
+        else if (e.isOnline || File(e.path).existsSync())
           e.toSongFile(),
     ];
   }
@@ -1626,7 +1657,7 @@ class _LibraryPageState extends State<_LibraryPage>
       for (final e in playlist.entries)
         if (library[e.path] != null)
           library[e.path]!
-        else if (File(e.path).existsSync())
+        else if (e.isOnline || File(e.path).existsSync())
           e.toSongFile(),
     ];
   }
@@ -2662,9 +2693,11 @@ class _LibraryPageState extends State<_LibraryPage>
     }
     if (_libraryTab == 4) {
       final playlists = PlaylistService.playlists.value;
+      final hasOnline = OnlineService.hasAnySource;
       return ListView.builder(
         padding: EdgeInsets.fromLTRB(12, 0, 12, _pageBottomInset(context)),
-        itemCount: playlists.length + 1,
+        // 全部歌曲 + 我喜欢 +（在线）+ 自建歌单
+        itemCount: playlists.length + 1 + (hasOnline ? 1 : 0),
         itemBuilder: (ctx, i) {
           if (i == 0) {
             return _libraryGroupRow(
@@ -2678,7 +2711,20 @@ class _LibraryPageState extends State<_LibraryPage>
               }),
             );
           }
-          final pl = playlists[i - 1];
+          if (hasOnline && i == 2) {
+            return _libraryGroupRow(
+              t,
+              name: '在线',
+              subtitle: OnlineService.enabledSources.isEmpty
+                  ? '音源插件已停用'
+                  : OnlineService.enabledSources
+                        .map((s) => s.platform)
+                        .join(' · '),
+              icon: QIcons.online,
+              onTap: () => _push(context, const OnlineHomePage()),
+            );
+          }
+          final pl = playlists[hasOnline && i > 2 ? i - 2 : i - 1];
           final songs = _resolvePlaylistSongs(pl);
           return _libraryGroupRow(
             t,
@@ -4035,13 +4081,17 @@ class QMiniPlayer extends StatelessWidget {
         if (song != null && QMiniPlayer._prewarmedPath != song.path) {
           QMiniPlayer._prewarmedPath = song.path;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            CoverArtService.load(
-              song.id,
-              song.path,
-              song.sizeBytes,
-              maxSize: 512,
-              mtime: song.dateModified,
-            );
+            if (song.isOnline) {
+              OnlineService.coverBytes(song.artworkUrl);
+            } else {
+              CoverArtService.load(
+                song.id,
+                song.path,
+                song.sizeBytes,
+                maxSize: 512,
+                mtime: song.dateModified,
+              );
+            }
             LyricsService.prefetch(song);
           });
         }
@@ -5695,6 +5745,7 @@ class _DrawerGlyph extends StatelessWidget {
             color: Color(0xFFFF4D6D),
           ),
           'add' => Icon(QIcons.add, size: 36, color: t.primary),
+          'online' => Icon(QIcons.online, size: 36, color: t.primary),
           'album' => Icon(QIcons.album, size: 36, color: t.primary),
           'artist' => Icon(QIcons.artist, size: 36, color: t.primary),
           _ => CustomPaint(size: const Size(42, 42), painter: _DiscPainter(t)),

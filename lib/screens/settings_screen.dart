@@ -17,6 +17,7 @@ import '../ui/qingling_ui.dart';
 import '../services/ignore_service.dart';
 import '../services/app_log.dart';
 import '../widgets/service_error_text.dart';
+import 'online_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   /// 目录统计 / 导出清单改为独立页面：主屏传当前分组，
@@ -58,6 +59,19 @@ class SettingsScreen extends StatelessWidget {
           _SectionHeader(title: '通用'),
           _QSettingsCard(
             children: [const PredictiveBackTile(), _trashRetentionRow()],
+          ),
+          _SectionHeader(title: '音源'),
+          _QSettingsCard(
+            children: [
+              _Row(
+                title: '音源插件',
+                subtitle: '导入音源插件，管理已导入的插件',
+                onTap: () => Navigator.push(
+                  context,
+                  QSlidePageRoute(builder: (_) => const SourceSettingsPage()),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -313,6 +327,8 @@ class _Row extends StatelessWidget {
     '不被打断' => QIcons.shield,
     '睡眠定时' => QIcons.timer,
     '导入歌单' => QIcons.download,
+    '链接导入歌单' => QIcons.online,
+    '音源插件' => QIcons.sourcePlugin,
     '导出全部歌单' || '导出单个歌单' => QIcons.share,
     '封面光效' => QIcons.image,
     '流光背景' => QIcons.organize,
@@ -1097,6 +1113,13 @@ class _DataTileState extends State<DataTile> {
                   onImportList: _importFromList,
                   onImportFile: _importFromFile,
                   onImportPlaylist: _importPlaylist,
+                  onLinkImportPlaylist: () => Navigator.push(
+                    context,
+                    QSlidePageRoute(
+                      builder: (_) =>
+                          LinkImportPage(coordinator: widget.coordinator),
+                    ),
+                  ),
                   onExportAllPlaylists: _exportAllPlaylists,
                   onExportOnePlaylist: _exportOnePlaylist,
                 ),
@@ -1114,6 +1137,7 @@ class DataScreen extends StatelessWidget {
     required this.onImportList,
     required this.onImportFile,
     required this.onImportPlaylist,
+    required this.onLinkImportPlaylist,
     required this.onExportAllPlaylists,
     required this.onExportOnePlaylist,
   });
@@ -1121,6 +1145,7 @@ class DataScreen extends StatelessWidget {
   final Future<void> Function() onImportList;
   final Future<void> Function() onImportFile;
   final Future<void> Function() onImportPlaylist;
+  final VoidCallback onLinkImportPlaylist;
   final Future<void> Function() onExportAllPlaylists;
   final Future<void> Function() onExportOnePlaylist;
   @override
@@ -1163,6 +1188,11 @@ class DataScreen extends StatelessWidget {
                   title: '导入歌单',
                   subtitle: 'M3U8 / M3U / 清聆 JSON，按曲库自动对齐',
                   onTap: onImportPlaylist,
+                ),
+                _Row(
+                  title: '链接导入歌单',
+                  subtitle: '粘贴歌单链接，由已导入的音源插件解析',
+                  onTap: onLinkImportPlaylist,
                 ),
                 _Row(
                   title: '导出全部歌单',

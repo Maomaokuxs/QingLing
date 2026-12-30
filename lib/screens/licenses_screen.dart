@@ -19,6 +19,11 @@ const _groups = <String, List<_LicenseItem>>{
     _LicenseItem('audioplayers', 'Blue Fire', 'audioplayers'),
     _LicenseItem('permission_handler', 'Baseflow', 'permission_handler'),
     _LicenseItem('file_picker', 'Miguel Ruivo', 'file_picker'),
+    _LicenseItem(
+      'flutter_js_runtime',
+      'flutter_js_runtime contributors',
+      'flutter_js_runtime',
+    ),
   ],
   'Apache-2.0': [
     _LicenseItem('mingcute_flutter', 'MingCute', 'mingcute_flutter'),
