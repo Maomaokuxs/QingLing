@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 通知栏操作图标：矢量 24dp，与系统上一首/暂停/下一首同尺寸。
-     此前用 96x96 PNG 放 drawable/（mdpi 桶），系统按 96dp 显示而巨大被裁。
-     顺序图标用疏三线：无圆点，线加粗、间距拉开，小尺寸下不糊。 -->
+     顺序图标用同向双箭头：两根平行箭头都向右，上下留足间隙、
+     箭头头不碰另一根，头不大、小尺寸下清晰不糊。
+     与播放页 QSequentialIcon 同形。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24"
     android:tint="#FFFFFF">
-    <path android:fillColor="@android:color/white"
-        android:pathData="M5.2,5H18.8A1.2,1.2 0,0 1,20 6.2A1.2,1.2 0,0 1,18.8 7.4H5.2A1.2,1.2 0,0 1,4 6.2A1.2,1.2 0,0 1,5.2 5ZM5.2,10.8H18.8A1.2,1.2 0,0 1,20 12A1.2,1.2 0,0 1,18.8 13.2H5.2A1.2,1.2 0,0 1,4 12A1.2,1.2 0,0 1,5.2 10.8ZM5.2,16.6H18.8A1.2,1.2 0,0 1,20 17.8A1.2,1.2 0,0 1,18.8 19H5.2A1.2,1.2 0,0 1,4 17.8A1.2,1.2 0,0 1,5.2 16.6Z"/>
+    <path android:strokeColor="@android:color/white"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,8H16.5M13.8,5.4L17.4,8L13.8,10.6M4,16H16.5M13.8,13.4L17.4,16L13.8,18.6"/>
 </vector>

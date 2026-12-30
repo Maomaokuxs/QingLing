@@ -5491,11 +5491,14 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      modeIcon,
-                      size: 24,
-                      color: modeActive ? t.primary : t.muted,
-                    ),
+                    if (player.mode == PlayMode.sequential)
+                      QSequentialIcon(size: 24, color: t.muted)
+                    else
+                      Icon(
+                        modeIcon,
+                        size: 24,
+                        color: modeActive ? t.primary : t.muted,
+                      ),
                     const SizedBox(height: 2),
                     Text(
                       player.mode.shortLabel,

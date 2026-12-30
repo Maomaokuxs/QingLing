@@ -85,6 +85,44 @@ class QIcons {
   static const dragHandle = MingCuteRegularConst.rows_3;
 }
 
+/// 顺序播放图标：两根平行同向（向右）箭头，自绘与通知栏
+/// ic_stat_mode_sequential 同形。上下箭头留足间隙、箭头头
+/// 不碰另一根，头不大、小尺寸下清晰不糊。
+class QSequentialIcon extends StatelessWidget {
+  const QSequentialIcon({super.key, required this.size, required this.color});
+  final double size;
+  final Color color;
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _SequentialPainter(color));
+}
+
+class _SequentialPainter extends CustomPainter {
+  const _SequentialPainter(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final k = size.width / 24;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 * k
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (final y in [8.0, 16.0]) {
+      canvas.drawLine(Offset(4 * k, y * k), Offset(16.5 * k, y * k), paint);
+      final head = Path()
+        ..moveTo(13.8 * k, (y - 2.6) * k)
+        ..lineTo(17.4 * k, y * k)
+        ..lineTo(13.8 * k, (y + 2.6) * k);
+      canvas.drawPath(head, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SequentialPainter old) => old.color != color;
+}
+
 /// 清聆设计令牌：唯一定义处，逐项对照当前 mock
 /// ui-mock/flclash-motion-optimized.html。
 /// 白色表面 + 单一摄取高亮色：accent 为当前高亮色，
