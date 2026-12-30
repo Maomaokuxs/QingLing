@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/screens/prism_shell.dart';
+import 'package:song_dedup/services/player_service.dart';
 import 'package:song_dedup/ui/qingling_ui.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
@@ -270,15 +271,15 @@ void main() {
     expect(capsule().top, 7);
   });
 
-  testWidgets('换源中进度条变波浪，结束恢复直条且副标题无失败字样', (tester) async {
+  testWidgets('副标题状态机：加载/换源波浪，失败停波浪，成功恢复', (tester) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    Widget row(bool resolving) => _wrap(
+    Widget row(OnlineResolveState state) => _wrap(
       QDockPlayRow(
         song: _song(),
         playing: false,
-        resolving: resolving,
+        resolveState: state,
         progress: 0.42,
         onOpen: () {},
         onPrevious: () {},
@@ -287,17 +288,25 @@ void main() {
         onQueue: () {},
       ),
     );
-    await tester.pumpWidget(row(true));
+    // 点播解析中：波浪 + 正在加载。
+    await tester.pumpWidget(row(OnlineResolveState.loading));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const ValueKey('q-dock-wave')), findsOneWidget);
-    expect(find.byKey(const ValueKey('q-dock-progress-fill')), findsNothing);
+    expect(find.text('正在加载…'), findsOneWidget);
+    // 换源重试：波浪 + 正在换源。
+    await tester.pumpWidget(row(OnlineResolveState.switching));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const ValueKey('q-dock-wave')), findsOneWidget);
     expect(find.text('正在换源…'), findsOneWidget);
-    expect(find.textContaining('播放失败'), findsNothing);
-    // 换源结束（成功或失败）：停波浪回直条，副标题恢复原样。
-    await tester.pumpWidget(row(false));
+    // 失败：停波浪回直条，副标题播放失败。
+    await tester.pumpWidget(row(OnlineResolveState.failed));
     await tester.pump();
     expect(find.byKey(const ValueKey('q-dock-wave')), findsNothing);
     expect(find.byKey(const ValueKey('q-dock-progress-fill')), findsOneWidget);
+    expect(find.text('播放失败'), findsOneWidget);
+    // 成功/无状态：恢复歌手·格式。
+    await tester.pumpWidget(row(OnlineResolveState.none));
+    await tester.pump();
     expect(find.text('ANU · FLAC'), findsOneWidget);
     expect(find.textContaining('播放失败'), findsNothing);
   });

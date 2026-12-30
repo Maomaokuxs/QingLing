@@ -4234,7 +4234,7 @@ class QMiniPlayer extends StatelessWidget {
         return QDockPlayRow(
           song: song,
           playing: song != null && player.playing,
-          resolving: player.resolving,
+          resolveState: player.resolveState,
           progress: frac,
           onOpen: () => _pushPlayer(context, coordinator),
           onPrevious: song == null ? null : player.skipToPrevious,
@@ -4255,7 +4255,7 @@ class QDockPlayRow extends StatefulWidget {
     super.key,
     required this.song,
     required this.playing,
-    this.resolving = false,
+    this.resolveState = OnlineResolveState.none,
     required this.progress,
     required this.onOpen,
     required this.onPrevious,
@@ -4269,10 +4269,15 @@ class QDockPlayRow extends StatefulWidget {
   final SongFile? song;
   final bool playing;
 
-  /// 前台解析/换源中：胶囊进度条变整条波浪流动，
-  /// 副标题显示「正在换源…」；成功恢复直条进度，
-  /// 失败停波浪、副标题恢复原样，失败只走原有提示。
-  final bool resolving;
+  /// 在线状态机：加载/换源中胶囊进度条变波浪流动、
+  /// 副标题「正在加载…/正在换源…」；失败停波浪、
+  /// 副标题「播放失败」（原有提示照常）；成功恢复
+  /// 直条与歌手·格式。
+  final OnlineResolveState resolveState;
+
+  bool get resolving =>
+      resolveState == OnlineResolveState.loading ||
+      resolveState == OnlineResolveState.switching;
 
   /// 播放进度 0~1。
   final double progress;
@@ -4428,12 +4433,15 @@ class _QDockPlayRowState extends State<QDockPlayRow>
     final s = song;
     final subtitle = s == null
         ? '选择一首歌曲开始播放'
-        : widget.resolving
-        ? '正在换源…'
-        : [
-            if (s.artist.isNotEmpty) s.artist,
-            if (s.extension.isNotEmpty) s.extension.toUpperCase(),
-          ].join(' · ');
+        : switch (widget.resolveState) {
+            OnlineResolveState.loading => '正在加载…',
+            OnlineResolveState.switching => '正在换源…',
+            OnlineResolveState.failed => '播放失败',
+            OnlineResolveState.none => [
+              if (s.artist.isNotEmpty) s.artist,
+              if (s.extension.isNotEmpty) s.extension.toUpperCase(),
+            ].join(' · '),
+          };
     final row = GestureDetector(
       onTap: onOpen,
       onHorizontalDragUpdate: song == null
@@ -4490,10 +4498,16 @@ class _QDockPlayRowState extends State<QDockPlayRow>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: widget.resolving ? t.primary : t.muted,
-                          fontWeight: widget.resolving
-                              ? FontWeight.w800
-                              : FontWeight.normal,
+                          color: switch (widget.resolveState) {
+                            OnlineResolveState.failed => t.danger,
+                            OnlineResolveState.loading ||
+                            OnlineResolveState.switching => t.primary,
+                            OnlineResolveState.none => t.muted,
+                          },
+                          fontWeight:
+                              widget.resolveState == OnlineResolveState.none
+                              ? FontWeight.normal
+                              : FontWeight.w800,
                         ),
                       ),
                     ],

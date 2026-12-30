@@ -24,6 +24,11 @@ import 'settings_service.dart';
 /// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
 enum PlayMode { sequential, shuffle, repeatAll, repeatOne }
 
+/// 在线当前曲副标题状态：点播解析中加载、直链失败
+/// 换源重试中换源、全失败播放失败、成功/本地无状态
+/// 恢复歌手·格式。失败原有提示照常发，不互相替代。
+enum OnlineResolveState { none, loading, switching, failed }
+
 extension PlayModeLabel on PlayMode {
   String get label => switch (this) {
     PlayMode.sequential => '顺序播放',
@@ -228,9 +233,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 这首自然播完切走、或用户改点别的歌时清除/更换。
   String? _userTappedPath;
 
-  /// 当前曲播放失败的内部标记：值为失败曲 path，真实源
-  /// 持续播起来/改点别的歌即清除。失败呈现走原有提示，
-  /// 不进底栏副标题。
+  /// 当前曲播放失败标记：值为失败曲 path，真实源持续
+  /// 播起来/改点别的歌即清除。副标题显示「播放失败」，
+  /// 原有失败提示照常发。
   String? _failedPath;
 
   /// 播放代次：用户每次点播/手动切歌/暂停/恢复都递增。
@@ -278,15 +283,33 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 播放时底栏进度条无故变波浪。界面据此把简约播放器
   /// 进度条切成波浪流动，成功/失败都恢复直条。
   int _foregroundResolving = 0;
+  int _foregroundSwitching = 0;
   bool get resolving => _foregroundResolving > 0;
 
-  Future<T> _trackResolving<T>(Future<T> Function() run) async {
+  /// 副标题状态：换源重试优先于普通解析，失败只认
+  /// 当前曲的失败标记，改点别的歌即恢复。
+  OnlineResolveState get resolveState {
+    if (_foregroundSwitching > 0) return OnlineResolveState.switching;
+    if (resolving) return OnlineResolveState.loading;
+    final c = current;
+    if (c != null && _failedPath == c.path) {
+      return OnlineResolveState.failed;
+    }
+    return OnlineResolveState.none;
+  }
+
+  Future<T> _trackResolving<T>(
+    Future<T> Function() run, {
+    bool switching = false,
+  }) async {
     _foregroundResolving++;
+    if (switching) _foregroundSwitching++;
     notifyListeners();
     try {
       return await run();
     } finally {
       _foregroundResolving--;
+      if (switching) _foregroundSwitching--;
       notifyListeners();
     }
   }
@@ -1164,6 +1187,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     unawaited(
       _trackResolving(
         () => _retryAfterSourceError(song, failedUrl, generation),
+        switching: true,
       ),
     );
   }
