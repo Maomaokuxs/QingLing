@@ -268,5 +268,104 @@ void main() {
         isFalse,
       );
     });
+
+    test('点播判定与队列位置无关，第二首起同样零跳', () {
+      // 点播标记按歌曲 path 记、不看索引：列表第 1 首
+      // 与第 2 首往下失败都停在该曲。
+      for (final consecutive in [1, 2, 3]) {
+        expect(
+          PlayerService.shouldSkipAfterFailure(
+            userTapped: true,
+            consecutiveFailures: consecutive,
+            hasNext: true,
+          ),
+          isFalse,
+        );
+      }
+    });
+  });
+
+  group('持续播放才清失败状态', () {
+    test('刚起播/占位静音不算真播起来', () {
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: Duration.zero,
+          position: const Duration(seconds: 1),
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: const Duration(seconds: 30),
+          position: const Duration(seconds: 35),
+        ),
+        isFalse,
+      );
+    });
+
+    test('真实源播满阈值才算', () {
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: Duration.zero,
+          position: PlayerService.sustainedPlaybackThreshold,
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: const Duration(seconds: 30),
+          position:
+              const Duration(seconds: 30) +
+              PlayerService.sustainedPlaybackThreshold,
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('解析/换源需求判定', () {
+    test('未解析在线歌需要解析', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: true,
+          resolved: false,
+          engineReal: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('直链已解析但引擎还是占位源需要补换源', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: true,
+          resolved: true,
+          engineReal: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('已解析且引擎已是真实源不再处理', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: true,
+          resolved: true,
+          engineReal: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('本地歌不需要解析换源', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: false,
+          resolved: false,
+          engineReal: false,
+        ),
+        isFalse,
+      );
+    });
   });
 }

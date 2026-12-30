@@ -55,51 +55,17 @@ extension PlayModeLabel on PlayMode {
 /// 后台播放与通知栏控制走 audio_service 的媒体会话。
 class PlayerService extends BaseAudioHandler with ChangeNotifier {
   PlayerService._() {
-    _player.playbackEventStream.listen(
-      _broadcastState,
-      onError: _onPlaybackError,
-    );
-    _player.currentIndexStream.listen((i) {
-      if (i != null && i >= 0 && i < _queue.length && i != _index) {
-        final wasAfterCurrent = _sleepAfterCurrent;
-        _index = i;
-        _publishMediaItem(_queue[i]);
-        _persistSoon();
-        _applyLoudnessForCurrent();
-        // 自动切到未解析的在线歌（占位静音源）：解析后换源续播，
-        // 解析失败跳下一首不崩；顺带预取后面在线歌的直链。
-        if (_queue[i].isOnline && !_isResolved(_queue[i])) {
-          unawaited(_resolveCurrentAndPlay(i));
-        }
-        _prefetchOnline(i);
-        if (wasAfterCurrent) {
-          // 播完本首自动切下一首才停；手动跳歌（上一首远未播完）
-          // 视为改主意，取消定时不打断新歌。
-          final remaining = _sleepTrackDuration - _sleepTrackPosition;
-          if (remaining <= const Duration(seconds: 3)) {
-            _clearSleepTimer();
-            unawaited(pause());
-          } else {
-            _clearSleepTimer();
-          }
-        }
-      }
-      notifyListeners();
-    });
-    // 当前曲真正播起来（ready）就清掉它的换源重试记录：
-    // 这条直链已证明能播，后续断流按新一轮失败处理。
-    _player.playerStateStream.listen((state) {
-      if (state.processingState == ProcessingState.ready) {
-        final c = current;
-        if (c != null) {
-          _sourceRetry.remove(c.path);
-          // 真正播起来：连跳计数清零，点播标记完成使命。
-          _consecutiveAutoFailures = 0;
-          if (_userTappedPath == c.path) _userTappedPath = null;
-          if (_failedPath == c.path) _failedPath = null;
-        }
-      }
-    });
+    _player.playbackEventStream.listen(_broadcastState);
+    // 引擎错误走 errorStream（事件里带 errorCode），
+    // playbackEventStream 本身不发 error，挂 onError 永远
+    // 收不到，换源重试会整条失效。
+    _player.errorStream.listen(_onPlaybackError);
+    _player.currentIndexStream.listen(_onEngineIndexChanged);
+    // ready 不清任何失败状态：占位静音源也会 ready，
+    // 直链也可能 ready 后立刻断流。清连跳计数/重试记录
+    // 只认真实源持续播放（见 _noteSustainedPlayback），
+    // 点播标记只在自然切走/用户改点时清（见
+    // _onEngineIndexChanged 与各点播入口）。
     SettingsService.loudnessNormalizationNotifier.addListener(
       _applyLoudnessForCurrent,
     );
@@ -116,6 +82,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
     // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
     _player.positionStream.listen((pos) {
+      _noteSustainedPlayback(pos);
       _sleepTrackPosition = pos;
       _sleepTrackDuration =
           _player.duration ?? Duration(milliseconds: current?.durationMs ?? 0);
@@ -256,13 +223,50 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   bool _intendedPlaying = false;
 
   /// 用户亲手点播的当前曲 path：它失败时停在该曲提示、
-  /// 不连跳（用户点的就是这首，跳走等于没播）。播起来
-  /// （ready）或用户改点别的歌后清除/更换。
+  /// 不连跳（用户点的就是这首，跳走等于没播）。ready
+  /// 不清（占位静音/刚起播就断流都算这首失败）；只在
+  /// 这首自然播完切走、或用户改点别的歌时清除/更换。
   String? _userTappedPath;
 
-  /// 当前曲播放失败的内部标记：值为失败曲 path，播起来/
-  /// 改点别的歌即清除。失败呈现走原有提示，不进底栏副标题。
+  /// 当前曲播放失败的内部标记：值为失败曲 path，真实源
+  /// 持续播起来/改点别的歌即清除。失败呈现走原有提示，
+  /// 不进底栏副标题。
   String? _failedPath;
+
+  /// 播放代次：用户每次点播/手动切歌/暂停/恢复都递增。
+  /// 异步解析/换源/失败连跳链启动时记下代次，完成时
+  /// 代次已变说明用户改了主意，旧链直接作废，不再动
+  /// 队列与引擎（连点多首时旧解析后完成会盖掉新点播）。
+  int _generation = 0;
+
+  /// 引擎索引事件抑制计数：建队列/换源 remove+insert/
+  /// 移动队列期间引擎索引会瞬时抖动（删当前源会先落到
+  /// 下一首），这些事件不能当自然切歌处理，否则会误清
+  /// 点播标记、误触发下一首解析与连跳链。
+  int _suppressIndexEvents = 0;
+
+  /// 随机/单曲下手动下一首/上一首走引擎 seek，落点索引
+  /// 事先不知道：先记标记，索引事件到达时把落点认作
+  /// 用户点播（失败零跳），而不是自动续播。
+  bool _nextIndexUserTapped = false;
+
+  /// 引擎里已是真实源（本地文件/已解析直链）的歌曲对象
+  /// 集合（按对象身份，队列里同 path 重复出现互不串）：
+  /// 在线歌不在集合里就是占位静音源。直链已解析但引擎
+  /// 还是占位（预取与建队列竞态）时也要补换源，不能只
+  /// 看解析缓存就放行静音源播完整首。
+  final _engineRealSources = <SongFile>{};
+
+  /// 正在原位换当前源（remove+insert+seek 之间）：这段
+  /// 到达的引擎错误先记待处理，换源收尾后再走重试，
+  /// 免得与换源并发再开一条重试链互相删插源。
+  bool _swappingCurrentSource = false;
+  String? _pendingSourceErrorPath;
+
+  // 真实源持续播放锚点：从锚点位置往后真实播满
+  // [sustainedPlaybackThreshold] 才清连跳计数/重试记录。
+  String? _sustainAnchorPath;
+  Duration _sustainAnchorPos = Duration.zero;
 
   /// 前台解析/换源进行中计数：点播起播、跳播、恢复播放、
   /// 直链失败换源都算；后台预取后面歌曲不算，免得正常
@@ -286,6 +290,125 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 连跳封顶，免得整队快速刷完、提示被逐首刷掉。
   int _consecutiveAutoFailures = 0;
   Duration _lastNotifiedPosition = Duration.zero;
+
+  /// 真实源持续播放多久才算「真播起来」：清连跳计数与
+  /// 换源重试记录。占位静音与刚起播就断流都不够格，
+  /// 否则每跳一首计数就被 ready/静音清零、封顶永不触发。
+  static const sustainedPlaybackThreshold = Duration(seconds: 8);
+
+  /// 纯逻辑可测：位置相对锚点是否已持续播满阈值。
+  static bool reachedSustainedPlayback({
+    required Duration anchor,
+    required Duration position,
+  }) => position - anchor >= sustainedPlaybackThreshold;
+
+  /// 纯逻辑可测：在线歌是否还需要解析/换源才能真播。
+  /// 直链已解析但引擎里还是占位静音源时同样需要换源。
+  static bool needsResolveOrSwap({
+    required bool isOnline,
+    required bool resolved,
+    required bool engineReal,
+  }) => isOnline && (!resolved || !engineReal);
+
+  bool _needsResolveOrSwap(SongFile s) => needsResolveOrSwap(
+    isOnline: s.isOnline,
+    resolved: _isResolved(s),
+    engineReal: _engineRealSources.contains(s),
+  );
+
+  void _resetSustainAnchor() {
+    _sustainAnchorPath = current?.path;
+    _sustainAnchorPos = _player.position;
+  }
+
+  /// 进度回调里判持续播放：真实源播满阈值才清连跳计数、
+  /// 失败标记与该曲换源重试记录，并把锚点前移，下一轮
+  /// 清除还要再真播满一段（断流重试后只播一两秒又断，
+  /// 重试预算不刷新，最终封顶停下）。
+  void _noteSustainedPlayback(Duration pos) {
+    if (_suppressIndexEvents > 0 || _restoring || !_player.playing) return;
+    final c = current;
+    if (c == null) return;
+    if (_needsResolveOrSwap(c)) {
+      // 占位静音在播：锚点跟着走，永不累计。
+      _sustainAnchorPath = c.path;
+      _sustainAnchorPos = pos;
+      return;
+    }
+    if (_sustainAnchorPath != c.path || pos < _sustainAnchorPos) {
+      _sustainAnchorPath = c.path;
+      _sustainAnchorPos = pos;
+      return;
+    }
+    if (!reachedSustainedPlayback(anchor: _sustainAnchorPos, position: pos)) {
+      return;
+    }
+    _consecutiveAutoFailures = 0;
+    if (_failedPath == c.path) _failedPath = null;
+    final retry = _sourceRetry[c.path];
+    if (retry != null && !retry.handling) _sourceRetry.remove(c.path);
+    _sustainAnchorPos = pos;
+  }
+
+  /// 引擎索引变化（自然播完切下一首/手动 seek 落点）：
+  /// 建队列与换源期间的抖动事件在抑制计数里直接忽略。
+  void _onEngineIndexChanged(int? i) {
+    if (_suppressIndexEvents > 0 || _restoring) {
+      notifyListeners();
+      return;
+    }
+    if (i == null || i < 0 || i >= _queue.length || i == _index) {
+      notifyListeners();
+      return;
+    }
+    final wasAfterCurrent = _sleepAfterCurrent;
+    _index = i;
+    _resetSustainAnchor();
+    if (_nextIndexUserTapped) {
+      // 手动下一首/上一首的落点：认作用户点播，零跳。
+      _nextIndexUserTapped = false;
+      _userTappedPath = _queue[i].path;
+      _consecutiveAutoFailures = 0;
+      _failedPath = null;
+      _sourceRetry.remove(_queue[i].path);
+    } else if (_userTappedPath != null && _userTappedPath != _queue[i].path) {
+      // 点播曲自然播完切走：后面是自动续播，恢复连跳封顶口径。
+      _userTappedPath = null;
+    }
+    _publishMediaItem(_queue[i]);
+    _persistSoon();
+    _applyLoudnessForCurrent();
+    if (_intendedPlaying) {
+      // 自动切到未解析/未换源的在线歌（占位静音源）：先暂停
+      // 引擎再解析，免得静音源自己播完又推进一首、连跳链
+      // 与引擎推进叠加刷完整队；失败走统一收尾封顶。
+      if (_needsResolveOrSwap(_queue[i])) {
+        unawaited(_resolveCurrentAndPlay(i, generation: _generation));
+      }
+      _prefetchOnline(i);
+    }
+    if (wasAfterCurrent) {
+      // 播完本首自动切下一首才停；手动跳歌（上一首远未播完）
+      // 视为改主意，取消定时不打断新歌。
+      final remaining = _sleepTrackDuration - _sleepTrackPosition;
+      _clearSleepTimer();
+      if (remaining <= const Duration(seconds: 3)) {
+        unawaited(pause());
+      }
+    }
+    notifyListeners();
+  }
+
+  /// 换源期间记下的待处理引擎错误：收尾后仍是当前曲
+  /// 才补走重试入口（同码同索引的重复错误事件会被
+  /// errorStream 去重，不补这一下会卡在错误态没人管）。
+  void _processPendingSourceError() {
+    final path = _pendingSourceErrorPath;
+    _pendingSourceErrorPath = null;
+    if (path != null && current?.path == path) {
+      _onPlaybackError(PlayerException(0, 'source error', _index));
+    }
+  }
 
   // 睡眠定时：到时暂停；或播完本首暂停。进程在后台/锁屏时
   // 前台服务保活，Timer 照常触发。
@@ -526,10 +649,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           .length
           .clamp(0, queue.length - 1);
       _restoring = true;
+      _suppressIndexEvents++;
       _queue = List.unmodifiable(queue);
       _index = index;
       _mode = saved.mode;
       _intendedPlaying = false;
+      _userTappedPath = null;
+      _recordEngineSources(queue, forRestore: true);
       _publishMediaItem(current!);
       // 恢复不加载在线直链（可能已过期/网络慢，会卡住启动白屏）：
       // 在线歌先占位，点播放时再解析。整段加超时兜底。
@@ -549,6 +675,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await _applyMode();
       await _player.pause();
       _restoring = false;
+      _suppressIndexEvents--;
+      _resetSustainAnchor();
       notifyListeners();
       AppLog.info(
         'player restored index=$_index queue=${queue.length} '
@@ -557,7 +685,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       // 剔除过失效曲目时把清理后的队列写回。
       if (queue.length != saved.queue.length) _persistSoon();
     } catch (e) {
-      _restoring = false;
+      if (_restoring) {
+        _restoring = false;
+        _suppressIndexEvents--;
+      }
       AppLog.warn('player restore failed', e);
     }
   }
@@ -781,6 +912,81 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     );
   }
 
+  /// 整队设源后记录哪些歌曲在引擎里已是真实源：
+  /// 本地歌恒真，在线歌看当时是否已解析（恢复态在线歌
+  /// 一律占位，不算真实源）。
+  void _recordEngineSources(List<SongFile> songs, {bool forRestore = false}) {
+    _engineRealSources
+      ..clear()
+      ..addAll([
+        for (final s in songs)
+          if (!s.isOnline || (!forRestore && _isResolved(s))) s,
+      ]);
+  }
+
+  /// 原位换第 [at] 首的播放源（占位→直链/死链→新直链）：
+  /// remove+insert 期间抑制索引事件；换的正是当前曲时
+  /// 引擎会先落到下一首，换完把索引与位置 seek 回来，
+  /// 调用方随后再按自己的位置 seek 一次也无妨。
+  /// [deferPendingError] 为真时换源期间记下的引擎错误
+  /// 不在这里补处理，留给调用方收尾（重试链）统一补。
+  Future<void> _swapSourceAt(
+    int at,
+    SongFile song, {
+    bool deferPendingError = false,
+  }) async {
+    final wasCurrent = at == _index;
+    final pos = wasCurrent ? _player.position : Duration.zero;
+    _suppressIndexEvents++;
+    if (wasCurrent) _swappingCurrentSource = true;
+    try {
+      await _player.removeAudioSourceAt(at);
+      await _player.insertAudioSource(at, _sourceOf(song));
+      if (!song.isOnline || _isResolved(song)) {
+        _engineRealSources.add(song);
+      } else {
+        _engineRealSources.remove(song);
+      }
+      if (wasCurrent && _player.currentIndex != at) {
+        await _player.seek(pos, index: at);
+      }
+    } finally {
+      if (wasCurrent) _swappingCurrentSource = false;
+      _suppressIndexEvents--;
+    }
+    if (!wasCurrent && _suppressIndexEvents == 0) {
+      // 换非当前源期间引擎自然推进过：补处理那次切歌，
+      // 免得新当前曲是占位静音却没人解析。
+      final engineIndex = _player.currentIndex;
+      if (engineIndex != null && engineIndex != _index) {
+        _onEngineIndexChanged(engineIndex);
+      }
+    }
+    if (wasCurrent && !deferPendingError) {
+      _processPendingSourceError();
+    }
+  }
+
+  /// 失败停下时把引擎对齐到当前队列/索引并暂停：解析
+  /// 失败时引擎里还是上一队列，不对齐的话界面曲目与
+  /// 引擎进度/时长对不上，点播放还会先播错歌。
+  Future<void> _alignEnginePaused(int index) async {
+    if (_queue.isEmpty || index < 0 || index >= _queue.length) return;
+    _suppressIndexEvents++;
+    try {
+      _recordEngineSources(_queue);
+      await _player.setAudioSources([
+        for (final s in _queue) _sourceOf(s),
+      ], initialIndex: index);
+      await _player.pause();
+    } catch (e) {
+      AppLog.warn('player align engine failed', e);
+    } finally {
+      _suppressIndexEvents--;
+    }
+    _resetSustainAnchor();
+  }
+
   /// 播放失败提示（全换源失败才发）：界面监听弹提示条，
   /// seq 递增保证同一文案连发也触发。
   final playbackErrorNotifier = ValueNotifier<({int seq, String message})?>(
@@ -789,9 +995,14 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   int _playbackErrorSeq = 0;
 
   /// 在线歌直链失败的重试记录（按歌曲 path）：已试链接
-  /// 集合 + 已重解析次数 + 处理中防重入。
+  /// 集合 + 已重解析次数 + 处理中防重入 + 换源期间又来
+  /// 错误的待处理标记。记录只在真实源持续播满后清，
+  /// ready 不清，否则重解析次数永远到不了上限、无限换源。
   final _sourceRetry =
-      <String, ({Set<String> tried, int reResolves, bool handling})>{};
+      <
+        String,
+        ({Set<String> tried, int reResolves, bool handling, bool pending})
+      >{};
 
   /// 直链失败后的下一步（纯逻辑可测）：升级的 https 先
   /// 回退原 http 试一次；否则排除已试链接换源重解析，
@@ -815,12 +1026,28 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     return (retryUrl: null, reResolve: false);
   }
 
-  /// 引擎报错入口：在线歌的 Source error（code 0 =
-  /// TYPE_SOURCE，明文被拦/直链失效/网络断都在这类）
-  /// 不直接判死——失效该直链缓存，自动回退原链接或
-  /// 换下一个来源重新解析再播，全失败才提示并跳下一首。
-  /// 本地歌与解码类错误保持原日志行为。
+  /// 引擎报错入口（errorStream）：在线歌的 Source error
+  /// （code 0 = TYPE_SOURCE，明文被拦/直链失效/网络断都
+  /// 在这类）不直接判死——失效该直链缓存，自动回退原
+  /// 链接或换下一个来源重新解析再播，全失败才走统一
+  /// 收尾（点播停曲/自动连跳封顶）。本地歌与解码类
+  /// 错误保持原日志行为。
   void _onPlaybackError(Object e) {
+    // 错误事件带的索引与当前不一致：多半是用户已改点
+    // 别的歌后迟到的旧错误，或预载下一首的错误，不拿
+    // 它去重试当前曲。手动下一首/上一首的落点错误除外：
+    // 先把索引事件补处理了再按落点曲处理。
+    if (e is PlayerException && e.index != null && e.index != _index) {
+      if (_nextIndexUserTapped && e.index! >= 0 && e.index! < _queue.length) {
+        _onEngineIndexChanged(e.index);
+      } else {
+        AppLog.warn(
+          'player stale source error index=${e.index} current=$_index',
+          e,
+        );
+        return;
+      }
+    }
     final song = current;
     final isSourceError = e is PlayerException && e.code == 0;
     if (!isSourceError || song == null || !song.isOnline) {
@@ -831,11 +1058,30 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       );
       return;
     }
+    // 已停下提示过的失败曲/用户已暂停/引擎里还是占位
+    // 静音源：不启动重试，免得暂停态自己换源开播。
+    if (!_intendedPlaying || _failedPath == song.path) return;
+    if (!_engineRealSources.contains(song)) {
+      AppLog.warn('player source error on placeholder index=$_index', e);
+      return;
+    }
     final failedUrl = song.onlineUrl ?? '';
     final state =
         _sourceRetry[song.path] ??
-        (tried: <String>{}, reResolves: 0, handling: false);
-    if (state.handling) return;
+        (tried: <String>{}, reResolves: 0, handling: false, pending: false);
+    if (state.handling) {
+      // 重试进行中又来错误：换源窗口内的先记待处理，
+      // 收尾补走；解析阶段的重复事件直接忽略。
+      if (_swappingCurrentSource && !state.pending) {
+        _sourceRetry[song.path] = (
+          tried: state.tried,
+          reResolves: state.reResolves,
+          handling: true,
+          pending: true,
+        );
+      }
+      return;
+    }
     final tried = {...state.tried, if (failedUrl.isNotEmpty) failedUrl};
     AppLog.event(
       'player',
@@ -844,6 +1090,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         'host': Uri.tryParse(failedUrl)?.host ?? '',
         'source': song.sourceName ?? '',
         'code': e.code,
+        'index': _index,
+        'userTapped': _userTappedPath == song.path,
         'reResolves': state.reResolves,
       },
       warn: true,
@@ -852,13 +1100,27 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       tried: tried,
       reResolves: state.reResolves,
       handling: true,
+      pending: false,
     );
-    unawaited(_trackResolving(() => _retryAfterSourceError(song, failedUrl)));
+    final generation = _generation;
+    unawaited(
+      _trackResolving(
+        () => _retryAfterSourceError(song, failedUrl, generation),
+      ),
+    );
   }
 
-  Future<void> _retryAfterSourceError(SongFile song, String failedUrl) async {
+  Future<void> _retryAfterSourceError(
+    SongFile song,
+    String failedUrl,
+    int generation,
+  ) async {
     final index = _index;
     final position = _player.position;
+    bool stillCurrent() =>
+        generation == _generation &&
+        _index == index &&
+        identical(current, song);
     try {
       final state = _sourceRetry[song.path]!;
       final plan = planSourceRetry(
@@ -869,16 +1131,20 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       );
       if (plan.retryUrl != null) {
         // 升级的 https 播不了：回退原 http 直链（明文
-        // 兜底已放行），不换源、不重新解析。
+        // 兜底已放行），不换源、不重新解析。handling
+        // 保持到换源续播完成，期间的错误记待处理。
         song.onlineUrl = plan.retryUrl;
         song.onlineUrlUpgraded = false;
         song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
         _sourceRetry[song.path] = (
           tried: {...state.tried, plan.retryUrl!},
           reResolves: state.reResolves,
-          handling: false,
+          handling: true,
+          pending: state.pending,
         );
-        await _swapAndResume(index, song, position);
+        if (stillCurrent()) {
+          await _swapAndResume(index, song, position, generation);
+        }
         return;
       }
       if (plan.reResolve) {
@@ -888,26 +1154,34 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         song.onlineHeaders = null;
         song.onlineUrlAtMs = 0;
         song.onlineUrlUpgraded = false;
+        _engineRealSources.remove(song);
         _sourceRetry[song.path] = (
           tried: state.tried,
           reResolves: state.reResolves + 1,
-          handling: false,
+          handling: true,
+          pending: state.pending,
         );
         await OnlineService.resolveMedia(
           song,
           force: true,
           excludeUrls: state.tried,
         );
-        await _swapAndResume(index, song, position);
+        if (stillCurrent()) {
+          await _swapAndResume(index, song, position, generation);
+        }
         return;
       }
-      await _giveUpSourceError(index, song);
+      if (stillCurrent()) {
+        await _giveUpSourceError(index, song, generation);
+      }
     } catch (err) {
       AppLog.warn(
         'player source retry failed source=${song.sourceName}',
         err is OnlineException ? err.message : err,
       );
-      await _giveUpSourceError(index, song);
+      if (stillCurrent()) {
+        await _giveUpSourceError(index, song, generation);
+      }
     } finally {
       final s = _sourceRetry[song.path];
       if (s != null && s.handling) {
@@ -915,7 +1189,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           tried: s.tried,
           reResolves: s.reResolves,
           handling: false,
+          pending: false,
         );
+        // 换源窗口内又报过错：新源大概率也已判死，补走
+        // 一次入口计入重试预算，而不是卡在错误态。
+        if (s.pending && stillCurrent() && _intendedPlaying) {
+          _onPlaybackError(PlayerException(0, 'source error', index));
+        }
       }
     }
   }
@@ -925,12 +1205,18 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     int index,
     SongFile song,
     Duration position,
+    int generation,
   ) async {
-    if (_index != index || current?.path != song.path) return;
-    await _player.removeAudioSourceAt(index);
-    await _player.insertAudioSource(index, _sourceOf(song));
+    if (generation != _generation ||
+        _index != index ||
+        !identical(current, song)) {
+      return;
+    }
+    await _swapSourceAt(index, song, deferPendingError: true);
     _persistSoon();
+    if (generation != _generation || _index != index) return;
     await _player.seek(position, index: index);
+    _resetSustainAnchor();
     if (_intendedPlaying) await _playEngine();
     notifyListeners();
   }
@@ -957,15 +1243,21 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   }
 
   /// 单曲播放失败统一收尾（解析失败/直链换源全失败）：
-  /// 点播的歌停在该曲明确提示；自动续播连跳封顶，
-  /// 跳的过程中不逐首弹提示（免得被刷掉看不见），
-  /// 停下时才提示一次。
+  /// 点播的歌停在该曲明确提示、绝不换歌；自动续播连跳
+  /// 封顶（最多连跳 [maxConsecutiveAutoSkips] 首），跳的
+  /// 过程中不逐首弹提示（免得被刷掉看不见），停下时
+  /// 明确提示一次。代次已变（用户改点/暂停）直接作废。
   Future<void> _handleTrackFailure(
     int index,
     SongFile song, {
+    required int generation,
     String message = '这首歌暂时无法播放，已尝试更换来源',
   }) async {
-    if (_index != index || current?.path != song.path) return;
+    if (generation != _generation ||
+        _index != index ||
+        !identical(current, song)) {
+      return;
+    }
     final userTapped = _userTappedPath == song.path;
     if (!userTapped) _consecutiveAutoFailures++;
     final hasNext = index + 1 < _queue.length;
@@ -973,6 +1265,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       'player',
       'track_failure',
       fields: {
+        'index': index,
         'userTapped': userTapped,
         'consecutive': _consecutiveAutoFailures,
         'hasNext': hasNext,
@@ -989,42 +1282,51 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     _failedPath = song.path;
+    _intendedPlaying = false;
+    // 停在该曲：引擎对齐到该曲暂停（解析失败时引擎里
+    // 还是上一队列/上一首），不让引擎自己再推进。
+    await _alignEnginePaused(index);
+    if (generation != _generation) return;
     _notifyPlaybackError(
       !userTapped && _consecutiveAutoFailures > 1 ? '连续多首无法播放，已停下' : message,
     );
-    _intendedPlaying = false;
-    try {
-      await _player.pause();
-    } catch (_) {}
     notifyListeners();
   }
 
   /// 换源全失败：走统一收尾（点播停曲/自动连跳封顶）。
-  Future<void> _giveUpSourceError(int index, SongFile song) async {
+  Future<void> _giveUpSourceError(
+    int index,
+    SongFile song,
+    int generation,
+  ) async {
     _sourceRetry.remove(song.path);
     song.onlineUrl = null;
     song.onlineHeaders = null;
     song.onlineUrlAtMs = 0;
     song.onlineUrlUpgraded = false;
-    await _handleTrackFailure(index, song);
+    _engineRealSources.remove(song);
+    await _handleTrackFailure(index, song, generation: generation);
   }
 
   final _resolving = <String, Future<bool>>{};
 
-  /// 解析第 [i] 首在线歌并原位换源；队列已变/解析失败返回
-  /// false。换源期间引擎索引可能抖动，调用方负责 seek 纠正。
+  /// 解析第 [i] 首在线歌并原位换源；队列已变/解析失败
+  /// 返回 false。直链已解析但引擎里还是占位静音源时
+  /// 只补换源不重解析。换源落点按歌曲对象身份找，
+  /// 队列里同 path 重复出现不串到第一首。
   Future<bool> _resolveAndSwap(int i) {
     if (i < 0 || i >= _queue.length) return Future.value(false);
     final song = _queue[i];
     if (!song.isOnline) return Future.value(true);
-    if (_isResolved(song)) return Future.value(true);
+    if (!_needsResolveOrSwap(song)) return Future.value(true);
     return _resolving.putIfAbsent(song.path, () async {
       try {
-        await OnlineService.resolveMedia(song);
-        final at = _queue.indexWhere((s) => s.path == song.path);
+        if (!_isResolved(song)) {
+          await OnlineService.resolveMedia(song);
+        }
+        final at = _queue.indexWhere((s) => identical(s, song));
         if (at < 0) return false;
-        await _player.removeAudioSourceAt(at);
-        await _player.insertAudioSource(at, _sourceOf(song));
+        await _swapSourceAt(at, song);
         _persistSoon();
         return true;
       } catch (e) {
@@ -1039,37 +1341,58 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     });
   }
 
-  /// 自动切到未解析在线歌时补解析续播；失败跳下一首。
-  Future<void> _resolveCurrentAndPlay(int i) async {
+  /// 自动切到未解析/未换源在线歌时补解析续播：先暂停
+  /// 引擎，免得占位静音源自己播完推进下一首，与失败
+  /// 连跳链叠加刷队；失败走统一收尾（连跳封顶/停曲）。
+  Future<void> _resolveCurrentAndPlay(int i, {required int generation}) async {
+    try {
+      await _player.pause();
+    } catch (_) {}
     final ok = await _trackResolving(() => _resolveAndSwap(i));
-    if (_index != i) return;
+    if (generation != _generation || _index != i) return;
     if (!ok) {
-      // 自动切过来的歌解析失败：统一收尾，连跳封顶。
-      await _handleTrackFailure(i, _queue[i], message: '这首歌暂时无法播放');
+      await _handleTrackFailure(
+        i,
+        _queue[i],
+        generation: generation,
+        message: '这首歌暂时无法播放',
+      );
       return;
     }
     try {
       await _player.seek(Duration.zero, index: i);
+      _resetSustainAnchor();
       if (_intendedPlaying) await _playEngine();
     } catch (e) {
       AppLog.warn('player online resume failed', e);
+      if (e is PlayerException && e.code == 0) _onPlaybackError(e);
     }
     notifyListeners();
   }
 
   /// 预取当前之后两首在线歌的直链并换源，切歌不等待。
+  /// 预取失败只记日志不重试、不影响当前播放；换源落点
+  /// 按对象身份找，预取期间用户改点新队列时旧对象不
+  /// 在新队列里，换源自动作废。
   void _prefetchOnline(int from) {
+    if (!_intendedPlaying) return;
     for (var i = from + 1; i <= from + 2 && i < _queue.length; i++) {
       final song = _queue[i];
-      if (song.isOnline && !_isResolved(song)) {
+      if (_needsResolveOrSwap(song)) {
         unawaited(_resolveAndSwap(i));
       }
     }
   }
 
-  /// 以 [songs] 为队列从第 [start] 首开始播。
+  /// 以 [songs] 为队列从第 [start] 首开始播。用户点播
+  /// 入口（列表任意位置都一样）：先暂停旧引擎并抑制
+  /// 索引事件，解析期间旧队列的切歌/ready 事件不许
+  /// 污染新队列；连点多首时只有最后一次点播生效，
+  /// 先发的解析后完成也作废，不盖掉新点播。
   Future<void> playQueue(List<SongFile> songs, int start) async {
     if (songs.isEmpty) return;
+    final generation = ++_generation;
+    _nextIndexUserTapped = false;
     _intendedPlaying = true;
     // 用户点播即新一轮：清换源记录与连跳计数，标记
     // 点播曲——它失败停在该曲，不连跳整队。
@@ -1079,21 +1402,35 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _sourceRetry.remove(songs[start.clamp(0, songs.length - 1)].path);
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
+    _suppressIndexEvents++;
     try {
       _publishMediaItem(current!);
+      notifyListeners();
+      // 先停旧引擎：解析要等几秒，旧歌继续播会切歌/
+      // ready，事件按新队列解释会误清点播标记、误触发
+      // 新队列的解析与连跳链。
+      try {
+        await _player.pause();
+      } catch (_) {}
+      if (generation != _generation) return;
       // 起播的在线歌先解析直链再设源，不让用户先听占位静音；
       // 其余在线歌占位 + 预取，整队不逐首等解析。
       if (current!.isOnline && !_isResolved(current!)) {
         await _trackResolving(() => OnlineService.resolveMedia(current!));
       }
+      if (generation != _generation) return;
       // 先关/开随机再设源：上一队列的随机序不能带进新队列，
       // 顺序模式下队列就是列表原序、下一首即列表下一首。
       await _applyMode();
+      if (generation != _generation) return;
+      _recordEngineSources(songs);
       await _player.setAudioSources([
         for (final s in songs) _sourceOf(s),
       ], initialIndex: _index);
+      if (generation != _generation) return;
       _prefetchOnline(_index);
       await _applyMode();
+      if (generation != _generation) return;
       AppLog.event(
         'player',
         'queue_build',
@@ -1105,6 +1442,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         },
       );
       _applyLoudnessForCurrent();
+      _resetSustainAnchor();
       notifyListeners();
       AppLog.info(
         'player start index=$_index queue=${songs.length} fmt=${current?.extension} durMs=${current?.durationMs}',
@@ -1112,19 +1450,34 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _persistSoon();
       await _playEngine();
     } catch (e) {
+      if (generation != _generation) return;
       AppLog.warn('player playQueue failed', e);
-      // 点播曲解析失败：停在该曲提示，不连跳、也不再
-      // 抛给界面重复提示。队列已指向该曲，用户可重试
-      // 或手动下一首。非解析类异常保持原样抛出。
       final c = current;
-      if (c != null && c.isOnline && !_isResolved(c)) {
+      if (c != null && c.isOnline) {
+        // 直链已解析但设源加载失败（死链）：走引擎错误
+        // 同一入口换源重试，全失败停在该曲提示；重复的
+        // errorStream 事件会被 handling 挡掉。
+        if (e is PlayerException && e.code == 0 && _isResolved(c)) {
+          if (_sourceRetry[c.path]?.handling != true) {
+            _onPlaybackError(e);
+          }
+          return;
+        }
+        // 点播曲解析失败：停在该曲提示，不连跳、也不再
+        // 抛给界面重复提示。引擎对齐到该曲暂停，用户
+        // 可点播放重试或手动下一首。
         _failedPath = c.path;
-        _notifyPlaybackError(e is OnlineException ? e.message : '这首歌暂时无法播放');
         _intendedPlaying = false;
+        await _alignEnginePaused(_index);
+        if (generation != _generation) return;
+        _notifyPlaybackError(e is OnlineException ? e.message : '这首歌暂时无法播放');
         notifyListeners();
         return;
       }
+      _intendedPlaying = false;
       rethrow;
+    } finally {
+      _suppressIndexEvents--;
     }
   }
 
@@ -1203,13 +1556,25 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (removedIdx.isEmpty) return;
     final curRemoved = removedIdx.contains(_index);
     final removedBeforeCur = removedIdx.where((i) => i < _index).length;
+    final removedSongs = [for (final i in removedIdx) _queue[i]];
+    if (curRemoved) {
+      // 当前曲被删：作废在飞的解析/连跳链，点播标记随之清。
+      _generation++;
+      if (removedSongs.any((s) => s.path == _userTappedPath)) {
+        _userTappedPath = null;
+      }
+    }
+    _suppressIndexEvents++;
     try {
       for (final i in removedIdx.reversed) {
         await _player.removeAudioSourceAt(i);
       }
     } catch (e) {
       AppLog.warn('player removePaths failed', e);
+    } finally {
+      _suppressIndexEvents--;
     }
+    _engineRealSources.removeAll(removedSongs);
     _queue = List.unmodifiable(
       _queue.where((s) => !paths.contains(s.path)).toList(),
     );
@@ -1223,11 +1588,16 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } else if (curRemoved) {
       _index = (_index - removedBeforeCur).clamp(0, _queue.length - 1);
       _intendedPlaying = false;
+      _suppressIndexEvents++;
       try {
         await _player.pause();
         await _player.seek(Duration.zero, index: _index);
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        _suppressIndexEvents--;
+      }
       _publishMediaItem(_queue[_index]);
+      _resetSustainAnchor();
     } else {
       _index -= removedBeforeCur;
     }
@@ -1284,6 +1654,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 播完接着原队列后面的歌。已在队列里的挪到当前之后
   /// 不重复插入；点的就是当前曲则从头播。单曲循环下
   /// 手动点歌即切回顺序，免得插入的歌一直循环。
+  /// 同属用户点播：解析失败不进队列直接提示，进队列后
+  /// 播放失败停在该曲，绝不往原队列下跳播别的歌。
   Future<void> insertAndPlay(SongFile song) async {
     if (_queue.isEmpty) {
       await playQueue([song], 0);
@@ -1293,9 +1665,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await jumpTo(_index);
       return;
     }
-    // 搜索点歌同属用户点播：失败停在该曲不连跳。
+    final generation = ++_generation;
+    _nextIndexUserTapped = false;
     _consecutiveAutoFailures = 0;
+    _failedPath = null;
     _userTappedPath = song.path;
+    _sourceRetry.remove(song.path);
     if (_mode == PlayMode.repeatOne) {
       _mode = PlayMode.sequential;
       try {
@@ -1303,11 +1678,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       } catch (e) {
         AppLog.warn('player insertAndPlay mode failed', e);
       }
+      if (generation != _generation) return;
     }
     final existing = _queue.indexWhere((s) => s.path == song.path);
     if (existing >= 0) {
       final target = playNextTarget(current: _index, from: existing);
       if (target != null) await moveInQueue(existing, target);
+      if (generation != _generation) return;
       await jumpTo(_index + 1);
       return;
     }
@@ -1319,6 +1696,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         if (_userTappedPath == song.path) _userTappedPath = null;
         rethrow;
       }
+      // 解析期间用户改点了别的歌：这首不再插入。
+      if (generation != _generation) return;
     }
     final target = insertAfterCurrentTarget(
       current: _index,
@@ -1327,47 +1706,77 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final list = List<SongFile>.of(_queue)..insert(target, song);
     _queue = List.unmodifiable(list);
     notifyListeners();
+    _suppressIndexEvents++;
     try {
       await _player.insertAudioSource(target, _sourceOf(song));
+      if (!song.isOnline || _isResolved(song)) {
+        _engineRealSources.add(song);
+      }
     } catch (e) {
       AppLog.warn('player insertAndPlay insert failed', e);
       rethrow;
+    } finally {
+      _suppressIndexEvents--;
     }
+    if (generation != _generation) return;
     await jumpTo(target);
   }
 
   /// 跳到队列第 [i] 首从头播放（点当前曲即重播）。
   /// [userInitiated] 为用户亲手点选/手动下一首：该曲
-  /// 失败停在该曲提示；失败连跳链内部传 false。
+  /// 失败停在该曲提示、绝不换歌；失败连跳链内部传
+  /// false，沿用同一代次与连跳计数，封顶后停下提示。
   Future<void> jumpTo(int i, {bool userInitiated = true}) async {
     if (i < 0 || i >= _queue.length) return;
+    final generation = userInitiated ? ++_generation : _generation;
+    if (userInitiated) _nextIndexUserTapped = false;
     _intendedPlaying = true;
     if (userInitiated) {
       _consecutiveAutoFailures = 0;
       _failedPath = null;
       _userTappedPath = _queue[i].path;
       _sourceRetry.remove(_queue[i].path);
+    } else if (_userTappedPath != _queue[i].path) {
+      // 连跳链已离开点播曲，后面按自动续播口径封顶。
+      _userTappedPath = null;
     }
     _index = i;
     _publishMediaItem(_queue[i]);
     _applyLoudnessForCurrent();
     notifyListeners();
     try {
-      // 跳到未解析的在线歌：先解析换源再 seek；失败走
-      // 统一收尾（点播停曲，自动连跳封顶），不递归刷队。
-      if (_queue[i].isOnline && !_isResolved(_queue[i])) {
+      // 跳到未解析/未换源的在线歌：先暂停引擎再解析换源，
+      // 免得旧歌播完推进/占位静音自己推进与连跳链叠加；
+      // 失败走统一收尾（点播停曲，自动连跳封顶）。
+      if (_needsResolveOrSwap(_queue[i])) {
+        try {
+          await _player.pause();
+        } catch (_) {}
+        if (generation != _generation) return;
         final ok = await _trackResolving(() => _resolveAndSwap(i));
+        if (generation != _generation) return;
         if (!ok) {
-          await _handleTrackFailure(i, _queue[i], message: '这首歌暂时无法播放');
+          await _handleTrackFailure(
+            i,
+            _queue[i],
+            generation: generation,
+            message: '这首歌暂时无法播放',
+          );
           return;
         }
       }
+      if (generation != _generation) return;
       await _player.seek(Duration.zero, index: i);
+      _resetSustainAnchor();
       _prefetchOnline(i);
       _persistSoon();
       await _playEngine();
     } catch (e) {
+      if (generation != _generation) return;
       AppLog.warn('player jumpTo failed', e);
+      // seek 到死链上抛的源错误走同一换源重试入口，
+      // 全失败停曲/封顶，不卡在错误态。
+      if (e is PlayerException && e.code == 0) _onPlaybackError(e);
     }
     notifyListeners();
   }
@@ -1386,11 +1795,14 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final switched = _mode == PlayMode.shuffle;
     if (switched) _mode = PlayMode.sequential;
     notifyListeners();
+    _suppressIndexEvents++;
     try {
       await _player.moveAudioSource(from, target);
       if (switched) await _applyMode();
     } catch (e) {
       AppLog.warn('player moveInQueue failed', e);
+    } finally {
+      _suppressIndexEvents--;
     }
     _persistSoon();
     notifyListeners();
@@ -1423,10 +1835,20 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 左滑移除队列第 [i] 首。移除正在播的：有下一首则顶上来
   /// 从头播（原本暂停则停在开头不自动播）；移除的是队列末尾
   /// 正在播的则停播指向新末尾；队列移除空则停播清空当前曲。
+  /// 顶上来的下一首是在线占位源时先解析换源再播，解析
+  /// 失败按自动续播口径连跳封顶，不播静音源刷队。
   Future<void> removeFromQueue(int i) async {
     if (i < 0 || i >= _queue.length) return;
     final wasCurrent = i == _index;
     final wasIntendedPlaying = _intendedPlaying;
+    final removed = _queue[i];
+    final generation = wasCurrent ? ++_generation : _generation;
+    if (wasCurrent) {
+      _nextIndexUserTapped = false;
+      if (_userTappedPath == removed.path) _userTappedPath = null;
+      _consecutiveAutoFailures = 0;
+      _failedPath = null;
+    }
     final list = List<SongFile>.of(_queue)..removeAt(i);
     _queue = List.unmodifiable(list);
     _index = indexAfterRemove(
@@ -1442,21 +1864,36 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _publishMediaItem(_queue[_index]);
     }
     notifyListeners();
+    _suppressIndexEvents++;
     try {
       await _player.removeAudioSourceAt(i);
+      _engineRealSources.remove(removed);
       if (_queue.isEmpty) {
         await _player.stop();
         mediaItem.add(null);
       } else if (wasCurrent) {
         await _player.seek(Duration.zero, index: _index);
-        if (hasSuccessor && wasIntendedPlaying) {
-          await _playEngine();
-        } else {
-          await _player.pause();
-        }
+        _resetSustainAnchor();
       }
     } catch (e) {
       AppLog.warn('player removeFromQueue failed', e);
+    } finally {
+      _suppressIndexEvents--;
+    }
+    if (wasCurrent && _queue.isNotEmpty && generation == _generation) {
+      if (hasSuccessor && wasIntendedPlaying) {
+        _intendedPlaying = true;
+        if (_needsResolveOrSwap(_queue[_index])) {
+          await _resolveCurrentAndPlay(_index, generation: generation);
+        } else {
+          _prefetchOnline(_index);
+          await _playEngine();
+        }
+      } else {
+        try {
+          await _player.pause();
+        } catch (_) {}
+      }
     }
     _persistSoon();
     notifyListeners();
@@ -1464,23 +1901,40 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   Future<void> toggle() async {
     if (current == null) return;
-    if (_player.playing) {
-      _intendedPlaying = false;
-      _resumeAfterInterruption = false;
-      AppLog.info(
-        'player pause index=$_index posMs=${_player.position.inMilliseconds}',
-      );
-      await _player.pause();
-      unawaited(_abandonFocus());
-      _persistSoon();
+    // 按意图判：解析/换源期间引擎是暂停的，但用户这时
+    // 点按钮是想停下取消，不是再触发一轮解析。
+    if (_intendedPlaying) {
+      await pause();
     } else {
-      // 恢复态的在线歌可能还没解析（占位源）：先解析换源，
-      // 保住恢复进度再播；解析失败停在暂停态不崩。
-      if (current!.isOnline && !_isResolved(current!)) {
+      await _resumeCurrent();
+    }
+    notifyListeners();
+  }
+
+  /// 用户点播放恢复当前曲（恢复态/失败停曲后重试都算
+  /// 用户点播）：这首失败停在该曲提示、绝不换歌；重试
+  /// 预算刷新。占位源先解析换源保住进度，解析失败停
+  /// 在暂停态提示。
+  Future<void> _resumeCurrent() async {
+    final song = current;
+    if (song == null) return;
+    final generation = ++_generation;
+    _nextIndexUserTapped = false;
+    _userTappedPath = song.path;
+    _failedPath = null;
+    _consecutiveAutoFailures = 0;
+    _sourceRetry.remove(song.path);
+    _intendedPlaying = true;
+    try {
+      if (_needsResolveOrSwap(song)) {
         final pos = _player.position;
         final ok = await _trackResolving(() => _resolveAndSwap(_index));
+        if (generation != _generation) return;
         if (!ok) {
-          _failedPath = current!.path;
+          _intendedPlaying = false;
+          _failedPath = song.path;
+          await _alignEnginePaused(_index);
+          if (generation != _generation) return;
           _notifyPlaybackError('这首歌暂时无法播放');
           notifyListeners();
           return;
@@ -1490,50 +1944,52 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
         await _player.seek(Duration.zero, index: _index);
       }
-      _intendedPlaying = true;
+      if (generation != _generation) return;
+      _resetSustainAnchor();
+      _prefetchOnline(_index);
       await _playEngine();
+    } catch (e) {
+      if (generation != _generation) return;
+      AppLog.warn('player resume failed', e);
+      if (e is PlayerException && e.code == 0) {
+        _onPlaybackError(e);
+      } else {
+        _intendedPlaying = false;
+      }
     }
     notifyListeners();
   }
 
   Future<void> seekTo(Duration pos) async {
     await _player.seek(pos);
+    _resetSustainAnchor();
     _persistSoon();
   }
 
   @override
-  Future<void> play() async {
-    _intendedPlaying = true;
-    final song = current;
-    if (song != null && song.isOnline && !_isResolved(song)) {
-      final pos = _player.position;
-      final ok = await _trackResolving(() => _resolveAndSwap(_index));
-      if (!ok) {
-        _intendedPlaying = false;
-        _failedPath = song.path;
-        _notifyPlaybackError('这首歌暂时无法播放');
-        notifyListeners();
-        return;
-      }
-      await _player.seek(pos, index: _index);
-    } else if (_player.processingState == ProcessingState.completed) {
-      await _player.seek(Duration.zero, index: _index);
-    }
-    await _playEngine();
-  }
+  Future<void> play() => _resumeCurrent();
 
   @override
   Future<void> pause() async {
+    // 用户暂停作废在飞的解析/连跳链，免得暂停后链条
+    // 继续换歌或自己开播。
+    _generation++;
+    _nextIndexUserTapped = false;
     _intendedPlaying = false;
     _resumeAfterInterruption = false;
+    AppLog.info(
+      'player pause index=$_index posMs=${_player.position.inMilliseconds}',
+    );
     await _player.pause();
     unawaited(_abandonFocus());
     _persistSoon();
+    notifyListeners();
   }
 
   @override
   Future<void> seek(Duration position) async {
     await _player.seek(position);
+    _resetSustainAnchor();
     _persistSoon();
   }
 
@@ -1549,8 +2005,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     if (_mode == PlayMode.sequential) return; // 末尾停住
-    _consecutiveAutoFailures = 0;
-    await _player.seekToNext();
+    await _engineSkip(next: true);
   }
 
   @override
@@ -1565,8 +2020,30 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     if (_mode == PlayMode.sequential) return;
+    await _engineSkip(next: false);
+  }
+
+  /// 随机/单曲下手动下一首/上一首走引擎 seek：落点认作
+  /// 用户点播（失败零跳），与顺序模式 jumpTo 同口径。
+  Future<void> _engineSkip({required bool next}) async {
+    _generation++;
+    _nextIndexUserTapped = true;
     _consecutiveAutoFailures = 0;
-    await _player.seekToPrevious();
+    _failedPath = null;
+    _intendedPlaying = true;
+    try {
+      if (next) {
+        await _player.seekToNext();
+      } else {
+        await _player.seekToPrevious();
+      }
+      await _playEngine();
+    } catch (e) {
+      _nextIndexUserTapped = false;
+      AppLog.warn('player engine skip failed', e);
+      if (e is PlayerException && e.code == 0) _onPlaybackError(e);
+    }
+    notifyListeners();
   }
 
   /// 通知栏右「关闭」：暂停并收起通知栏/前台服务，
@@ -1574,6 +2051,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   @override
   Future<void> stop() async {
     _clearSleepTimer();
+    _generation++;
+    _nextIndexUserTapped = false;
     _intendedPlaying = false;
     _resumeAfterInterruption = false;
     await _player.pause();
