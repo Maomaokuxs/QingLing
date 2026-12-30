@@ -17,6 +17,8 @@ import 'cache_service.dart';
 import 'loudness_service.dart';
 import 'lyrics_service.dart';
 import 'media_tags_service.dart';
+import 'online/online_models.dart';
+import 'online/online_service.dart';
 import 'settings_service.dart';
 
 /// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
@@ -68,6 +70,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         _publishMediaItem(_queue[i]);
         _persistSoon();
         _applyLoudnessForCurrent();
+        // 自动切到未解析的在线歌（占位静音源）：解析后换源续播，
+        // 解析失败跳下一首不崩；顺带预取后面在线歌的直链。
+        if (_queue[i].isOnline && !_isResolved(_queue[i])) {
+          unawaited(_resolveCurrentAndPlay(i));
+        }
+        _prefetchOnline(i);
         if (wasAfterCurrent) {
           // 播完本首自动切下一首才停；手动跳歌（上一首远未播完）
           // 视为改主意，取消定时不打断新歌。
@@ -314,6 +322,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 切歌不爆音。
   void _applyLoudnessForCurrent() {
     final song = current;
+    // 在线歌不做响度分析（无本地文件），恢复满音量。
+    if (song != null && song.isOnline) {
+      _appliedGainDb = null;
+      _fadeVolumeTo(1.0);
+      return;
+    }
     if (!SettingsService.loudnessNormalizationNotifier.value) {
       _appliedGainDb = null;
       _fadeVolumeTo(1.0);
@@ -453,7 +467,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       final saved = decodePlaybackState(prefs.getString(_stateKey));
       if (saved == null) return;
       final existing = <bool>[
-        for (final s in saved.queue) await File(s.path).exists(),
+        // 在线歌不查本地文件，音源失效也不剔除，播放时再解析。
+        for (final s in saved.queue) s.isOnline || await File(s.path).exists(),
       ];
       final queue = <SongFile>[
         for (var i = 0; i < saved.queue.length; i++)
@@ -476,7 +491,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _intendedPlaying = false;
       _publishMediaItem(current!);
       await _player.setAudioSources(
-        [for (final s in queue) AudioSource.file(s.path)],
+        [for (final s in queue) _sourceOf(s)],
         initialIndex: _index,
         initialPosition: currentKept ? saved.position : Duration.zero,
       );
@@ -589,12 +604,15 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   Future<void> _attachCover(SongFile s) async {
     try {
-      final bytes = await CoverArtService.load(
-        s.id,
-        s.path,
-        s.sizeBytes,
-        mtime: s.dateModified,
-      );
+      // 在线歌封面走 artworkUrl 下载落缓存，与本地同口径补发。
+      final bytes = s.isOnline
+          ? await OnlineService.coverBytes(s.artworkUrl)
+          : await CoverArtService.load(
+              s.id,
+              s.path,
+              s.sizeBytes,
+              mtime: s.dateModified,
+            );
       if (bytes == null || bytes.isEmpty) {
         final uri = await _placeholderCoverUri();
         if (uri != null && current?.path == s.path) {
@@ -605,7 +623,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       final dir = await CacheService.cacheDir();
       final coverDir = Directory('${dir.path}/notification_cover');
       if (!await coverDir.exists()) await coverDir.create(recursive: true);
-      final file = File('${coverDir.path}/${s.id}_${s.sizeBytes}.jpg');
+      final file = File(
+        '${coverDir.path}/${s.isOnline ? s.path.hashCode.abs() : s.id}_${s.sizeBytes}.jpg',
+      );
       if (!await file.exists() || await file.length() != bytes.length) {
         await file.writeAsBytes(bytes, flush: true);
       }
@@ -687,6 +707,94 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     );
   }
 
+  // ---- 在线歌曲播放源 ----
+  // 队列里在线歌先占位静音源（时长对齐），解析出直链后
+  // 原位换源；起播/跳播的那首同步解析，后面的预取解析。
+  // 音源被删/停用/直链过期都只影响该曲：跳过不崩。
+
+  bool _isResolved(SongFile s) =>
+      s.onlineUrl != null &&
+      s.onlineUrl!.isNotEmpty &&
+      DateTime.now().millisecondsSinceEpoch - s.onlineUrlAtMs <
+          OnlineService.mediaUrlTtl.inMilliseconds;
+
+  AudioSource _sourceOf(SongFile s) {
+    if (!s.isOnline) return AudioSource.file(s.path);
+    if (_isResolved(s)) {
+      return AudioSource.uri(Uri.parse(s.onlineUrl!), headers: s.onlineHeaders);
+    }
+    return SilenceAudioSource(
+      duration: Duration(
+        milliseconds: s.durationMs > 0 ? s.durationMs : 180000,
+      ),
+    );
+  }
+
+  final _resolving = <String, Future<bool>>{};
+
+  /// 解析第 [i] 首在线歌并原位换源；队列已变/解析失败返回
+  /// false。换源期间引擎索引可能抖动，调用方负责 seek 纠正。
+  Future<bool> _resolveAndSwap(int i) {
+    if (i < 0 || i >= _queue.length) return Future.value(false);
+    final song = _queue[i];
+    if (!song.isOnline) return Future.value(true);
+    if (_isResolved(song)) return Future.value(true);
+    return _resolving.putIfAbsent(song.path, () async {
+      try {
+        await OnlineService.resolveMedia(song);
+        final at = _queue.indexWhere((s) => s.path == song.path);
+        if (at < 0) return false;
+        await _player.removeAudioSourceAt(at);
+        await _player.insertAudioSource(at, _sourceOf(song));
+        _persistSoon();
+        return true;
+      } catch (e) {
+        AppLog.warn(
+          'player online resolve failed source=${song.sourceName}',
+          e is OnlineException ? e.message : e,
+        );
+        return false;
+      } finally {
+        _resolving.remove(song.path);
+      }
+    });
+  }
+
+  /// 自动切到未解析在线歌时补解析续播；失败跳下一首。
+  Future<void> _resolveCurrentAndPlay(int i) async {
+    final ok = await _resolveAndSwap(i);
+    if (_index != i) return;
+    if (!ok) {
+      if (_intendedPlaying && i + 1 < _queue.length) {
+        await jumpTo(i + 1);
+      } else {
+        _intendedPlaying = false;
+        try {
+          await _player.pause();
+        } catch (_) {}
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      await _player.seek(Duration.zero, index: i);
+      if (_intendedPlaying) await _playEngine();
+    } catch (e) {
+      AppLog.warn('player online resume failed', e);
+    }
+    notifyListeners();
+  }
+
+  /// 预取当前之后两首在线歌的直链并换源，切歌不等待。
+  void _prefetchOnline(int from) {
+    for (var i = from + 1; i <= from + 2 && i < _queue.length; i++) {
+      final song = _queue[i];
+      if (song.isOnline && !_isResolved(song)) {
+        unawaited(_resolveAndSwap(i));
+      }
+    }
+  }
+
   /// 以 [songs] 为队列从第 [start] 首开始播。
   Future<void> playQueue(List<SongFile> songs, int start) async {
     if (songs.isEmpty) return;
@@ -695,9 +803,15 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _index = start.clamp(0, songs.length - 1);
     try {
       _publishMediaItem(current!);
+      // 起播的在线歌先解析直链再设源，不让用户先听占位静音；
+      // 其余在线歌占位 + 预取，整队不逐首等解析。
+      if (current!.isOnline && !_isResolved(current!)) {
+        await OnlineService.resolveMedia(current!);
+      }
       await _player.setAudioSources([
-        for (final s in songs) AudioSource.file(s.path),
+        for (final s in songs) _sourceOf(s),
       ], initialIndex: _index);
+      _prefetchOnline(_index);
       await _applyMode();
       _applyLoudnessForCurrent();
       notifyListeners();
@@ -863,6 +977,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await jumpTo(_index + 1);
       return;
     }
+    // 在线歌插入前先解析，解析失败直接抛给界面提示，不进队列。
+    if (song.isOnline && !_isResolved(song)) {
+      await OnlineService.resolveMedia(song);
+    }
     final target = insertAfterCurrentTarget(
       current: _index,
       length: _queue.length,
@@ -871,7 +989,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _queue = List.unmodifiable(list);
     notifyListeners();
     try {
-      await _player.insertAudioSource(target, AudioSource.file(song.path));
+      await _player.insertAudioSource(target, _sourceOf(song));
     } catch (e) {
       AppLog.warn('player insertAndPlay insert failed', e);
       rethrow;
@@ -888,7 +1006,16 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _applyLoudnessForCurrent();
     notifyListeners();
     try {
+      // 跳到未解析的在线歌：先解析换源再 seek，失败跳下一首。
+      if (_queue[i].isOnline && !_isResolved(_queue[i])) {
+        final ok = await _resolveAndSwap(i);
+        if (!ok) {
+          if (i + 1 < _queue.length) await jumpTo(i + 1);
+          return;
+        }
+      }
       await _player.seek(Duration.zero, index: i);
+      _prefetchOnline(i);
       _persistSoon();
       await _playEngine();
     } catch (e) {
@@ -999,8 +1126,18 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       unawaited(_abandonFocus());
       _persistSoon();
     } else {
-      // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
-      if (_player.processingState == ProcessingState.completed) {
+      // 恢复态的在线歌可能还没解析（占位源）：先解析换源，
+      // 保住恢复进度再播；解析失败停在暂停态不崩。
+      if (current!.isOnline && !_isResolved(current!)) {
+        final pos = _player.position;
+        final ok = await _resolveAndSwap(_index);
+        if (!ok) {
+          notifyListeners();
+          return;
+        }
+        await _player.seek(pos, index: _index);
+      } else if (_player.processingState == ProcessingState.completed) {
+        // 队列播完停在 completed，直接 play 不会从头播，先回到开头。
         await _player.seek(Duration.zero, index: _index);
       }
       _intendedPlaying = true;
@@ -1017,7 +1154,16 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   @override
   Future<void> play() async {
     _intendedPlaying = true;
-    if (_player.processingState == ProcessingState.completed) {
+    final song = current;
+    if (song != null && song.isOnline && !_isResolved(song)) {
+      final pos = _player.position;
+      final ok = await _resolveAndSwap(_index);
+      if (!ok) {
+        _intendedPlaying = false;
+        return;
+      }
+      await _player.seek(pos, index: _index);
+    } else if (_player.processingState == ProcessingState.completed) {
       await _player.seek(Duration.zero, index: _index);
     }
     await _playEngine();
