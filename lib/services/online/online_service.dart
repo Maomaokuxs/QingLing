@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/song_file.dart';
 import '../app_log.dart';
 import '../cache_service.dart';
+import '../data_dir.dart';
 import 'aggregate_search.dart';
 import 'link_platform.dart';
 import 'lx_runtime.dart';
@@ -52,7 +53,12 @@ class OnlineService {
   /// 超过就重新解析，不拿过期链接喂引擎。
   static const mediaUrlTtl = Duration(minutes: 20);
 
-  static Future<void> load() => _store.load();
+  static Future<void> load() async {
+    try {
+      _quality = await loadQuality();
+    } catch (_) {}
+    await _store.load();
+  }
 
   /// 预热已启用落雪源运行时（进在线页/导入后调用）：
   /// 脚本加载与令牌预取后台完成，点播解析不用冷等。
@@ -233,7 +239,7 @@ class OnlineService {
   /// 浏览平台选择保持：落盘记住上次平台，
   /// 切标签、退出、重启都恢复；非法值回退默认。
   static String validBrowsePlatform(String? v) =>
-      builtinPlatformKeys.contains(v) ? v! : 'wy';
+      builtinPlatformKeys.contains(v) ? v! : 'kw';
 
   static Future<String> loadBrowsePlatform() async {
     final prefs = await SharedPreferences.getInstance();
@@ -247,6 +253,22 @@ class OnlineService {
       validBrowsePlatform(platform),
     );
   }
+
+  /// 默认音质（落盘保持）：128k/320k/flac，解析失败降档。
+  static String validQuality(String? v) =>
+      const ['128k', '320k', 'flac'].contains(v) ? v! : '320k';
+
+  static Future<String> loadQuality() async {
+    final prefs = await SharedPreferences.getInstance();
+    return validQuality(prefs.getString('online_quality'));
+  }
+
+  static Future<void> saveQuality(String quality) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('online_quality', validQuality(quality));
+  }
+
+  static String _quality = '320k';
 
   /// 聚合搜索：五平台并行查、交错合并、去重，
   /// 单平台失败不拖垮整次搜索；全失败才报错。
@@ -489,10 +511,15 @@ class OnlineService {
         );
       }
       final detail = lx.error;
-      throw OnlineException(
-        '落雪源没能解析这首$label歌曲的播放地址，请稍后再试'
-        '${detail == null || detail.isEmpty ? '' : '（$detail）'}',
-      );
+      final kind = classifyResolveError(detail);
+      throw OnlineException(switch (kind) {
+        ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
+        ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
+        ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
+        ResolveFailKind.unknown =>
+          '没能解析这首$label歌曲的播放地址，请稍后再试'
+              '${detail == null || detail.isEmpty ? '' : '（$detail）'}',
+      });
     }
     final raw = await _call(song.sourceId!, 'getMediaSource', [
       online.raw,
@@ -548,46 +575,150 @@ class OnlineService {
     );
     String? lastError;
     for (final meta in candidates) {
-      final quality = pickLxQuality(meta.lxSources[lxPlatform] ?? const []);
-      try {
-        final runtime = await _lxPool.obtain(
-          meta,
-          () => _store.readCode(meta.id),
-        );
-        final result = await runtime.callMusicUrl(
-          source: lxPlatform,
-          quality: quality,
-          musicInfo: musicInfo,
-        );
-        // 协议返回 URL 字符串；少数脚本包一层 {url}，一并认，
-        // 但最终都过同一道 http(s)/长度校验。
-        final url = validateLxMusicUrl(result is Map ? result['url'] : result);
-        if (url == null) {
-          lastError = '音源返回的播放地址不正确';
-          AppLog.warn(
-            'online resolve lx invalid url source=${meta.platform} '
-            'lxPlatform=$lxPlatform',
+      final supported = meta.lxSources[lxPlatform] ?? const <String>[];
+      final qualities = [
+        for (final q in lxQualityOrder(_quality))
+          if (supported.contains(q)) q,
+      ];
+      for (final quality in qualities.isEmpty ? ['128k'] : qualities) {
+        try {
+          final runtime = await _lxPool.obtain(
+            meta,
+            () => _store.readCode(meta.id),
           );
-          continue;
+          final result = await runtime.callMusicUrl(
+            source: lxPlatform,
+            quality: quality,
+            musicInfo: musicInfo,
+          );
+          // 协议返回 URL 字符串；少数脚本包一层 {url}，一并认，
+          // 但最终都过同一道 http(s)/长度校验。
+          final url = validateLxMusicUrl(
+            result is Map ? result['url'] : result,
+          );
+          if (url == null) {
+            lastError = '音源返回的播放地址不正确';
+            AppLog.warn(
+              'online resolve lx invalid url source=${meta.platform} '
+              'lxPlatform=$lxPlatform',
+            );
+            continue;
+          }
+          AppLog.info(
+            'online resolve via lx source=${meta.platform} '
+            'lxPlatform=$lxPlatform quality=$quality',
+          );
+          return (url: url, error: null);
+        } catch (e) {
+          lastError = e is OnlineException ? e.message : '$e';
+          if (lastError.length > 80) {
+            lastError = '${lastError.substring(0, 80)}…';
+          }
+          AppLog.warn(
+            'online resolve lx failed source=${meta.platform} '
+            'lxPlatform=$lxPlatform',
+            e,
+          );
+          // 平台限制类失败换音质没用，直接换下一个来源/平台。
+          if (classifyResolveError(lastError) == ResolveFailKind.restricted) {
+            break;
+          }
         }
-        AppLog.info(
-          'online resolve via lx source=${meta.platform} '
-          'lxPlatform=$lxPlatform quality=$quality',
-        );
-        return (url: url, error: null);
-      } catch (e) {
-        lastError = e is OnlineException ? e.message : '$e';
-        if (lastError.length > 80) {
-          lastError = '${lastError.substring(0, 80)}…';
-        }
-        AppLog.warn(
-          'online resolve lx failed source=${meta.platform} '
-          'lxPlatform=$lxPlatform',
-          e,
-        );
       }
     }
     return (url: null, error: lastError);
+  }
+
+  /// 在线缓存目录（与下载隔离）：应用私有目录，上限 500MB，
+  /// 超限删最旧；可在音源页清理。
+  static const cacheLimitBytes = 500 * 1024 * 1024;
+
+  static Future<Directory> _cacheDir() async {
+    final base = await PluginStore.instance.baseDir();
+    final dir = Directory('${base.path}/online_cache');
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  static Future<int> cacheSizeBytes() async {
+    try {
+      final dir = await _cacheDir();
+      var total = 0;
+      await for (final e in dir.list()) {
+        if (e is File) total += await e.length();
+      }
+      return total;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<void> clearCache() async {
+    try {
+      final dir = await _cacheDir();
+      await for (final e in dir.list()) {
+        await e.delete(recursive: true);
+      }
+      _coverCache.clear();
+    } catch (_) {}
+  }
+
+  static Future<void> _trimCache() async {
+    final dir = await _cacheDir();
+    final files = <File>[];
+    await for (final e in dir.list()) {
+      if (e is File) files.add(e);
+    }
+    var total = 0;
+    for (final f in files) {
+      total += await f.length();
+    }
+    files.sort(
+      (a, b) => a.statSync().modified.compareTo(b.statSync().modified),
+    );
+    for (final f in files) {
+      if (total <= cacheLimitBytes) break;
+      total -= await f.length();
+      await f.delete();
+    }
+  }
+
+  /// 下载在线歌曲到数据目录「下载」子目录（命名
+  /// 「歌手 - 歌名.扩展名」），与在线缓存隔离存放；
+  /// 下载后可被本地扫描收进曲库。返回落点说明。
+  static Future<String> downloadSong(SongFile song) async {
+    final resolved = await resolveMedia(song, force: true);
+    final uri = Uri.parse(resolved.url);
+    final ext = uri.pathSegments.isEmpty
+        ? 'mp3'
+        : uri.pathSegments.last.split('.').last.toLowerCase();
+    final safeExt =
+        const ['mp3', 'flac', 'm4a', 'ogg', 'wav', 'aac'].contains(ext)
+        ? ext
+        : 'mp3';
+    String clean(String v) => v.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    final name = '${clean(song.artist)} - ${clean(song.title)}.$safeExt';
+    final cache = await _cacheDir();
+    final tmp = File(
+      '${cache.path}/dl_${DateTime.now().millisecondsSinceEpoch}.$safeExt',
+    );
+    final client = HttpClient();
+    try {
+      final req = await client.getUrl(uri);
+      resolved.headers?.forEach(req.headers.set);
+      final resp = await req.close();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
+      }
+      await resp.pipe(tmp.openWrite());
+    } finally {
+      client.close(force: true);
+    }
+    await DataDir.load();
+    final ok = await DataDir.store.copyIn('下载', name, tmp.path);
+    await _trimCache();
+    if (!ok) throw const OnlineException('下载保存失败');
+    return '${DataDir.displayPath}/下载/$name';
   }
 
   /// 在线歌词：内置平台歌走平台歌词接口，插件歌走

@@ -828,6 +828,7 @@ class OnlineSongRow extends StatelessWidget {
         const QMenuItem('play', '播放'),
         const QMenuItem('playlist', '加入主页歌单'),
         QMenuItem('fav', fav ? '取消收藏' : '收藏'),
+        const QMenuItem('download', '下载到本地'),
         const QMenuItem('source', '查看来源'),
       ],
     );
@@ -841,6 +842,16 @@ class OnlineSongRow extends StatelessWidget {
         final added = await PlaylistService.toggleFavorite(songFile);
         if (context.mounted) {
           qSnack(context, added ? '已收藏到「我喜欢」' : '已取消收藏');
+        }
+      case 'download':
+        qSnack(context, '开始下载「${song.title}」');
+        try {
+          final where = await OnlineService.downloadSong(songFile);
+          if (context.mounted) qSnack(context, '已下载到 $where');
+        } catch (e) {
+          if (context.mounted) {
+            qSnack(context, e is OnlineException ? e.message : '下载失败');
+          }
         }
       case 'source':
         qSnack(context, '来源：${song.sourceName}');
@@ -1387,6 +1398,8 @@ class SourceManageBody extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
+            const _QualityCacheCard(),
+            const SizedBox(height: 14),
             QCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1436,5 +1449,76 @@ Future<void> importSourcePlugin(BuildContext context) async {
     if (context.mounted) {
       qSnack(context, e is OnlineException ? e.message : '导入失败');
     }
+  }
+}
+
+/// 默认音质与在线缓存（音源页）：音质落盘保持，
+/// 缓存与下载隔离存放，可清理、设上限。
+class _QualityCacheCard extends StatefulWidget {
+  const _QualityCacheCard();
+
+  @override
+  State<_QualityCacheCard> createState() => _QualityCacheCardState();
+}
+
+class _QualityCacheCardState extends State<_QualityCacheCard> {
+  String _quality = '320k';
+  int _cacheBytes = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    _quality = await OnlineService.loadQuality();
+    _cacheBytes = await OnlineService.cacheSizeBytes();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return QCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const QSection('播放'),
+          QRow(
+            leading: const QIconTile(QIcons.music),
+            title: '默认音质',
+            subtitle: '按插件支持解析，失败自动降档',
+            trailing: QDropdown<String>(
+              value: _quality,
+              options: const {
+                '128k': '标准 128k',
+                '320k': '高品质 320k',
+                'flac': '无损',
+              },
+              onChanged: (v) async {
+                await OnlineService.saveQuality(v);
+                if (mounted) setState(() => _quality = v);
+              },
+            ),
+          ),
+          QRow(
+            leading: const QIconTile(QIcons.download),
+            title: '在线缓存',
+            subtitle:
+                '${(_cacheBytes / 1024 / 1024).toStringAsFixed(1)} MB / 500 MB，与下载隔离存放',
+            trailing: QButton(
+              label: '清理',
+              secondary: true,
+              compact: true,
+              onTap: () async {
+                await OnlineService.clearCache();
+                await _load();
+                if (context.mounted) qSnack(context, '在线缓存已清理');
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

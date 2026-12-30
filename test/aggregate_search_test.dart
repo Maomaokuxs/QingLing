@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/services/online/aggregate_search.dart';
 import 'package:song_dedup/services/online/online_models.dart';
+import 'package:song_dedup/services/online/lx_source.dart';
 import 'package:song_dedup/services/online/online_service.dart';
 
 OnlineSong s(String src, String id, String title, String artist, int sec) =>
@@ -64,9 +65,19 @@ void main() {
     expect(out.map((e) => e.title).toList(), ['甲', '丙', '乙']);
   });
 
+  test('音质顺序与失败分类', () {
+    expect(pickLxQuality(['128k', 'flac'], 'flac'), 'flac');
+    expect(pickLxQuality(['128k'], '320k'), '128k');
+    expect(OnlineService.validQuality('flac'), 'flac');
+    expect(OnlineService.validQuality('x'), '320k');
+    expect(classifyResolveError('版权限制'), ResolveFailKind.restricted);
+    expect(classifyResolveError('request timeout'), ResolveFailKind.timeout);
+    expect(classifyResolveError('HTTP 503'), ResolveFailKind.backend);
+  });
+
   test('平台选择校验：合法保持、非法回退默认', () {
     expect(OnlineService.validBrowsePlatform('kg'), 'kg');
-    expect(OnlineService.validBrowsePlatform('xx'), 'wy');
-    expect(OnlineService.validBrowsePlatform(null), 'wy');
+    expect(OnlineService.validBrowsePlatform('xx'), 'kw');
+    expect(OnlineService.validBrowsePlatform(null), 'kw');
   });
 }

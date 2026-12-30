@@ -77,14 +77,16 @@ class MusicFreeRuntime {
     try {
       version = await AppVersion.get();
     } catch (_) {}
-    runtime.evaluate(asciiEscapeJs(
-      'globalThis.env = {'
-      '  getUserVariables: function () { return ${jsonEncode(userVariables)}; },'
-      "  os: 'android',"
-      '  appVersion: ${jsonEncode(version)},'
-      "  lang: 'zh-CN'"
-      '};',
-    ));
+    runtime.evaluate(
+      asciiEscapeJs(
+        'globalThis.env = {'
+        '  getUserVariables: function () { return ${jsonEncode(userVariables)}; },'
+        "  os: 'android',"
+        '  appVersion: ${jsonEncode(version)},'
+        "  lang: 'zh-CN'"
+        '};',
+      ),
+    );
   }
 
   Future<JavascriptRuntime> _ensureRuntime() async {
@@ -125,7 +127,9 @@ class MusicFreeRuntime {
     final runtime = await _ensureRuntime();
     try {
       final pending = await runtime.evaluateAsync(
-        asciiEscapeJs('__ql_call(${jsonEncode(method)}, ${jsonEncode(jsonEncode(args))})'),
+        asciiEscapeJs(
+          '__ql_call(${jsonEncode(method)}, ${jsonEncode(jsonEncode(args))})',
+        ),
       );
       runtime.executePendingJob();
       final result = await runtime.handlePromise(pending).timeout(callTimeout);

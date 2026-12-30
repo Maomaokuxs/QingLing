@@ -32,6 +32,9 @@ class PluginStore {
     return null;
   }
 
+  /// 应用私有目录（在线缓存等独立存放用）。
+  Future<Directory> baseDir() => _dir();
+
   Future<Directory> _dir() async {
     final base = testDir ?? await getApplicationDocumentsDirectory();
     final dir = Directory('${base.path}/plugins');

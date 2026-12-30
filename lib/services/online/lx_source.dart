@@ -175,11 +175,55 @@ String? inferLxPlatform({required String sourceName, required Map raw}) {
 /// 音质选择：standard 口径优先 320k、其次 128k，
 /// 不默认 flac 拖慢起播；只有无损档时才用无损。
 /// 声明为空（local 源）按 128k 传，脚本自行忽略。
-String pickLxQuality(List<String> qualitys) {
-  for (final preferred in ['320k', '128k', 'flac', 'flac24bit']) {
-    if (qualitys.contains(preferred)) return preferred;
+/// 音质档位顺序：用户默认档优先，失败降档兜底。
+List<String> lxQualityOrder(String preferred) => switch (preferred) {
+  'flac' => ['flac', 'flac24bit', '320k', '128k'],
+  '128k' => ['128k', '320k', 'flac', 'flac24bit'],
+  _ => ['320k', '128k', 'flac', 'flac24bit'],
+};
+
+String pickLxQuality(List<String> qualitys, [String preferred = '320k']) {
+  for (final q in lxQualityOrder(preferred)) {
+    if (qualitys.contains(q)) return q;
   }
   return '128k';
+}
+
+/// 解析失败分类：平台限制（版权/会员/地区）与后端故障分开提示。
+enum ResolveFailKind { restricted, timeout, backend, unknown }
+
+ResolveFailKind classifyResolveError(String? detail) {
+  final d = (detail ?? '').toLowerCase();
+  if (d.isEmpty) return ResolveFailKind.unknown;
+  const restricted = [
+    '版权',
+    '会员',
+    'vip',
+    '地区',
+    '下架',
+    '无版权',
+    '付费',
+    '403',
+    '451',
+    'not available',
+    'copyright',
+  ];
+  if (restricted.any(d.contains)) return ResolveFailKind.restricted;
+  if (d.contains('timeout') || d.contains('超时') || d.contains('timed out')) {
+    return ResolveFailKind.timeout;
+  }
+  const backend = [
+    '500',
+    '502',
+    '503',
+    '504',
+    '后端',
+    '服务器',
+    'server error',
+    'bad gateway',
+  ];
+  if (backend.any(d.contains)) return ResolveFailKind.backend;
+  return ResolveFailKind.unknown;
 }
 
 String _formatInterval(int durationMs) {
