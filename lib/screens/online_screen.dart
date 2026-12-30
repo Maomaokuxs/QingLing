@@ -2014,6 +2014,7 @@ class _QualityCacheCard extends StatefulWidget {
 
 class _QualityCacheCardState extends State<_QualityCacheCard> {
   String _quality = '320k';
+  String _downloadQuality = '320k';
   int _cacheBytes = 0;
 
   @override
@@ -2024,6 +2025,7 @@ class _QualityCacheCardState extends State<_QualityCacheCard> {
 
   Future<void> _load() async {
     _quality = await OnlineService.loadQuality();
+    _downloadQuality = await OnlineService.loadDownloadQuality();
     _cacheBytes = await OnlineService.cacheSizeBytes();
     if (mounted) setState(() {});
   }
@@ -2034,7 +2036,7 @@ class _QualityCacheCardState extends State<_QualityCacheCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const QSection('播放'),
+          const QSection('音质与缓存'),
           QRow(
             leading: const QIconTile(QIcons.music),
             title: '默认音质',
@@ -2049,6 +2051,23 @@ class _QualityCacheCardState extends State<_QualityCacheCard> {
               onChanged: (v) async {
                 await OnlineService.saveQuality(v);
                 if (mounted) setState(() => _quality = v);
+              },
+            ),
+          ),
+          QRow(
+            leading: const QIconTile(QIcons.download),
+            title: '下载音质',
+            subtitle: '下载到本地时按此档解析，与播放音质分开，失败自动降档',
+            trailing: QDropdown<String>(
+              value: _downloadQuality,
+              options: const {
+                '128k': '标准 128k',
+                '320k': '高品质 320k',
+                'flac': '无损',
+              },
+              onChanged: (v) async {
+                await OnlineService.saveDownloadQuality(v);
+                if (mounted) setState(() => _downloadQuality = v);
               },
             ),
           ),

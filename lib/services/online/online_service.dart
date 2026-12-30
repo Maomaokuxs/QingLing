@@ -142,6 +142,7 @@ class OnlineService {
   static Future<void> load() async {
     try {
       _quality = await loadQuality();
+      _downloadQuality = await loadDownloadQuality();
       final prefs = await SharedPreferences.getInstance();
       _health.decode(prefs.getString(_healthKey));
       restoreOnlinePage = prefs.getBool('last_page_online') ?? false;
@@ -433,11 +434,35 @@ class OnlineService {
   }
 
   static Future<void> saveQuality(String quality) async {
+    _quality = validQuality(quality);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('online_quality', validQuality(quality));
+    await prefs.setString('online_quality', _quality);
   }
 
   static String _quality = '320k';
+
+  /// 下载音质（与播放默认音质分开，落盘保持）：
+  /// 下载解析按此档，失败自动降档。
+  static Future<String> loadDownloadQuality() async {
+    final prefs = await SharedPreferences.getInstance();
+    return validQuality(prefs.getString('online_download_quality'));
+  }
+
+  static Future<void> saveDownloadQuality(String quality) async {
+    _downloadQuality = validQuality(quality);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('online_download_quality', _downloadQuality);
+  }
+
+  static String _downloadQuality = '320k';
+
+  /// 曲库插件音质档位顺序：按偏好从高到低降档尝试。
+  static List<String> pluginQualityOrder(String preferred) =>
+      switch (validQuality(preferred)) {
+        'flac' => const ['super', 'high', 'standard', 'low'],
+        '128k' => const ['low', 'standard'],
+        _ => const ['high', 'standard', 'low'],
+      };
 
   /// 聚合搜索：五平台并行查、交错合并、去重，
   /// 单平台失败不拖垮整次搜索；全失败才报错。
@@ -623,13 +648,19 @@ class OnlineService {
     SongFile song, {
     bool force = false,
     Set<String> excludeUrls = const {},
+    String? quality,
   }) async {
     final online = OnlineSong.fromSongFile(song);
     final alternatives = online == null
         ? const <OnlineSong>[]
         : alternativesOf(online);
     if (alternatives.isEmpty) {
-      return _resolveMediaOne(song, force: force, excludeUrls: excludeUrls);
+      return _resolveMediaOne(
+        song,
+        force: force,
+        excludeUrls: excludeUrls,
+        quality: quality,
+      );
     }
     // 聚合多平台来源竞速：主来源先发，2 秒未返回并行发
     // 下一个平台来源，谁先成功用谁；主来源明确失败立刻
@@ -648,6 +679,7 @@ class OnlineService {
               force: force,
               writeCache: false,
               excludeUrls: excludeUrls,
+              quality: quality,
             ),
         ],
         onEvent: (e) => AppLog.event(
@@ -680,6 +712,7 @@ class OnlineService {
     bool force = false,
     bool writeCache = true,
     Set<String> excludeUrls = const {},
+    String? quality,
   }) async {
     if (!song.isOnline) throw const OnlineException('不是在线歌曲');
     final cachedAt = song.onlineUrlAtMs;
@@ -708,7 +741,12 @@ class OnlineService {
     // 逐个试已启用且声明了该平台的落雪源；全失败再回退
     // 曲库插件自身 getMediaSource。日志记解析走了哪条路，
     // 不记 URL 本身。
-    final lx = await _resolveViaLx(song, online, excludeUrls: excludeUrls);
+    final lx = await _resolveViaLx(
+      song,
+      online,
+      excludeUrls: excludeUrls,
+      quality: quality,
+    );
     final lxUrl = lx.url;
     if (lxUrl != null) {
       if (writeCache) {
@@ -741,13 +779,22 @@ class OnlineService {
               '${detail == null || detail.isEmpty ? '' : '（$detail）'}',
       });
     }
-    final raw = await _call(song.sourceId!, 'getMediaSource', [
-      online.raw,
-      'standard',
-    ]);
-    if (raw is! Map ||
-        raw['url'] is! String ||
-        (raw['url'] as String).isEmpty) {
+    Map? raw;
+    for (final q in pluginQualityOrder(quality ?? _quality)) {
+      try {
+        final r = await _call(song.sourceId!, 'getMediaSource', [
+          online.raw,
+          q,
+        ]);
+        if (r is Map && r['url'] is String && (r['url'] as String).isNotEmpty) {
+          raw = r;
+          break;
+        }
+      } catch (_) {
+        // 本档失败降下一档，全档失败才报错。
+      }
+    }
+    if (raw == null) {
       throw OnlineException('音源「${song.sourceName ?? ''}」没有返回播放地址');
     }
     final rawUrl = raw['url'] as String;
@@ -782,6 +829,7 @@ class OnlineService {
     SongFile song,
     OnlineSong online, {
     Set<String> excludeUrls = const {},
+    String? quality,
   }) async {
     final lxPlatform = inferLxPlatform(
       sourceName: song.sourceName ?? online.sourceName,
@@ -816,7 +864,7 @@ class OnlineService {
     Future<({String url, bool upgraded})> attempt(OnlineSourceMeta meta) async {
       final supported = meta.lxSources[lxPlatform] ?? const <String>[];
       final qualities = [
-        for (final q in lxQualityOrder(_quality))
+        for (final q in lxQualityOrder(quality ?? _quality))
           if (supported.contains(q)) q,
       ];
       Object? lastError;
@@ -1052,7 +1100,11 @@ class OnlineService {
     SongFile song, {
     void Function(int received, int total)? onProgress,
   }) async {
-    final resolved = await resolveMedia(song, force: true);
+    final resolved = await resolveMedia(
+      song,
+      force: true,
+      quality: _downloadQuality,
+    );
     final uri = Uri.parse(resolved.url);
     final ext = uri.pathSegments.isEmpty
         ? 'mp3'
