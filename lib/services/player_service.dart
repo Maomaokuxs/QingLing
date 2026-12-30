@@ -87,6 +87,19 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
     // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
     _player.positionStream.listen((pos) {
+      // 索引对账兜底：自动续播的切歌事件若在换源抑制期
+      // 被吞，引擎已切到下一首而界面还停在上一首的元数据；
+      // 播放中发现不一致就补走切歌处理刷新全部元数据。
+      final engineIndex = _player.currentIndex;
+      if (_player.playing &&
+          _suppressIndexEvents == 0 &&
+          !_restoring &&
+          engineIndex != null &&
+          engineIndex != _index &&
+          engineIndex >= 0 &&
+          engineIndex < _queue.length) {
+        _onEngineIndexChanged(engineIndex);
+      }
       _noteSustainedPlayback(pos);
       _sleepTrackPosition = pos;
       _sleepTrackDuration =
@@ -455,6 +468,18 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _publishMediaItem(_queue[i]);
     _persistSoon();
     _applyLoudnessForCurrent();
+    // 切歌即获取元数据：当前歌词/封面预热，下一首一并
+    // 预取，自动续播切过去时标题歌手封面歌词都已到位。
+    LyricsService.prefetch(_queue[i]);
+    if (_queue[i].isOnline) {
+      unawaited(OnlineService.coverBytes(_queue[i].artworkUrl));
+    }
+    if (i + 1 < _queue.length) {
+      LyricsService.prefetch(_queue[i + 1]);
+      if (_queue[i + 1].isOnline) {
+        unawaited(OnlineService.coverBytes(_queue[i + 1].artworkUrl));
+      }
+    }
     if (_intendedPlaying) {
       // 自动切到未解析/未换源的在线歌（占位静音源）：先暂停
       // 引擎再解析，免得静音源自己播完又推进一首、连跳链
