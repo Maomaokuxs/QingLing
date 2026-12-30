@@ -1334,21 +1334,19 @@ class _LibraryPageState extends State<_LibraryPage>
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
             onLongPress: onLongPress,
-            // 按压底色偏到相邻按钮根因不在阴影：选中柔白卡底色在
-            // 双层缩放过冲下侵入相邻项——QPress 弹簧过冲叠
-            // AnimatedScale elasticOut 过冲，卡片动画中放大越过
-            // 只有 10 的项间距。选中缩放改无过冲曲线、间距加大到
-            // 16，底色只在被按按钮范围内；按压膨大保留。
+            // 按压底色映射到相邻图标根因：选中柔白卡走
+            // AnimatedContainer 320ms 颜色补间，点选切换时旧选中项
+            // 白卡在相邻图标下慢慢淡出、新项同时淡入，抽屉收回
+            // 280ms 期间两张卡同屏，看起来像按压底色跑到相邻按钮。
+            // 前两轮关阴影、缩缩放都没碰这层补间。选中底色与缩放
+            // 改瞬时切换，任一时刻只有一张卡；按压膨大只留 QPress，
+            // 无底色无阴影（样式 B）。
             child: QPress(
               scale: 1.02,
               shadow: false,
-              child: AnimatedScale(
+              child: Transform.scale(
                 scale: selected ? 1.03 : 1.0,
-                duration: const Duration(milliseconds: 280),
-                curve: Curves.easeOutCubic,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 320),
-                  curve: Curves.easeOutCubic,
+                child: Container(
                   margin: const EdgeInsets.symmetric(
                     horizontal: 2,
                     vertical: 8,
