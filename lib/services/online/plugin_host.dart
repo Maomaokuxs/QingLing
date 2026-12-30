@@ -8,10 +8,31 @@ import 'package:flutter_js_runtime/flutter_js_runtime.dart';
 import '../app_log.dart';
 import 'online_models.dart';
 
+/// 把 JS 源码里的非 ASCII 字符转成 \uXXXX 转义。
+///
+/// flutter_js_runtime 的 evaluate 把 Dart 字符串的 length
+/// （UTF-16 码元数）当作 UTF-8 字节数传给 QuickJS，
+/// 脚本里中文越多截断越狠，尾部被切掉直接 SyntaxError
+/// （星海源导入检查过不了就是这个）。转成纯 ASCII 后
+/// 码元数等于字节数，不再截断；\uXXXX 在字符串、模板
+/// 字符串、正则、标识符、注释里语义都不变。
+String asciiEscapeJs(String code) {
+  final buf = StringBuffer();
+  for (final unit in code.codeUnits) {
+    if (unit < 0x80) {
+      buf.writeCharCode(unit);
+    } else {
+      buf.write('\\u${unit.toRadixString(16).padLeft(4, '0')}');
+    }
+  }
+  return buf.toString();
+}
+
 /// 音源插件宿主桥（MusicFree 与落雪共用）：插件的网络与
 /// zlib 都由宿主代发/代算，插件自己开不了连接、碰不到
 /// 文件系统。HTTP 拦本机/局域网，响应大小封顶；
 /// 插件返回一律只当数据。
+
 class PluginHost {
   PluginHost._();
 

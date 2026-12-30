@@ -42,7 +42,7 @@ class LxRuntime {
     final runtime = getJavascriptRuntime(xhr: false);
     try {
       PluginHost.install(runtime);
-      final load = runtime.evaluate(_loadScript(code, info));
+      final load = runtime.evaluate(asciiEscapeJs(_loadScript(code, info)));
       if (load.isError) {
         throw OnlineException('落雪源加载失败：${_shortError(load.stringResult)}');
       }
@@ -107,7 +107,7 @@ class LxRuntime {
     final runtime = getJavascriptRuntime(xhr: false);
     PluginHost.install(runtime);
     final info = parseLxHeader(_code);
-    final load = runtime.evaluate(_loadScript(_code, info));
+    final load = runtime.evaluate(asciiEscapeJs(_loadScript(_code, info)));
     if (load.isError) {
       runtime.dispose();
       throw OnlineException(
@@ -195,7 +195,7 @@ class LxRuntime {
         'info': {'type': quality, 'musicInfo': musicInfo},
       });
       final pending = await runtime.evaluateAsync(
-        '__ql_lx_call(${jsonEncode(args)})',
+        asciiEscapeJs('__ql_lx_call(${jsonEncode(args)})'),
       );
       runtime.executePendingJob();
       final result = await runtime.handlePromise(pending).timeout(callTimeout);

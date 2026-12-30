@@ -390,4 +390,19 @@ void main() {
       );
     });
   });
+
+  group('asciiEscapeJs', () {
+    test('中文转 \\uXXXX 且纯 ASCII', () {
+      final out = asciiEscapeJs("var s = '星海'; // 注释\n");
+      expect(out.codeUnits.every((u) => u < 0x80), isTrue);
+      expect(out, contains(r'\u661f\u6d77'));
+      expect(out, contains(r'\u6ce8\u91ca'));
+    });
+
+    test('ASCII 原样、代理对逐码元转义', () {
+      expect(asciiEscapeJs('abc123'), 'abc123');
+      final out = asciiEscapeJs('𝄞');
+      expect(out, r'\ud834\udd1e');
+    });
+  });
 }

@@ -35,7 +35,7 @@ class MusicFreeRuntime {
     try {
       PluginHost.install(runtime);
       await _installEnv(runtime, const {});
-      final load = runtime.evaluate(_loadScript(code));
+      final load = runtime.evaluate(asciiEscapeJs(_loadScript(code)));
       if (load.isError) {
         throw OnlineException('插件加载失败：${_shortError(load.stringResult)}');
       }
@@ -77,14 +77,14 @@ class MusicFreeRuntime {
     try {
       version = await AppVersion.get();
     } catch (_) {}
-    runtime.evaluate(
+    runtime.evaluate(asciiEscapeJs(
       'globalThis.env = {'
       '  getUserVariables: function () { return ${jsonEncode(userVariables)}; },'
       "  os: 'android',"
       '  appVersion: ${jsonEncode(version)},'
       "  lang: 'zh-CN'"
       '};',
-    );
+    ));
   }
 
   Future<JavascriptRuntime> _ensureRuntime() async {
@@ -93,7 +93,7 @@ class MusicFreeRuntime {
     final runtime = getJavascriptRuntime(xhr: false);
     PluginHost.install(runtime);
     await _installEnv(runtime, meta.userVariableValues);
-    final load = runtime.evaluate(_loadScript(_code));
+    final load = runtime.evaluate(asciiEscapeJs(_loadScript(_code)));
     if (load.isError) {
       runtime.dispose();
       throw OnlineException(
@@ -125,7 +125,7 @@ class MusicFreeRuntime {
     final runtime = await _ensureRuntime();
     try {
       final pending = await runtime.evaluateAsync(
-        '__ql_call(${jsonEncode(method)}, ${jsonEncode(jsonEncode(args))})',
+        asciiEscapeJs('__ql_call(${jsonEncode(method)}, ${jsonEncode(jsonEncode(args))})'),
       );
       runtime.executePendingJob();
       final result = await runtime.handlePromise(pending).timeout(callTimeout);
