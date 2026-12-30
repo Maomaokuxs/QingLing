@@ -1,0 +1,1402 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+
+import 'lx_source.dart';
+import 'online_models.dart';
+import 'plugin_host.dart';
+
+/// 内置平台曲库层：照落雪本体（lx-music-desktop 的
+/// musicSdk）接各平台公开搜索/歌单/歌词接口，
+/// 只负责「找歌」，不提供任何播放解析——播放地址
+/// 仍只走用户导入的落雪源 / MusicFree 插件。
+/// 没导入任何音源时在线入口不出（口径不变），
+/// 本层只在已导入音源后作为搜索来源出现。
+///
+/// 网络全部走 [PluginHost.hostHttp] 宿主代发，
+/// 与插件沙箱同口径：拦本机/局域网、日志只记域名。
+/// 接口失效抛 [OnlineException] 明确报错，不崩。
+
+/// 内置平台 key（与落雪协议一致）：wy/tx/kw/kg/mg。
+const builtinPlatformKeys = ['wy', 'tx', 'kw', 'kg', 'mg'];
+
+/// 内置平台歌曲的 sourceId 前缀，播放/歌词层据此
+/// 识别「平台搜来的歌」并走落雪解析/平台歌词。
+const builtinSourcePrefix = 'builtin_';
+
+String builtinSourceId(String platform) => '$builtinSourcePrefix$platform';
+
+bool isBuiltinSourceId(String? sourceId) =>
+    sourceId != null &&
+    sourceId.startsWith(builtinSourcePrefix) &&
+    builtinPlatformKeys.contains(
+      sourceId.substring(builtinSourcePrefix.length),
+    );
+
+String? builtinPlatformOf(String? sourceId) => isBuiltinSourceId(sourceId)
+    ? sourceId!.substring(builtinSourcePrefix.length)
+    : null;
+
+String builtinPlatformLabel(String platform) =>
+    lxPlatformLabels[platform] ?? platform;
+
+// ---------- 通用小工具 ----------
+
+String _s(Object? v) => v == null ? '' : '$v'.trim();
+
+int _i(Object? v) {
+  if (v is num) return v.toInt();
+  return int.tryParse(_s(v)) ?? 0;
+}
+
+Map<String, dynamic> _map(Object? v) =>
+    v is Map ? Map<String, dynamic>.from(v) : const {};
+
+List<dynamic> _list(Object? v) => v is List ? v : const [];
+
+/// 平台返回的名字常带 HTML 实体（&amp; 等），解码后显示。
+String decodePlatformName(String raw) {
+  var s = raw
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&nbsp;', ' ');
+  s = s.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1)!);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  return s.trim();
+}
+
+/// 落雪 sizeFormate 同口径：字节 → 「10.29 MiB」。
+String formatPlatformSize(num size) {
+  if (size <= 0) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  var number = (log(size) / log(1024)).floor();
+  if (number < 0) number = 0;
+  if (number >= units.length) number = units.length - 1;
+  final value = size / pow(1024, number);
+  return '${value.toStringAsFixed(2)} ${units[number]}';
+}
+
+/// 落雪 interval 同口径：秒 → mm:ss。
+String formatPlatformInterval(int seconds) {
+  if (seconds <= 0) return '';
+  final m = seconds ~/ 60;
+  final s = seconds % 60;
+  return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+}
+
+String _singerNames(Object? raw, [String key = 'name']) => [
+  for (final item in _list(raw))
+    if (_s(_map(item)[key]).isNotEmpty) decodePlatformName(_s(_map(item)[key])),
+].join('、');
+
+/// 音质档位收集：types 列表 + _types 表，
+/// 形状与落雪 musicInfo 一致，落雪源可直接读。
+class _Types {
+  final list = <Map<String, dynamic>>[];
+  final map = <String, dynamic>{};
+
+  void add(String type, {String? size, String? hash}) {
+    if (map.containsKey(type)) return;
+    final entry = <String, dynamic>{'type': type, 'size': ?size, 'hash': ?hash};
+    list.add(entry);
+    map[type] = <String, dynamic>{'size': ?size, 'hash': ?hash};
+  }
+}
+
+/// 组装统一 OnlineSong：raw 同时带 MusicFree 形状
+/// （id/title/artist/album/artwork/duration）与落雪
+/// musicInfo 形状（songmid/name/singer/albumName/
+/// interval/img/source/types/_types），解析时透传。
+OnlineSong _song({
+  required String platform,
+  required Object songmid,
+  required String name,
+  required String singer,
+  String albumName = '',
+  Object? albumId,
+  String img = '',
+  int durationSec = 0,
+  required _Types types,
+  Map<String, dynamic> extra = const {},
+}) {
+  final artwork = (img.startsWith('http://') || img.startsWith('https://'))
+      ? img
+      : '';
+  final raw = <String, dynamic>{
+    'id': songmid,
+    'title': name,
+    'artist': singer,
+    'album': albumName,
+    'artwork': artwork,
+    'duration': durationSec,
+    'platform': platform,
+    'source': platform,
+    'songmid': songmid,
+    'name': name,
+    'singer': singer,
+    'albumName': albumName,
+    if (albumId != null && '$albumId'.isNotEmpty) 'albumId': albumId,
+    'interval': formatPlatformInterval(durationSec),
+    'img': artwork,
+    'types': types.list,
+    '_types': types.map,
+    'typeUrl': <String, dynamic>{},
+    ...extra,
+  };
+  return OnlineSong(
+    sourceId: builtinSourceId(platform),
+    sourceName: builtinPlatformLabel(platform),
+    onlineId: '$songmid',
+    title: name.isEmpty ? '未知歌曲' : name,
+    artist: singer,
+    album: albumName,
+    artworkUrl: artwork.isEmpty ? null : artwork,
+    durationMs: durationSec * 1000,
+    raw: raw,
+  );
+}
+
+OnlineException _fail(String platform, String what) =>
+    OnlineException('${builtinPlatformLabel(platform)}$what失败，平台接口可能已失效或网络不通');
+
+// ---------- HTTP（宿主代发） ----------
+
+Future<Map<String, dynamic>> _request(
+  String platform,
+  String what, {
+  required String method,
+  required String url,
+  Map<String, String>? headers,
+  String? body,
+}) async {
+  final Map<String, dynamic> resp;
+  try {
+    resp = await PluginHost.hostHttp({
+      'method': method,
+      'url': url,
+      'headers': ?headers,
+      'body': ?body,
+      'timeout': 15000,
+    });
+  } on OnlineException {
+    rethrow;
+  } catch (_) {
+    throw _fail(platform, what);
+  }
+  final status = _i(resp['status']);
+  if (status < 200 || status >= 300) throw _fail(platform, what);
+  return resp;
+}
+
+Future<Map<String, dynamic>> _getJson(
+  String platform,
+  String what,
+  String url, {
+  Map<String, String>? headers,
+}) async {
+  final resp = await _request(
+    platform,
+    what,
+    method: 'GET',
+    url: url,
+    headers: headers,
+  );
+  final data = resp['data'];
+  if (data is! Map) throw _fail(platform, what);
+  return Map<String, dynamic>.from(data);
+}
+
+Future<Map<String, dynamic>> _postJson(
+  String platform,
+  String what,
+  String url,
+  Map<String, dynamic> body, {
+  Map<String, String>? headers,
+}) async {
+  final resp = await _request(
+    platform,
+    what,
+    method: 'POST',
+    url: url,
+    headers: {'Content-Type': 'application/json', ...?headers},
+    body: jsonEncode(body),
+  );
+  final data = resp['data'];
+  if (data is! Map) throw _fail(platform, what);
+  return Map<String, dynamic>.from(data);
+}
+
+// ---------- 网易云 wy ----------
+
+_Types _wyTypes(Map<String, dynamic> item, Map<String, dynamic> privilege) {
+  final types = _Types();
+  String? sizeOf(String key) {
+    final size = _i(_map(item[key])['size']);
+    return size > 0 ? formatPlatformSize(size) : null;
+  }
+
+  // 与落雪 handleResult 同口径：按 maxbr 逐档往下收，
+  // hires 额外一档；顺序低→高。
+  final maxbr = _i(privilege['maxbr']);
+  if (maxbr >= 128000) types.add('128k', size: sizeOf('l'));
+  if (maxbr >= 320000) types.add('320k', size: sizeOf('h'));
+  if (maxbr >= 999000) types.add('flac', size: sizeOf('sq'));
+  if (_s(privilege['maxBrLevel']) == 'hires') {
+    types.add('flac24bit', size: sizeOf('hr'));
+  }
+  if (types.list.isEmpty) types.add('128k', size: sizeOf('l'));
+  return types;
+}
+
+OnlineSong? _wySong(Map<String, dynamic> item, {Map? privilege}) {
+  final id = item['id'];
+  if (id == null) return null;
+  final al = _map(item['al'].runtimeType == Null ? item['album'] : item['al']);
+  final ar = item['ar'] ?? item['artists'];
+  final priv = privilege != null
+      ? Map<String, dynamic>.from(privilege)
+      : _map(item['privilege']);
+  final pc = _map(item['pc']);
+  final durationMs = _i(item['dt']) > 0 ? _i(item['dt']) : _i(item['duration']);
+  return _song(
+    platform: 'wy',
+    songmid: id as Object,
+    name: decodePlatformName(pc.isNotEmpty ? _s(pc['sn']) : _s(item['name'])),
+    singer: pc.isNotEmpty ? _s(pc['ar']) : _singerNames(ar),
+    albumName: decodePlatformName(
+      pc.isNotEmpty ? _s(pc['alb']) : _s(al['name']),
+    ),
+    albumId: al['id'],
+    img: _s(al['picUrl']),
+    durationSec: (durationMs / 1000).round(),
+    types: _wyTypes(item, priv),
+  );
+}
+
+/// 网易云搜索解析（cloudsearch 形状，落雪注释里的
+/// 备选接口；eapi 版需 AES 加密，明文版字段等价）。
+OnlinePage<OnlineSong> parseWySearch(
+  Map<String, dynamic> body, {
+  required int page,
+  required int limit,
+}) {
+  if (_i(body['code']) != 200) throw _fail('wy', '搜索');
+  final result = _map(body['result']);
+  final songs = [
+    for (final item in _list(result['songs'])) ?_wySong(_map(item)),
+  ];
+  final total = _i(result['songCount']);
+  return OnlinePage(
+    items: songs,
+    isEnd: songs.isEmpty || page * limit >= total,
+  );
+}
+
+Future<OnlinePage<OnlineSong>> _searchWy(
+  String query,
+  int page,
+  int limit,
+) async {
+  final body = await _getJson(
+    'wy',
+    '搜索',
+    'https://music.163.com/api/cloudsearch/pc'
+        '?s=${Uri.encodeComponent(query)}&type=1'
+        '&offset=${limit * (page - 1)}&total=true&limit=$limit',
+    headers: const {'Referer': 'https://music.163.com/'},
+  );
+  return parseWySearch(body, page: page, limit: limit);
+}
+
+/// 网易云歌单详情解析（v3 playlist/detail 明文版）。
+({List<OnlineSong> songs, List<int> trackIds}) parseWyPlaylist(
+  Map<String, dynamic> body,
+) {
+  if (_i(body['code']) != 200) throw _fail('wy', '歌单解析');
+  final playlist = _map(body['playlist']);
+  final privileges = {
+    for (final p in _list(body['privileges'])) _i(_map(p)['id']): _map(p),
+  };
+  final songs = [
+    for (final item in _list(playlist['tracks']))
+      ?_wySong(_map(item), privilege: privileges[_i(_map(item)['id'])]),
+  ];
+  final trackIds = [
+    for (final t in _list(playlist['trackIds'])) _i(_map(t)['id']),
+  ];
+  return (songs: songs, trackIds: trackIds);
+}
+
+/// 旧版 song/detail 形状（album/artists/duration，
+/// 音质在 hMusic/sqMusic/hrMusic/lMusic 的 size）。
+OnlineSong? _wyDetailSong(Map<String, dynamic> item) {
+  final id = item['id'];
+  if (id == null) return null;
+  final album = _map(item['album']);
+  final types = _Types();
+  void add(String type, String key) {
+    final size = _i(_map(item[key])['size']);
+    if (size > 0) types.add(type, size: formatPlatformSize(size));
+  }
+
+  add('128k', 'lMusic');
+  add('320k', 'hMusic');
+  add('flac', 'sqMusic');
+  add('flac24bit', 'hrMusic');
+  if (types.list.isEmpty) types.add('128k');
+  return _song(
+    platform: 'wy',
+    songmid: id as Object,
+    name: decodePlatformName(_s(item['name'])),
+    singer: _singerNames(item['artists']),
+    albumName: decodePlatformName(_s(album['name'])),
+    albumId: album['id'],
+    img: _s(album['picUrl']),
+    durationSec: (_i(item['duration']) / 1000).round(),
+    types: types,
+  );
+}
+
+Future<List<OnlineSong>> _wyPlaylist(String id) async {
+  final body = await _getJson(
+    'wy',
+    '歌单解析',
+    'https://music.163.com/api/v3/playlist/detail?id=$id&n=1000&s=8',
+    headers: const {'Referer': 'https://music.163.com/'},
+  );
+  final parsed = parseWyPlaylist(body);
+  if (parsed.trackIds.length <= parsed.songs.length) return parsed.songs;
+  // 大歌单 tracks 会截断：按 trackIds 顺序用歌曲详情
+  // 补齐（落雪 musicDetail 同思路），上限 2000 首。
+  final have = {for (final s in parsed.songs) s.onlineId: s};
+  final missing = [
+    for (final tid in parsed.trackIds.take(2000))
+      if (!have.containsKey('$tid')) tid,
+  ];
+  for (var i = 0; i < missing.length; i += 500) {
+    final batch = missing.skip(i).take(500).toList();
+    try {
+      final detail = await _getJson(
+        'wy',
+        '歌单解析',
+        'https://music.163.com/api/song/detail/'
+            '?ids=${Uri.encodeComponent(jsonEncode(batch))}',
+        headers: const {'Referer': 'https://music.163.com/'},
+      );
+      for (final item in _list(detail['songs'])) {
+        final song = _wyDetailSong(_map(item));
+        if (song != null) have[song.onlineId] = song;
+      }
+    } catch (_) {
+      break;
+    }
+  }
+  return [for (final tid in parsed.trackIds.take(2000)) ?have['$tid']];
+}
+
+Future<({String rawLrc, String translation})> _wyLyric(String songmid) async {
+  final body = await _getJson(
+    'wy',
+    '歌词获取',
+    'https://music.163.com/api/song/lyric'
+        '?id=$songmid&lv=-1&kv=-1&tv=-1',
+    headers: const {'Referer': 'https://music.163.com/'},
+  );
+  return (
+    rawLrc: _s(_map(body['lrc'])['lyric']),
+    translation: _s(_map(body['tlyric'])['lyric']),
+  );
+}
+
+// ---------- QQ音乐 tx ----------
+
+/// QQ 搜索签名 zzcSign（落雪 tx/utils/crypto 同算法）：
+/// sha1 后按索引挑字符 + scramble 异或 base64。
+/// 索引 40 超出 sha1 十六进制长度，JS 里取到 undefined
+/// 拼接时被吞，这里同样跳过，保持签名形状一致。
+String txZzcSign(String text) {
+  final hash = sha1.convert(utf8.encode(text)).toString();
+  String pick(List<int> indexes) => [
+    for (final i in indexes)
+      if (i < hash.length) hash[i],
+  ].join();
+  const scramble = [
+    89,
+    39,
+    179,
+    150,
+    218,
+    82,
+    58,
+    252,
+    177,
+    52,
+    186,
+    123,
+    120,
+    64,
+    242,
+    133,
+    143,
+    161,
+    121,
+    179,
+  ];
+  final part3 = [
+    for (var i = 0; i < scramble.length; i++)
+      scramble[i] ^ int.parse(hash.substring(i * 2, i * 2 + 2), radix: 16),
+  ];
+  final b64 = base64Encode(part3).replaceAll(RegExp(r'[\\/+=]'), '');
+  return 'zzc${pick([23, 14, 6, 36, 16, 40, 7, 19])}$b64'
+          '${pick([16, 1, 32, 12, 19, 27, 8, 5])}'
+      .toLowerCase();
+}
+
+OnlineSong? _txSong(Map<String, dynamic> item) {
+  final file = _map(item['file']);
+  final mediaMid = _s(file['media_mid']);
+  final mid = _s(item['mid']);
+  if (mid.isEmpty || mediaMid.isEmpty) return null;
+  final types = _Types();
+  void add(String type, String key) {
+    final size = _i(file[key]);
+    if (size != 0) types.add(type, size: formatPlatformSize(size));
+  }
+
+  add('128k', 'size_128mp3');
+  add('320k', 'size_320mp3');
+  add('flac', 'size_flac');
+  add('flac24bit', 'size_hires');
+  final album = _map(item['album']);
+  final albumMid = _s(album['mid']);
+  final singers = _list(item['singer']);
+  final img = (albumMid.isEmpty || albumMid == '空')
+      ? (singers.isEmpty
+            ? ''
+            : 'https://y.gtimg.cn/music/photo_new/'
+                  'T001R500x500M000${_s(_map(singers.first)['mid'])}.jpg')
+      : 'https://y.gtimg.cn/music/photo_new/'
+            'T002R500x500M000$albumMid.jpg';
+  return _song(
+    platform: 'tx',
+    songmid: mid,
+    name: decodePlatformName(_s(item['title'])),
+    singer: _singerNames(item['singer']),
+    albumName: decodePlatformName(_s(album['name'])),
+    albumId: albumMid,
+    img: img,
+    durationSec: _i(item['interval']),
+    types: types,
+    extra: {
+      'songId': item['id'],
+      'albumMid': albumMid,
+      'strMediaMid': mediaMid,
+    },
+  );
+}
+
+OnlinePage<OnlineSong> parseTxSearch(
+  Map<String, dynamic> body, {
+  required int page,
+  required int limit,
+}) {
+  final req = _map(body['music.search.SearchCgiService'] ?? body['req']);
+  if (_i(body['code']) != 0 || _i(req['code']) != 0) {
+    throw _fail('tx', '搜索');
+  }
+  final data = _map(req['data']);
+  final list = _list(_map(_map(data['body'])['song'])['list']);
+  final songs = [for (final item in list) ?_txSong(_map(item))];
+  final total = _i(_map(data['meta'])['sum']);
+  return OnlinePage(
+    items: songs,
+    isEnd: songs.isEmpty || page * limit >= total,
+  );
+}
+
+Future<OnlinePage<OnlineSong>> _searchTx(
+  String query,
+  int page,
+  int limit,
+) async {
+  final random = Random.secure();
+  final searchId =
+      '${[for (var i = 0; i < 32; i++) random.nextInt(16).toRadixString(16)].join().toUpperCase()}'
+      '${random.nextInt(100000).toString().padLeft(5, '0')}';
+  // 字段与顺序照落雪 musicSearch，签名对 JSON 全文算。
+  final data = <String, dynamic>{
+    'comm': {
+      '_channelid': '0',
+      '_os_version': '6.2.9200-2',
+      'ct': '19',
+      'cv': '2151',
+      'guid': '1F70E520B2EAA7D25E11760783C53CA9',
+      'patch': '118',
+      'psrf_access_token_expiresAt': 0,
+      'psrf_qqaccess_token': '',
+      'psrf_qqopenid': '',
+      'psrf_qqunionid': '',
+      'tmeAppID': 'qqmusic',
+      'tmeLoginType': 0,
+      'uin': '0',
+      'wid': '7223299733393904640',
+    },
+    'music.search.SearchCgiService': {
+      'module': 'music.search.SearchCgiService',
+      'method': 'DoSearchForQQMusicDesktop',
+      'param': {
+        'grp': 1,
+        'num_per_page': limit,
+        'page_num': page,
+        'query': query,
+        'remoteplace': 'txt.newclient.top',
+        'search_type': 0,
+        'searchid': searchId,
+      },
+    },
+  };
+  final sign = txZzcSign(jsonEncode(data));
+  final body = await _postJson(
+    'tx',
+    '搜索',
+    'https://u.y.qq.com/cgi-bin/musics.fcg?sign=$sign',
+    data,
+    headers: const {'User-Agent': 'QQMusic 14090508(android 12)'},
+  );
+  return parseTxSearch(body, page: page, limit: limit);
+}
+
+/// QQ 歌单详情解析（cdlist 形状，落雪 getListDetail）。
+List<OnlineSong> parseTxPlaylist(Map<String, dynamic> body) {
+  if (_i(body['code']) != 0 || _list(body['cdlist']).isEmpty) {
+    throw _fail('tx', '歌单解析');
+  }
+  final cdlist = _map(_list(body['cdlist']).first);
+  return [for (final item in _list(cdlist['songlist'])) ?_txSong(_map(item))];
+}
+
+Future<List<OnlineSong>> _txPlaylist(String id) async {
+  final body = await _getJson(
+    'tx',
+    '歌单解析',
+    'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg'
+        '?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=$id'
+        '&loginUin=0&hostUin=0&format=json&inCharset=utf8'
+        '&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0',
+    headers: {
+      'Origin': 'https://y.qq.com',
+      'Referer': 'https://y.qq.com/n/yqq/playsquare/$id.html',
+    },
+  );
+  return parseTxPlaylist(body);
+}
+
+Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
+  // 整行歌词走旧版明文接口（落雪注释里的备选）；
+  // 逐字 QRC 需 3DES 解密，暂不接，见汇报缺口。
+  final body = await _getJson(
+    'tx',
+    '歌词获取',
+    'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg'
+        '?songmid=${Uri.encodeComponent(songmid)}&g_tk=5381&loginUin=0'
+        '&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq',
+    headers: const {'Referer': 'https://y.qq.com/portal/player.html'},
+  );
+  String decode(String key) {
+    final raw = _s(body[key]);
+    if (raw.isEmpty) return '';
+    try {
+      return decodePlatformName(utf8.decode(base64Decode(raw)));
+    } catch (_) {
+      return '';
+    }
+  }
+
+  return (rawLrc: decode('lyric'), translation: decode('trans'));
+}
+
+// ---------- 酷我 kw ----------
+
+_Types _kwTypes(String minfo) {
+  final types = _Types();
+  final reg = RegExp(r'level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)');
+  for (final m in reg.allMatches(minfo)) {
+    final size = m.group(4)!.toUpperCase();
+    switch (m.group(2)) {
+      case '4000':
+        types.add('flac24bit', size: size);
+      case '2000':
+        types.add('flac', size: size);
+      case '320':
+        types.add('320k', size: size);
+      case '128':
+        types.add('128k', size: size);
+    }
+  }
+  // 低→高排序与落雪 types.reverse() 后一致。
+  const order = ['128k', '320k', 'flac', 'flac24bit'];
+  types.list.sort(
+    (a, b) => order.indexOf('${a['type']}') - order.indexOf('${b['type']}'),
+  );
+  return types;
+}
+
+OnlineSong? _kwSearchSong(Map<String, dynamic> info) {
+  final rid = _s(info['MUSICRID']).replaceFirst('MUSIC_', '');
+  if (rid.isEmpty) return null;
+  final albumPic = _s(info['web_albumpic_short']);
+  final img = albumPic.isNotEmpty
+      ? 'https://img1.kuwo.cn/star/albumcover/500/'
+            '${albumPic.replaceFirst(RegExp(r'^\d+/'), '')}'
+      : _s(info['hts_MVPIC']);
+  return _song(
+    platform: 'kw',
+    songmid: int.tryParse(rid) ?? rid,
+    name: decodePlatformName(_s(info['SONGNAME'])),
+    singer: decodePlatformName(_s(info['ARTIST'])).replaceAll('&', '、'),
+    albumName: decodePlatformName(_s(info['ALBUM'])),
+    albumId: _s(info['ALBUMID']),
+    img: img,
+    durationSec: _i(info['DURATION']),
+    types: _kwTypes(_s(info['N_MINFO'])),
+  );
+}
+
+OnlinePage<OnlineSong> parseKwSearch(
+  Map<String, dynamic> body, {
+  required int page,
+  required int limit,
+}) {
+  final total = _i(body['TOTAL']);
+  if (total != 0 && _i(body['SHOW']) == 0) throw _fail('kw', '搜索');
+  final songs = [
+    for (final item in _list(body['abslist'])) ?_kwSearchSong(_map(item)),
+  ];
+  return OnlinePage(
+    items: songs,
+    isEnd: songs.isEmpty || page * limit >= total,
+  );
+}
+
+Future<OnlinePage<OnlineSong>> _searchKw(
+  String query,
+  int page,
+  int limit,
+) async {
+  final body = await _getJson(
+    'kw',
+    '搜索',
+    'http://search.kuwo.cn/r.s?client=kt'
+        '&all=${Uri.encodeComponent(query)}&pn=${page - 1}&rn=$limit'
+        '&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1'
+        '&show_copyright_off=1&newver=1&ft=music&cluster=0'
+        '&strategy=2012&encoding=utf8&rformat=json&vermerge=1'
+        '&mobi=1&issubtitle=1',
+  );
+  return parseKwSearch(body, page: page, limit: limit);
+}
+
+/// 酷我歌单详情解析（nplserver musiclist 形状）。
+List<OnlineSong> parseKwPlaylist(Map<String, dynamic> body) {
+  if (_s(body['result']) != 'ok') throw _fail('kw', '歌单解析');
+  final songs = <OnlineSong>[];
+  for (final raw in _list(body['musiclist'])) {
+    final item = _map(raw);
+    final id = _s(item['id']);
+    if (id.isEmpty) continue;
+    songs.add(
+      _song(
+        platform: 'kw',
+        songmid: int.tryParse(id) ?? id,
+        name: decodePlatformName(_s(item['name'])),
+        singer: decodePlatformName(_s(item['artist'])).replaceAll('&', '、'),
+        albumName: decodePlatformName(_s(item['album'])),
+        albumId: _s(item['albumid']),
+        img: _s(item['albumpic']).replaceFirst('/120/', '/500/'),
+        durationSec: _i(item['duration']),
+        types: _kwTypes(_s(item['N_MINFO'])),
+      ),
+    );
+  }
+  return songs;
+}
+
+Future<List<OnlineSong>> _kwPlaylist(String id) async {
+  final songs = <OnlineSong>[];
+  // nplserver 单页上限按落雪 limit_song=1000，
+  // 大歌单分页拉完（上限 5000 首防失控）。
+  for (var page = 1; page <= 5; page++) {
+    final body = await _getJson(
+      'kw',
+      '歌单解析',
+      'http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id'
+          '&pn=${page - 1}&rn=1000&encode=utf8&keyset=pl2012'
+          '&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1',
+    );
+    final items = parseKwPlaylist(body);
+    songs.addAll(items);
+    if (items.length < 1000 || songs.length >= _i(body['total'])) break;
+  }
+  return songs;
+}
+
+/// 酷我逐字歌词（lrcx）解码：TP=content 头 + zlib
+/// inflate + base64 + 'yeelion' 异或（落雪 kw/util）。
+String decodeKwLyricx(List<int> bytes) {
+  final head = utf8
+      .decode(bytes.take(10).toList(), allowMalformed: true)
+      .toLowerCase();
+  if (head != 'tp=content') return '';
+  final sep = _indexOfBytes(bytes, [13, 10, 13, 10]);
+  if (sep < 0) return '';
+  final inflated = ZLibCodec().decode(bytes.sublist(sep + 4));
+  final raw = base64Decode(utf8.decode(inflated).trim());
+  const key = 'yeelion';
+  final out = [
+    for (var i = 0; i < raw.length; i++)
+      raw[i] ^ key.codeUnitAt(i % key.length),
+  ];
+  return utf8.decode(out, allowMalformed: true);
+}
+
+int _indexOfBytes(List<int> haystack, List<int> needle) {
+  for (var i = 0; i + needle.length <= haystack.length; i++) {
+    var ok = true;
+    for (var j = 0; j < needle.length; j++) {
+      if (haystack[i + j] != needle[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+/// 酷我 lrcx 词时间是混淆对 `<a,b>`：真实开始 =
+/// |(a+b)/2|，结束 = |(a-b)/2| + 开始（落雪 lrcTools
+/// getWordInfo，offset 恒 1 时）。转成增强型 LRC
+/// `<mm:ss.mmm>词` 供现有歌词解析逐字扫过。
+String convertKwLyricx(String text) {
+  final wordTag = RegExp(r'<(-?\d+),(-?\d+)(?:,-?\d+)?>');
+  final out = <String>[];
+  for (final line in text.split(RegExp(r'\r?\n'))) {
+    if (!wordTag.hasMatch(line)) {
+      out.add(line);
+      continue;
+    }
+    final converted = line.replaceAllMapped(wordTag, (m) {
+      final a = int.parse(m.group(1)!);
+      final b = int.parse(m.group(2)!);
+      final start = ((a + b) / 2).abs().round();
+      return '<${_stamp(start)}>';
+    });
+    out.add(converted);
+  }
+  return out.join('\n');
+}
+
+String _stamp(int ms) {
+  final m = ms ~/ 60000;
+  final s = (ms % 60000) ~/ 1000;
+  final milli = ms % 1000;
+  return '${m.toString().padLeft(2, '0')}:'
+      '${s.toString().padLeft(2, '0')}.'
+      '${milli.toString().padLeft(3, '0')}';
+}
+
+Future<({String rawLrc, String translation})> _kwLyric(String songmid) async {
+  final resp = await _request(
+    'kw',
+    '歌词获取',
+    method: 'GET',
+    url:
+        'http://mlyric.kuwo.cn/mobi.s?f=web&type=lyric'
+        '&lrcx=1&rid=$songmid&encode=utf8',
+  );
+  final base64 = _s(resp['dataBase64']);
+  if (base64.isEmpty) return (rawLrc: '', translation: '');
+  try {
+    final text = decodeKwLyricx(base64Decode(base64));
+    if (text.isEmpty) return (rawLrc: '', translation: '');
+    return (rawLrc: convertKwLyricx(text), translation: '');
+  } catch (_) {
+    return (rawLrc: '', translation: '');
+  }
+}
+
+// ---------- 酷狗 kg ----------
+
+OnlineSong? _kgSearchSong(Map<String, dynamic> item) {
+  final audioId = item['Audioid'];
+  final hash = _s(item['FileHash']);
+  if (audioId == null || hash.isEmpty) return null;
+  final types = _Types();
+  void add(String type, String sizeKey, String hashKey) {
+    final size = _i(item[sizeKey]);
+    if (size != 0) {
+      types.add(type, size: formatPlatformSize(size), hash: _s(item[hashKey]));
+    }
+  }
+
+  add('128k', 'FileSize', 'FileHash');
+  add('320k', 'HQFileSize', 'HQFileHash');
+  add('flac', 'SQFileSize', 'SQFileHash');
+  add('flac24bit', 'ResFileSize', 'ResFileHash');
+  final img = _s(item['Image']).replaceAll('{size}', '400');
+  final suffix = _s(item['Suffix']);
+  return _song(
+    platform: 'kg',
+    songmid: audioId as Object,
+    name: decodePlatformName(
+      '${_s(item['OriSongName'])}${suffix.isEmpty ? '' : ' $suffix'}',
+    ),
+    singer: decodePlatformName(_singerNames(item['Singers'])),
+    albumName: decodePlatformName(_s(item['AlbumName'])),
+    albumId: item['AlbumID'],
+    img: img,
+    durationSec: _i(item['Duration']),
+    types: types,
+    extra: {
+      'hash': hash,
+      'albumAudioId': item['MixSongID'],
+      '_interval': _i(item['Duration']),
+    },
+  );
+}
+
+OnlinePage<OnlineSong> parseKgSearch(
+  Map<String, dynamic> body, {
+  required int page,
+  required int limit,
+}) {
+  if (_i(body['error_code']) != 0) throw _fail('kg', '搜索');
+  final data = _map(body['data']);
+  final seen = <String>{};
+  final songs = <OnlineSong>[];
+  for (final raw in _list(data['lists'])) {
+    final item = _map(raw);
+    for (final candidate in [item, ..._list(item['Grp']).map(_map)]) {
+      final key = '${candidate['Audioid']}${candidate['FileHash']}';
+      if (!seen.add(key)) continue;
+      final song = _kgSearchSong(candidate);
+      if (song != null) songs.add(song);
+    }
+  }
+  final total = _i(data['total']);
+  return OnlinePage(
+    items: songs,
+    isEnd: songs.isEmpty || page * limit >= total,
+  );
+}
+
+Future<OnlinePage<OnlineSong>> _searchKg(
+  String query,
+  int page,
+  int limit,
+) async {
+  final body = await _getJson(
+    'kg',
+    '搜索',
+    'http://songsearch.kugou.com/song_search_v2'
+        '?platform=AndroidFilter&iscorrection=1'
+        '&keyword=${Uri.encodeComponent(query)}&hifiquality=0'
+        '&pagesize=$limit&PrivilegeFilter=0&page=$page',
+  );
+  return parseKgSearch(body, page: page, limit: limit);
+}
+
+/// 酷狗歌单详情解析（m.kugou plist json 形状；
+/// 落雪现行走签名接口，这里用公开 plist 接口，
+/// filename 是「歌手 - 歌名」需拆分）。
+List<OnlineSong> parseKgPlaylist(Map<String, dynamic> body) {
+  final list = _map(_map(body['list'])['list']);
+  final info = _list(list['info']);
+  if (info.isEmpty) throw _fail('kg', '歌单解析');
+  final songs = <OnlineSong>[];
+  for (final raw in info) {
+    final item = _map(raw);
+    final hash = _s(item['hash']);
+    if (hash.isEmpty) continue;
+    final filename = decodePlatformName(_s(item['filename']));
+    final splitAt = filename.indexOf(' - ');
+    final singer = splitAt > 0 ? filename.substring(0, splitAt) : '';
+    final name = splitAt > 0 ? filename.substring(splitAt + 3) : filename;
+    final types = _Types();
+    void add(String type, String sizeKey, String hashKey) {
+      final size = _i(item[sizeKey]);
+      if (size != 0) {
+        types.add(
+          type,
+          size: formatPlatformSize(size),
+          hash: _s(item[hashKey]),
+        );
+      }
+    }
+
+    add('128k', 'filesize', 'hash');
+    add('320k', '320filesize', '320hash');
+    add('flac', 'sqfilesize', 'sqhash');
+    final cover = _s(
+      _map(item['trans_param'])['union_cover'],
+    ).replaceAll('{size}', '400');
+    songs.add(
+      _song(
+        platform: 'kg',
+        songmid: item['audio_id'] as Object? ?? hash,
+        name: name,
+        singer: singer,
+        albumId: item['album_id'],
+        img: cover,
+        durationSec: _i(item['duration']),
+        types: types,
+        extra: {
+          'hash': hash,
+          'albumAudioId': item['album_audio_id'],
+          '_interval': _i(item['duration']),
+        },
+      ),
+    );
+  }
+  return songs;
+}
+
+Future<List<OnlineSong>> _kgPlaylist(String id) async {
+  // plist 接口每页 10 首，分页拉完（上限 100 页）。
+  final songs = <OnlineSong>[];
+  for (var page = 1; page <= 100; page++) {
+    final body = await _getJson(
+      'kg',
+      '歌单解析',
+      'https://m.kugou.com/plist/list/$id/?json=true&page=$page',
+    );
+    final items = parseKgPlaylist(body);
+    songs.addAll(items);
+    final total = _i(_map(_map(body['list'])['list'])['total']);
+    if (items.length < 10 || songs.length >= total) break;
+  }
+  return songs;
+}
+
+/// 酷狗 KRC 解码：base64 去头 4 字节 + 固定密钥异或
+/// + zlib inflate（落雪 lyricUtils/kg 同算法）。
+String decodeKgKrc(String content) {
+  final raw = base64Decode(content);
+  if (raw.length <= 4) return '';
+  const key = [
+    0x40,
+    0x47,
+    0x61,
+    0x77,
+    0x5e,
+    0x32,
+    0x74,
+    0x47,
+    0x51,
+    0x36,
+    0x31,
+    0x2d,
+    0xce,
+    0xd2,
+    0x6e,
+    0x69,
+  ];
+  final body = [
+    for (var i = 4; i < raw.length; i++) raw[i] ^ key[(i - 4) % 16],
+  ];
+  return utf8.decode(ZLibCodec().decode(body), allowMalformed: true);
+}
+
+/// KRC 明文 [行开始ms,行时长]<词偏移,词时长,0>词
+/// 转增强型 LRC，译文 language 段一并抽出。
+({String rawLrc, String translation}) convertKgKrc(String text) {
+  var body = text.replaceAll('\r', '');
+  body = body.replaceFirst(RegExp(r'^.*\[id:\$\w+\]\n'), '');
+  var translationLines = <String>[];
+  final langMatch = RegExp(r'\[language:([\w=\\/+-]+)\]').firstMatch(body);
+  if (langMatch != null) {
+    body = body.replaceFirst(RegExp(r'\[language:[\w=\\/+-]+\]\n?'), '');
+    try {
+      final json = jsonDecode(utf8.decode(base64Decode(langMatch.group(1)!)));
+      for (final item in _list(_map(json)['content'])) {
+        if (_i(_map(item)['type']) == 1) {
+          translationLines = [
+            for (final line in _list(_map(item)['lyricContent']))
+              _list(line).join(),
+          ];
+        }
+      }
+    } catch (_) {
+      translationLines = [];
+    }
+  }
+  final lineTag = RegExp(r'^\[(\d+),\d+\]');
+  final wordTag = RegExp(r'<(\d+),(\d+)(?:,\d+)?>');
+  final out = <String>[];
+  final transOut = <String>[];
+  var index = 0;
+  for (final line in body.split('\n')) {
+    final m = lineTag.firstMatch(line.trim());
+    if (m == null) {
+      if (line.trim().isNotEmpty) out.add(line.trim());
+      continue;
+    }
+    final startMs = int.parse(m.group(1)!);
+    final words = line.trim().substring(m.end).replaceAllMapped(wordTag, (wm) {
+      final offset = int.parse(wm.group(1)!);
+      return '<${_stamp(startMs + offset)}>';
+    });
+    out.add('[${_stamp(startMs)}]$words');
+    if (index < translationLines.length &&
+        translationLines[index].trim().isNotEmpty) {
+      transOut.add('[${_stamp(startMs)}]${translationLines[index].trim()}');
+    }
+    index++;
+  }
+  return (rawLrc: out.join('\n'), translation: transOut.join('\n'));
+}
+
+Future<({String rawLrc, String translation})> _kgLyric(OnlineSong song) async {
+  final hash = _s(song.raw['hash']);
+  if (hash.isEmpty) return (rawLrc: '', translation: '');
+  const headers = {
+    'KG-RC': '1',
+    'KG-THash': 'expand_search_manager.cpp:852736169:451',
+    'User-Agent': 'KuGou2012-9020-ExpandSearchManager',
+  };
+  final keyword = '${song.artist} - ${song.title}';
+  final search = await _getJson(
+    'kg',
+    '歌词获取',
+    'http://lyrics.kugou.com/search?ver=1&man=yes&client=pc'
+        '&keyword=${Uri.encodeComponent(keyword)}&hash=$hash'
+        '&timelength=${song.durationMs}&lrctxt=1',
+    headers: headers,
+  );
+  final candidates = _list(search['candidates']);
+  if (candidates.isEmpty) return (rawLrc: '', translation: '');
+  final info = _map(candidates.first);
+  final fmt = (_i(info['krctype']) == 1 && _i(info['contenttype']) != 1)
+      ? 'krc'
+      : 'lrc';
+  final download = await _getJson(
+    'kg',
+    '歌词获取',
+    'http://lyrics.kugou.com/download?ver=1&client=pc'
+        '&id=${info['id']}&accesskey=${info['accesskey']}'
+        '&fmt=$fmt&charset=utf8',
+    headers: headers,
+  );
+  final content = _s(download['content']);
+  if (content.isEmpty) return (rawLrc: '', translation: '');
+  try {
+    if (_s(download['fmt']) == 'krc') {
+      return convertKgKrc(decodeKgKrc(content));
+    }
+    return (
+      rawLrc: utf8.decode(base64Decode(content), allowMalformed: true),
+      translation: '',
+    );
+  } catch (_) {
+    return (rawLrc: '', translation: '');
+  }
+}
+
+// ---------- 咪咕 mg ----------
+
+/// 咪咕搜索签名（落雪 mg/musicSearch createSignature）。
+({String sign, String deviceId}) mgSignature(String time, String keyword) {
+  const deviceId = '963B7AA0D21511ED807EE5846EC87D20';
+  final sign = md5
+      .convert(
+        utf8.encode(
+          '$keyword'
+          '6cdc72a439cef99a3418d2a78aa28c73'
+          'yyapp2d16148780a1dcc7408e06336b98cfd50'
+          '$deviceId$time',
+        ),
+      )
+      .toString();
+  return (sign: sign, deviceId: deviceId);
+}
+
+_Types _mgTypes(Object? audioFormats) {
+  final types = _Types();
+  for (final raw in _list(audioFormats)) {
+    final format = _map(raw);
+    final sizeRaw = format['asize'] ?? format['isize'] ?? format['size'];
+    final size = _i(sizeRaw);
+    final sizeText = size > 0 ? formatPlatformSize(size) : null;
+    switch (_s(format['formatType'])) {
+      case 'PQ':
+        types.add('128k', size: sizeText);
+      case 'HQ':
+        types.add('320k', size: sizeText);
+      case 'SQ':
+        types.add('flac', size: sizeText);
+      case 'ZQ':
+      case 'ZQ24':
+        types.add('flac24bit', size: sizeText);
+    }
+  }
+  const order = ['128k', '320k', 'flac', 'flac24bit'];
+  types.list.sort(
+    (a, b) => order.indexOf('${a['type']}') - order.indexOf('${b['type']}'),
+  );
+  return types;
+}
+
+String _mgImg(Map<String, dynamic> item) {
+  var img = _s(item['img3']).isNotEmpty
+      ? _s(item['img3'])
+      : _s(item['img2']).isNotEmpty
+      ? _s(item['img2'])
+      : _s(item['img1']);
+  if (img.isNotEmpty && !img.startsWith('http')) {
+    img = 'http://d.musicapp.migu.cn$img';
+  }
+  return img;
+}
+
+OnlineSong? _mgSong(Map<String, dynamic> data, {bool playlist = false}) {
+  final songId = _s(data['songId']);
+  if (songId.isEmpty) return null;
+  return _song(
+    platform: 'mg',
+    songmid: songId,
+    name: decodePlatformName(_s(playlist ? data['songName'] : data['name'])),
+    singer: _singerNames(data['singerList']),
+    albumName: decodePlatformName(_s(data['album'])),
+    albumId: data['albumId'],
+    img: _mgImg(data),
+    durationSec: _i(data['duration']),
+    types: _mgTypes(data['audioFormats']),
+    extra: {
+      'copyrightId': _s(data['copyrightId']),
+      'lrcUrl': _s(data['lrcUrl']),
+      'mrcUrl': _s(data['mrcUrl'] ?? data['mrcurl']),
+      'trcUrl': _s(data['trcUrl']),
+    },
+  );
+}
+
+OnlinePage<OnlineSong> parseMgSearch(
+  Map<String, dynamic> body, {
+  required int page,
+  required int limit,
+}) {
+  if (_s(body['code']) != '000000') throw _fail('mg', '搜索');
+  final data = _map(body['songResultData']);
+  final seen = <String>{};
+  final songs = <OnlineSong>[];
+  for (final group in _list(data['resultList'])) {
+    for (final raw in _list(group)) {
+      final item = _map(raw);
+      final copyrightId = _s(item['copyrightId']);
+      if (copyrightId.isEmpty || !seen.add(copyrightId)) continue;
+      final song = _mgSong(item);
+      if (song != null) songs.add(song);
+    }
+  }
+  final total = _i(data['totalCount']);
+  return OnlinePage(
+    items: songs,
+    isEnd: songs.isEmpty || page * limit >= total,
+  );
+}
+
+Future<OnlinePage<OnlineSong>> _searchMg(
+  String query,
+  int page,
+  int limit,
+) async {
+  final time = '${DateTime.now().millisecondsSinceEpoch}';
+  final signData = mgSignature(time, query);
+  final body = await _getJson(
+    'mg',
+    '搜索',
+    'https://jadeite.migu.cn/music_search/v3/search/searchAll'
+        '?isCorrect=0&isCopyright=1'
+        '&searchSwitch=%7B%22song%22%3A1%2C%22album%22%3A0%2C%22singer%22%3A0'
+        '%2C%22tagSong%22%3A1%2C%22mvSong%22%3A0%2C%22bestShow%22%3A1'
+        '%2C%22songlist%22%3A0%2C%22lyricSong%22%3A0%7D'
+        '&pageSize=$limit&text=${Uri.encodeComponent(query)}'
+        '&pageNo=$page&sort=0&sid=USS',
+    headers: {
+      'uiVersion': 'A_music_3.6.1',
+      'deviceId': signData.deviceId,
+      'timestamp': time,
+      'sign': signData.sign,
+      'channel': '0146921',
+      'User-Agent':
+          'Mozilla/5.0 (Linux; U; Android 11.0.0; zh-cn; MI 11 '
+          'Build/OPR1.170623.032) AppleWebKit/534.30 (KHTML, like Gecko) '
+          'Version/4.0 Mobile Safari/534.30',
+    },
+  );
+  return parseMgSearch(body, page: page, limit: limit);
+}
+
+/// 咪咕歌单详情解析（MIGUM3.0 playlist/song 形状）。
+List<OnlineSong> parseMgPlaylist(Map<String, dynamic> body) {
+  if (_s(body['code']) != '000000') throw _fail('mg', '歌单解析');
+  final seen = <String>{};
+  final songs = <OnlineSong>[];
+  for (final raw in _list(_map(body['data'])['songList'])) {
+    final song = _mgSong(_map(raw), playlist: true);
+    if (song != null && seen.add(song.onlineId)) songs.add(song);
+  }
+  return songs;
+}
+
+Future<List<OnlineSong>> _mgPlaylist(String id) async {
+  const headers = {
+    'User-Agent':
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) '
+        'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 '
+        'Mobile/15E148 Safari/604.1',
+    'Referer': 'https://m.music.migu.cn/',
+  };
+  final songs = <OnlineSong>[];
+  for (var page = 1; page <= 20; page++) {
+    final body = await _getJson(
+      'mg',
+      '歌单解析',
+      'https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0'
+          '?pageNo=$page&pageSize=100&playlistId=$id',
+      headers: headers,
+    );
+    final items = parseMgPlaylist(body);
+    songs.addAll(items);
+    final total = _i(_map(body['data'])['totalCount']);
+    if (items.length < 100 || songs.length >= total) break;
+  }
+  return songs;
+}
+
+Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
+  // 整行歌词走搜索结果自带 lrcUrl（逐字 mrc 需 TEA
+  // 解密，暂不接）；译文 trcUrl 有则一并取。
+  const headers = {
+    'Referer': 'https://app.c.nf.migu.cn/',
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 5.1.1; Nexus 6 Build/LYZ28E) '
+        'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/59.0.3071.115 '
+        'Mobile Safari/537.36',
+    'channel': '0146921',
+  };
+  Future<String> fetchText(String url) async {
+    if (!url.startsWith('http')) return '';
+    try {
+      final resp = await _request(
+        'mg',
+        '歌词获取',
+        method: 'GET',
+        url: url,
+        headers: headers,
+      );
+      return _s(resp['dataText']);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  final rawLrc = await fetchText(_s(song.raw['lrcUrl']));
+  final translation = await fetchText(_s(song.raw['trcUrl']));
+  return (rawLrc: rawLrc, translation: translation);
+}
+
+// ---------- 对外门面 ----------
+
+/// 内置平台歌曲搜索：platform 为 wy/tx/kw/kg/mg。
+Future<OnlinePage<OnlineSong>> searchPlatformSongs(
+  String platform,
+  String query, {
+  int page = 1,
+  int limit = 30,
+}) {
+  return switch (platform) {
+    'wy' => _searchWy(query, page, limit),
+    'tx' => _searchTx(query, page, limit),
+    'kw' => _searchKw(query, page, limit),
+    'kg' => _searchKg(query, page, limit),
+    'mg' => _searchMg(query, page, 20),
+    _ => throw OnlineException('不支持的平台：$platform'),
+  };
+}
+
+/// 从歌单链接抽平台歌单 id（抽不出返回 null，
+/// 调用方回退插件解析或明确报错）。
+String? extractPlatformPlaylistId(String platform, String url) {
+  String? group(RegExp reg) => reg.firstMatch(url)?.group(1);
+  return switch (platform) {
+    'wy' =>
+      group(RegExp(r'[?&#]id=(\d+)')) ?? group(RegExp(r'/playlist/(\d+)')),
+    'tx' =>
+      group(RegExp(r'/playlist/(\d+)')) ??
+          group(RegExp(r'[?&#]id=(\d+)')) ??
+          group(RegExp(r'disstid=(\d+)')),
+    'kw' =>
+      group(RegExp(r'/playlist(?:_detail)?/(\d+)')) ??
+          group(RegExp(r'[?&#]pid=(\d+)')),
+    'kg' =>
+      group(RegExp(r'/plist/list/(\d+)')) ??
+          group(RegExp(r'/special/single/(\d+)')) ??
+          group(RegExp(r'/(\d+)\.html')),
+    'mg' =>
+      group(RegExp(r'[?&#](?:playlistId|id)=(\d+)')) ??
+          group(RegExp(r'/playlist/(\d+)')),
+    _ => null,
+  };
+}
+
+/// 内置平台歌单详情（链接导入用）。
+Future<List<OnlineSong>> platformPlaylistSongs(
+  String platform,
+  String playlistId,
+) async {
+  final songs = await switch (platform) {
+    'wy' => _wyPlaylist(playlistId),
+    'tx' => _txPlaylist(playlistId),
+    'kw' => _kwPlaylist(playlistId),
+    'kg' => _kgPlaylist(playlistId),
+    'mg' => _mgPlaylist(playlistId),
+    _ => throw OnlineException('不支持的平台：$platform'),
+  };
+  if (songs.isEmpty) {
+    throw OnlineException(
+      '${builtinPlatformLabel(platform)}歌单没有解析出歌曲，'
+      '链接可能已失效或歌单为空',
+    );
+  }
+  return songs;
+}
+
+/// 内置平台歌词：酷我/酷狗逐字，其余整行+译文。
+/// 无歌词返回空串，不抛错打断播放页。
+Future<({String rawLrc, String translation})> platformLyric(
+  OnlineSong song,
+) async {
+  final platform = builtinPlatformOf(song.sourceId);
+  if (platform == null) return (rawLrc: '', translation: '');
+  try {
+    return await switch (platform) {
+      'wy' => _wyLyric(song.onlineId),
+      'tx' => _txLyric(song.onlineId),
+      'kw' => _kwLyric(song.onlineId),
+      'kg' => _kgLyric(song),
+      'mg' => _mgLyric(song),
+      _ => Future.value((rawLrc: '', translation: '')),
+    };
+  } catch (_) {
+    return (rawLrc: '', translation: '');
+  }
+}
