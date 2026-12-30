@@ -224,4 +224,49 @@ void main() {
       expect(plan.reResolve, isFalse);
     });
   });
+
+  group('失败连跳上限', () {
+    test('用户点播的歌失败不跳，停在该曲', () {
+      expect(
+        PlayerService.shouldSkipAfterFailure(
+          userTapped: true,
+          consecutiveFailures: 1,
+          hasNext: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('自动续播连跳封顶，超限停下', () {
+      for (var n = 1; n <= PlayerService.maxConsecutiveAutoSkips; n++) {
+        expect(
+          PlayerService.shouldSkipAfterFailure(
+            userTapped: false,
+            consecutiveFailures: n,
+            hasNext: true,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        PlayerService.shouldSkipAfterFailure(
+          userTapped: false,
+          consecutiveFailures: PlayerService.maxConsecutiveAutoSkips + 1,
+          hasNext: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('没有下一首不跳', () {
+      expect(
+        PlayerService.shouldSkipAfterFailure(
+          userTapped: false,
+          consecutiveFailures: 1,
+          hasNext: false,
+        ),
+        isFalse,
+      );
+    });
+  });
 }

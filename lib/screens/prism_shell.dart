@@ -4209,6 +4209,7 @@ class QMiniPlayer extends StatelessWidget {
         return QDockPlayRow(
           song: song,
           playing: song != null && player.playing,
+          failed: player.currentFailed,
           progress: frac,
           onOpen: () => _pushPlayer(context, coordinator),
           onPrevious: song == null ? null : player.skipToPrevious,
@@ -4229,6 +4230,7 @@ class QDockPlayRow extends StatefulWidget {
     super.key,
     required this.song,
     required this.playing,
+    this.failed = false,
     required this.progress,
     required this.onOpen,
     required this.onPrevious,
@@ -4241,6 +4243,10 @@ class QDockPlayRow extends StatefulWidget {
   /// 为 null 时是无播放占位行：占位封面 + 未播放文案，按钮禁用。
   final SongFile? song;
   final bool playing;
+
+  /// 当前曲播放失败：副标题常驻「播放失败」，
+  /// 直到播起来或改点别的歌，不只一闪提示。
+  final bool failed;
 
   /// 播放进度 0~1。
   final double progress;
@@ -4373,6 +4379,7 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
     final subtitle = s == null
         ? '选择一首歌曲开始播放'
         : [
+            if (widget.failed) '播放失败',
             if (s.artist.isNotEmpty) s.artist,
             if (s.extension.isNotEmpty) s.extension.toUpperCase(),
           ].join(' · ');
@@ -4430,7 +4437,13 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
                         subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: t.muted),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: widget.failed ? t.danger : t.muted,
+                          fontWeight: widget.failed
+                              ? FontWeight.w800
+                              : FontWeight.normal,
+                        ),
                       ),
                     ],
                   ),
