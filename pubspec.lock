@@ -227,6 +227,14 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
+  flutter_js_runtime:
+    dependency: "direct main"
+    description:
+      name: flutter_js_runtime
+      sha256: "4bfbae8f63e006a6ecc8a2d92f54a7c9e808f431802b26666e78721cbdd37b96"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.1.0"
   flutter_lints:
     dependency: "direct dev"
     description:
