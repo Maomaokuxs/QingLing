@@ -2303,123 +2303,52 @@ class _LibraryPageState extends State<_LibraryPage>
                 ],
               ),
             ),
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOutCubic,
-              left: 12,
-              right: 12,
-              bottom: barBottom,
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                decoration: BoxDecoration(
-                  color: t.card,
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: t.divider),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.16),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    if (_playlistId != null || _libraryDrillSongs != null)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => setState(
-                          () => _searchAllLibrary = !_searchAllLibrary,
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 9,
-                          ),
-                          decoration: BoxDecoration(
-                            color: t.accentSofter,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            _searchAllLibrary
-                                ? '全库'
-                                : (_currentPlaylist?.name ??
-                                      _libraryDrillTitle ??
-                                      '当前歌单'),
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: t.primary,
-                            ),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(width: 4),
-                    Icon(QIcons.search, size: 22, color: t.muted),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: TextField(
-                        controller: _searchController,
-                        focusNode: _searchFocus,
-                        autofocus: true,
-                        textInputAction: TextInputAction.search,
-                        onChanged: (v) => setState(() {
-                          _query = v;
-                          _searchDrillTitle = null;
-                          _searchDrillSongs = null;
-                        }),
-                        onSubmitted: _recordSearch,
-                        style: TextStyle(fontSize: 16, color: t.text),
-                        decoration: InputDecoration(
-                          hintText: '搜索歌曲、歌手、专辑、歌单',
-                          hintStyle: TextStyle(fontSize: 15, color: t.muted),
-                          border: InputBorder.none,
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (query.isNotEmpty)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {
-                          _searchController.clear();
-                          setState(() {
-                            _query = '';
-                            _searchDrillTitle = null;
-                            _searchDrillSongs = null;
-                          });
-                          _searchFocus.requestFocus();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Icon(QIcons.delete, size: 20, color: t.muted),
-                        ),
-                      ),
-                    GestureDetector(
+            QBottomSearchBar(
+              hint: '搜索歌曲、歌手、专辑、歌单',
+              controller: _searchController,
+              focusNode: _searchFocus,
+              closing: _searchClosing,
+              // 曲库底栏搜索时下沉裁切、无安全区偏移，
+              // 静止位用它自己的公式（播放行上方 10）。
+              restBottom: restBottom,
+              onChanged: (v) => setState(() {
+                _query = v;
+                _searchDrillTitle = null;
+                _searchDrillSongs = null;
+              }),
+              onSubmitted: _recordSearch,
+              onCancel: _closeSearch,
+              leading: (_playlistId != null || _libraryDrillSongs != null)
+                  ? GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: _closeSearch,
-                      child: Padding(
+                      onTap: () => setState(
+                        () => _searchAllLibrary = !_searchAllLibrary,
+                      ),
+                      child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: t.accentSofter,
+                          borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '取消',
+                          _searchAllLibrary
+                              ? '全库'
+                              : (_currentPlaylist?.name ??
+                                    _libraryDrillTitle ??
+                                    '当前歌单'),
+                          maxLines: 1,
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: 13,
                             fontWeight: FontWeight.w800,
                             color: t.primary,
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
+                    )
+                  : null,
             ),
           ],
         ),

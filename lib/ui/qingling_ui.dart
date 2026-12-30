@@ -2062,6 +2062,147 @@ void qSnack(BuildContext context, String text, {Duration? duration}) {
   );
 }
 
+/// 无 BuildContext 时的统一提示（播放层全失败提示用）：
+/// 样式与 [qSnack] 同一出口，不另写一份 SnackBar 参数。
+void qSnackMessenger(ScaffoldMessengerState messenger, String text) {
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+    SnackBar(content: Text(text), duration: const Duration(seconds: 4)),
+  );
+}
+
+/// 底部升起搜索框（曲库与在线共用同一组件，不另写近似版）：
+/// 外层圆角卡 + 搜索图标 + 裸输入框 + 清空 + 文字取消；
+/// [leading] 给曲库的范围切换胶囊，在线不传。
+/// 位置公式同源：静止位紧贴简约播放器上边缘 10
+/// （安全区 + 底栏边距 + 播放行高 + 10），键盘升起后
+/// 贴键盘上方 10，收回先回静止位；升起/收回 260ms
+/// easeOutCubic。调用方 Scaffold 必须
+/// resizeToAvoidBottomInset: false，否则键盘先压缩
+/// Stack 再叠加键盘偏移，搜索框会被顶到页面顶部。
+class QBottomSearchBar extends StatelessWidget {
+  const QBottomSearchBar({
+    super.key,
+    required this.hint,
+    required this.controller,
+    required this.focusNode,
+    required this.closing,
+    required this.onChanged,
+    required this.onCancel,
+    this.onSubmitted,
+    this.leading,
+    this.restBottom,
+  });
+
+  final String hint;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool closing;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onCancel;
+  final ValueChanged<String>? onSubmitted;
+  final Widget? leading;
+
+  /// 静止位底距覆盖：曲库底栏搜索时下沉裁切、无安全区
+  /// 偏移，传它自己的公式；在线不传走默认（含安全区）。
+  final double? restBottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final rest =
+        restBottom ??
+        MediaQuery.paddingOf(context).bottom +
+            QTokens.dockBottomMargin +
+            QTokens.dockPlayHeight +
+            10;
+    final bottom = closing
+        ? rest
+        : (keyboard + 10 > rest ? keyboard + 10 : rest);
+    final query = controller.text;
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      left: 12,
+      right: 12,
+      bottom: bottom,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: t.card,
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(color: t.divider),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.16),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            if (leading != null) leading!,
+            const SizedBox(width: 4),
+            Icon(QIcons.search, size: 22, color: t.muted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onChanged: onChanged,
+                onSubmitted: onSubmitted,
+                style: TextStyle(fontSize: 16, color: t.text),
+                decoration: InputDecoration(
+                  hintText: hint,
+                  hintStyle: TextStyle(fontSize: 15, color: t.muted),
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+              ),
+            ),
+            if (query.isNotEmpty)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  controller.clear();
+                  onChanged('');
+                  focusNode.requestFocus();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Icon(QIcons.delete, size: 20, color: t.muted),
+                ),
+              ),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onCancel,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Text(
+                  '取消',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: t.primary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 统一弹窗：Q 卡片圆角与配色，替代系统 AlertDialog。
 /// 弹窗总高默认不超过屏高 85%（[maxHeightFraction] 可调，如更新弹窗
 /// 70%）：标题与底部按钮固定在弹窗背景内，中间内容区收缩，不被长
