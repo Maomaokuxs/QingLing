@@ -5665,10 +5665,12 @@ class _FluidBackgroundState extends State<_FluidBackground>
     Color(0xFFFFC46B),
     Color(0xFFFF8FA3),
   ];
+  // 42 秒一轮：四团周期 7/8.4/6/7 秒（整除 42，循环无跳变），
+  // 相位错开不同步流动。旧版 18 秒往返、位移仅 8% 看着像静态。
   late final _anim = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 18),
-  )..repeat(reverse: true);
+    duration: const Duration(seconds: 42),
+  )..repeat();
   List<Color> _colors = _preset;
 
   @override
@@ -5762,16 +5764,18 @@ class _FluidBackgroundState extends State<_FluidBackground>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _anim,
-      builder: (context, _) => CustomPaint(
-        painter: _FluidPainter(
-          colors: _colors,
-          phase: _anim.value,
-          base: widget.t.page,
-          dark: widget.t.dark,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _anim,
+        builder: (context, _) => CustomPaint(
+          painter: _FluidPainter(
+            colors: _colors,
+            phase: _anim.value,
+            base: widget.t.page,
+            dark: widget.t.dark,
+          ),
+          size: Size.infinite,
         ),
-        size: Size.infinite,
       ),
     );
   }
@@ -5799,17 +5803,26 @@ class _FluidPainter extends CustomPainter {
           base,
         ),
     );
-    final centers = [
-      Offset(size.width * (0.18 + 0.10 * phase), size.height * 0.16),
-      Offset(size.width * (0.86 - 0.08 * phase), size.height * 0.30),
-      Offset(size.width * 0.22, size.height * (0.82 - 0.08 * phase)),
-      Offset(size.width * (0.80 + 0.06 * phase), size.height * 0.88),
+    // 加强版流动：横向位移约 20% 屏宽、纵向约 12% 屏高，
+    // 各团周期/相位错开，半径 ±15% 呼吸缩放。
+    const cycles = [6.0, 5.0, 7.0, 6.0];
+    const offsets = [0.0, 0.37, 0.61, 0.83];
+    const bases = [
+      Offset(0.18, 0.16),
+      Offset(0.86, 0.30),
+      Offset(0.22, 0.82),
+      Offset(0.80, 0.88),
     ];
     for (var i = 0; i < 4; i++) {
-      final r = size.width * 0.62;
+      final a = 2 * math.pi * (phase * cycles[i] + offsets[i]);
+      final center = Offset(
+        size.width * (bases[i].dx + 0.10 * math.sin(a)),
+        size.height * (bases[i].dy + 0.06 * math.cos(a * 0.9 + i)),
+      );
+      final r = size.width * 0.62 * (1 + 0.15 * math.sin(a + 1.3));
       final paint = Paint()
         ..shader = ui.Gradient.radial(
-          centers[i],
+          center,
           r,
           [
             colors[i].withValues(alpha: dark ? 0.62 : 0.58),
@@ -5818,7 +5831,7 @@ class _FluidPainter extends CustomPainter {
           ],
           [0.0, 0.55, 1.0],
         );
-      canvas.drawCircle(centers[i], r, paint);
+      canvas.drawCircle(center, r, paint);
     }
   }
 
