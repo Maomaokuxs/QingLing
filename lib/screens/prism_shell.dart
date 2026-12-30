@@ -6097,13 +6097,17 @@ class _FluidBackgroundState extends State<_FluidBackground>
       _setColors(hit);
       return;
     }
-    final bytes = await CoverArtService.load(
-      song.id,
-      song.path,
-      song.sizeBytes,
-      maxSize: 64,
-      mtime: song.dateModified,
-    );
+    // 在线歌封面走 artworkUrl 下载缓存取色，与本地同口径；
+    // 失败回退预制色彩。
+    final bytes = song.isOnline
+        ? await OnlineService.coverBytes(song.artworkUrl)
+        : await CoverArtService.load(
+            song.id,
+            song.path,
+            song.sizeBytes,
+            maxSize: 64,
+            mtime: song.dateModified,
+          );
     if (!mounted || widget.song?.path != song.path) return;
     if (bytes == null) {
       _cache[song.path] = _preset;
