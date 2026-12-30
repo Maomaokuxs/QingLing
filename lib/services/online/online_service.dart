@@ -1390,8 +1390,18 @@ class OnlineService {
       }
       if (chunks.isEmpty) return null;
       final bytes = Uint8List.fromList(chunks);
-      await file.writeAsBytes(bytes, flush: true);
+      try {
+        await file.writeAsBytes(bytes, flush: true);
+      } catch (_) {
+        // 缓存写失败不丢已下载的封面，本次照常显示。
+      }
       return bytes;
+    } catch (e) {
+      // https 升级后证书/握手失败是抛异常不是返回空，
+      // 必须在这里收成 null，上层才会回退原 http 链接；
+      // 否则新装无缓存时 http 封面整列加载不出。
+      AppLog.warn('online cover fetch failed', e);
+      return null;
     } finally {
       client.close(force: true);
     }
