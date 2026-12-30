@@ -532,118 +532,124 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
       },
       child: ColoredBox(
         color: t.page,
-        child: SafeArea(
-          bottom: false,
-          child: Stack(
-            children: [
-              Column(
+        child: Stack(
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Stack(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
-                    child: SizedBox(
-                      height: 44,
-                      child: Row(
-                        children: [
-                          Text('在线', style: t.pageTitle),
-                          const SizedBox(width: 12),
-                          if (_tab < 4)
-                            QDropdown<String>(
-                              value: _platform,
-                              options: {
-                                for (final p in builtinPlatformKeys)
-                                  p: builtinPlatformLabel(p),
-                              },
-                              onChanged: _setPlatform,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // 标签栏背景框与曲库完全同款：外边距
-                  // 12/0/12/10、内衬 4、accentSofter 底、
-                  // 全圆角，胶囊 card 色高 38 同一组件。
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: t.accentSofter,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: QElasticTabs(
-                        labels: _tabs,
-                        index: _tab,
-                        capsuleColor: t.card,
-                        height: 38,
-                        onChanged: _setTab,
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    // 结果就在当前标签页列表里出现，动画套曲库同款：
-                    // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
-                    child: QTabContentTransition(
-                      switchKey: '$_tab',
-                      direction: 1,
-                      child: !hasEnabled && _tab != 4
-                          ? const QEmpty(
-                              '还没有启用的音源插件\n在「音源」标签导入后，这里会出现在线内容',
-                              icon: QIcons.online,
-                            )
-                          : _tabBody(t),
-                    ),
-                  ),
-                ],
-              ),
-              if (_tab < 3)
-                Positioned(
-                  right: 48,
-                  bottom: _dockInset + 12,
-                  child: AnimatedOpacity(
-                    opacity: _searchOpen ? 0 : 1,
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    child: IgnorePointer(
-                      ignoring: _searchOpen,
-                      child: Semantics(
-                        button: true,
-                        label: '搜索',
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: _openSearch,
-                          child: Container(
-                            width: 52,
-                            height: 52,
-                            decoration: BoxDecoration(
-                              color: t.card,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: t.divider),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.12),
-                                  blurRadius: 18,
-                                  offset: const Offset(0, 6),
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
+                        child: SizedBox(
+                          height: 44,
+                          child: Row(
+                            children: [
+                              Text('在线', style: t.pageTitle),
+                              const SizedBox(width: 12),
+                              if (_tab < 4)
+                                QDropdown<String>(
+                                  value: _platform,
+                                  options: {
+                                    for (final p in builtinPlatformKeys)
+                                      p: builtinPlatformLabel(p),
+                                  },
+                                  onChanged: _setPlatform,
                                 ),
-                              ],
-                            ),
-                            child: Icon(
-                              QIcons.search,
-                              size: 26,
-                              color: t.muted,
+                            ],
+                          ),
+                        ),
+                      ),
+                      // 标签栏背景框与曲库完全同款：外边距
+                      // 12/0/12/10、内衬 4、accentSofter 底、
+                      // 全圆角，胶囊 card 色高 38 同一组件。
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: t.accentSofter,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: QElasticTabs(
+                            labels: _tabs,
+                            index: _tab,
+                            capsuleColor: t.card,
+                            height: 38,
+                            onChanged: _setTab,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        // 结果就在当前标签页列表里出现，动画套曲库同款：
+                        // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
+                        child: QTabContentTransition(
+                          switchKey: '$_tab',
+                          direction: 1,
+                          child: !hasEnabled && _tab != 4
+                              ? const QEmpty(
+                                  '还没有启用的音源插件\n在「音源」标签导入后，这里会出现在线内容',
+                                  icon: QIcons.online,
+                                )
+                              : _tabBody(t),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_tab < 3)
+                    Positioned(
+                      right: 48,
+                      bottom: _dockInset + 12,
+                      child: AnimatedOpacity(
+                        opacity: _searchOpen ? 0 : 1,
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        child: IgnorePointer(
+                          ignoring: _searchOpen,
+                          child: Semantics(
+                            button: true,
+                            label: '搜索',
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _openSearch,
+                              child: Container(
+                                width: 52,
+                                height: 52,
+                                decoration: BoxDecoration(
+                                  color: t.card,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: t.divider),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      blurRadius: 18,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: Icon(
+                                  QIcons.search,
+                                  size: 26,
+                                  color: t.muted,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              // 搜索面板与曲库同款：整页覆盖，顶部悬浮
-              // 玻璃标签（歌曲/歌手/歌单），列表只在标签
-              // 下方滚动裁切，底部搜索框同组件同公式，
-              // 外壳底栏同步下沉只露播放行。
-              if (_searchOpen) _searchPanel(t),
-            ],
-          ),
+                ],
+              ),
+            ),
+            // 搜索面板与曲库同款：整页覆盖含状态栏区域，
+            // 顶部悬浮玻璃标签（歌曲/歌手/歌单），列表只在
+            // 标签下方滚动裁切，底部搜索框同组件同公式，
+            // 外壳底栏同步下沉只露播放行。
+            if (_searchOpen) _searchPanel(t),
+          ],
         ),
       ),
     );
@@ -1161,11 +1167,11 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
               child: Container(
                 color: t.card,
                 // 列表视口从标签栏下方开始并在此裁切，
-                // 顶部不留多余空白、不穿状态栏区域。
-                // 本页已在 SafeArea 内，12 即曲库的
-                // 安全区+12 同口径。
+                // 面板背景铺满状态栏区域，内容避开状态栏。
                 child: Padding(
-                  padding: const EdgeInsets.only(top: 12 + 52),
+                  padding: EdgeInsets.only(
+                    top: MediaQuery.paddingOf(context).top + 12 + 52,
+                  ),
                   child: QTabContentTransition(
                     switchKey: _searchTab,
                     direction: _searchTabDirection,
@@ -1178,7 +1184,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
               ),
             ),
             Positioned(
-              top: 12,
+              top: MediaQuery.paddingOf(context).top + 12,
               left: 12,
               right: 12,
               child: _searchGlass(
