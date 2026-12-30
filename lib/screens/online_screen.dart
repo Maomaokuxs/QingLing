@@ -1140,7 +1140,6 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                   for (var i = 0; i < songs.length; i++)
                     OnlineSongRow(
                       song: songs[i],
-                      badge: _aggSongs[i].sourceLabels.join('/'),
                       highlightQuery: query,
                       onTap: () => _playSearchSong(songs[i]),
                     ),
