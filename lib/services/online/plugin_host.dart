@@ -112,9 +112,14 @@ class PluginHost {
       } else if (body is Map && body['__ql_base64'] is String) {
         request.add(base64Decode(body['__ql_base64'] as String));
       }
-      final timeoutMs = (req['timeout'] as num?)?.toInt();
+      // 脚本自带 timeout 常按 10s 写，落雪源首次解析的
+      // 单请求可能更慢：下限抬到 15s、上限 60s 防挂死。
+      final timeoutMs = ((req['timeout'] as num?)?.toInt() ?? 15000).clamp(
+        15000,
+        60000,
+      );
       final response = await request.close().timeout(
-        Duration(milliseconds: timeoutMs ?? 10000),
+        Duration(milliseconds: timeoutMs),
       );
       final bytes = <int>[];
       await for (final chunk in response) {

@@ -26,7 +26,10 @@ class LxRuntime {
   Future<void> _chain = Future.value();
   bool _disposed = false;
 
-  static const callTimeout = Duration(seconds: 12);
+  // 星海等落雪源首次解析要先拉配置/探活，实测约 12s，
+  // 12s 上限会把首次点播判超时；放宽到 30s，
+  // 超时仍销毁 runtime 下次重建，不无限等。
+  static const callTimeout = Duration(seconds: 30);
 
   /// 探针：临时 runtime 加载脚本，等它 send(inited)。
   /// 未 inited / 没注册 request 处理 / 代码报错都抛

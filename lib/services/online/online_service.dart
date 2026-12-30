@@ -12,12 +12,17 @@ import 'lx_runtime.dart';
 import 'lx_source.dart';
 import 'musicfree_runtime.dart';
 import 'online_models.dart';
+import 'platform_search.dart';
 import 'plugin_store.dart';
 
 /// 在线音源门面：界面与播放层只跟这里打交道，统一模型进出；
 /// MusicFree 协议细节（方法名、参数形状、结果映射）收在
 /// 这一层与运行时里。没导入音源时 [hasAnySource] 为假，
 /// 全应用无在线入口（边栏据此显隐）。
+///
+/// 内置平台层（platform_search）只在已导入音源后提供
+/// 各平台公开搜索/歌单/歌词，播放解析仍只走用户导入的
+/// 落雪源 / MusicFree 插件，本体不内置任何解析源。
 class OnlineService {
   OnlineService._();
 
@@ -30,7 +35,8 @@ class OnlineService {
   static List<OnlineSourceMeta> get sources => _store.sources.value;
   static List<OnlineSourceMeta> get enabledSources => _store.enabled;
 
-  /// 已启用的曲库型插件（MusicFree）：在线首页只认这类。
+  /// 已启用的曲库型插件（MusicFree）：推荐/排行榜认这类，
+  /// 搜索另有内置平台来源可选。
   static List<OnlineSourceMeta> get enabledLibrarySources =>
       librarySourcesOf(sources);
 
@@ -197,6 +203,19 @@ class OnlineService {
     );
   }
 
+  /// 内置平台歌曲搜索（wy/tx/kw/kg/mg 公开接口）。
+  /// 只找歌不解析：点播仍走落雪源/MusicFree 解析。
+  static Future<OnlinePage<OnlineSong>> searchPlatform(
+    String platform,
+    String query, {
+    int page = 1,
+  }) => searchPlatformSongs(platform, query, page: page);
+
+  /// 某平台当前有没有可用的播放解析源（已启用落雪源
+  /// 声明了该平台）。没有时界面明示能搜不能播。
+  static bool hasResolverForPlatform(String platform) =>
+      enabledLxSources.any((s) => s.lxSources.containsKey(platform));
+
   /// 推荐歌单（无标签取默认推荐；插件没实现返回空页）。
   static Future<OnlinePage<OnlinePlaylist>> recommendSheets(
     String sourceId, {
@@ -320,6 +339,19 @@ class OnlineService {
       song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
       return (url: lxUrl, headers: null);
     }
+    // 内置平台搜来的歌没有曲库插件可回退：播放只走
+    // 落雪解析，没解析源/解析失败都明确提示，不假装能播。
+    final builtinPlatform = builtinPlatformOf(song.sourceId);
+    if (builtinPlatform != null) {
+      final label = builtinPlatformLabel(builtinPlatform);
+      if (!hasResolverForPlatform(builtinPlatform)) {
+        throw OnlineException(
+          '没有可用的播放解析源：$label歌曲需要导入支持$label的'
+          '落雪源才能播放，当前只能搜索',
+        );
+      }
+      throw OnlineException('落雪源没能解析这首$label歌曲的播放地址，请稍后再试');
+    }
     final raw = await _call(song.sourceId!, 'getMediaSource', [
       online.raw,
       'standard',
@@ -405,7 +437,8 @@ class OnlineService {
     return null;
   }
 
-  /// 在线歌词：插件 getLyric 的 rawLrc + translation，
+  /// 在线歌词：内置平台歌走平台歌词接口，插件歌走
+  /// getLyric 的 rawLrc + translation，
   /// 交现有歌词解析渲染（逐字/译文成组同本地）。
   /// 没实现或无歌词返回空串，不抛错打断播放页。
   static Future<({String rawLrc, String translation})> lyricOf(
@@ -413,6 +446,13 @@ class OnlineService {
   ) async {
     const empty = (rawLrc: '', translation: '');
     if (!song.isOnline) return empty;
+    // 内置平台歌走平台歌词接口（酷我/酷狗逐字，
+    // 其余整行+译文），不依赖插件 getLyric。
+    if (isBuiltinSourceId(song.sourceId)) {
+      final online = OnlineSong.fromSongFile(song);
+      if (online == null) return empty;
+      return platformLyric(online);
+    }
     final meta = _store.byId(song.sourceId!);
     if (meta == null || !meta.enabled || !meta.has(SourceCapability.lyric)) {
       return empty;
@@ -434,33 +474,66 @@ class OnlineService {
     }
   }
 
-  /// 链接导入歌单：识别链接平台 → 交用户已导入的对应插件
-  /// importMusicSheet 解析；无对应插件时逐个试已启用且支持
-  /// 导入的插件，全失败才报错。本体不提供任何音源。
+  /// 链接导入歌单：识别链接平台后，匹配的曲库插件与
+  /// 内置平台歌单接口并存——有匹配插件先走插件，
+  /// 插件失败/无匹配插件时走内置平台接口；
+  /// 纯落雪源也能导入（播放再走落雪解析）。
   static Future<({LinkPlatform platform, List<OnlineSong> songs})>
   importSheetByLink(String text) async {
     final detected = detectLinkPlatform(text);
     if (detected == null) {
       throw const OnlineException('没识别出歌单链接，请粘贴完整的歌单分享链接');
     }
+    final platformKey = switch (detected.platform) {
+      LinkPlatform.netease => 'wy',
+      LinkPlatform.qq => 'tx',
+      LinkPlatform.kuwo => 'kw',
+      LinkPlatform.kugou => 'kg',
+      LinkPlatform.migu => 'mg',
+    };
+    final playlistId = extractPlatformPlaylistId(platformKey, detected.url);
+    Future<List<OnlineSong>> viaBuiltin() async {
+      if (playlistId == null) {
+        throw OnlineException(
+          '没从链接里识别出${detected.platform.label}歌单，'
+          '请粘贴完整的歌单分享链接',
+        );
+      }
+      return platformPlaylistSongs(platformKey, playlistId);
+    }
+
     final candidates = enabledLibrarySources
         .where((s) => s.has(SourceCapability.importSheet))
         .toList();
-    if (candidates.isEmpty) {
-      if (enabledLxSources.isNotEmpty) {
-        throw const OnlineException(
-          '落雪源只负责播放解析，不能解析歌单链接；'
-          '请再导入支持歌单导入的曲库型音源插件',
-        );
-      }
-      throw const OnlineException('还没有可解析歌单链接的音源插件，请先在设置里导入音源插件');
-    }
     final matched = candidates
         .where((s) => detected.platform.matchesPluginName(s.platform))
         .toList();
-    final ordered = matched.isNotEmpty ? matched : candidates;
+    // 无匹配插件：直接走内置平台接口。
+    if (matched.isEmpty) {
+      try {
+        return (platform: detected.platform, songs: await viaBuiltin());
+      } on OnlineException {
+        if (candidates.isEmpty) rethrow;
+        // 内置失败再逐个试支持导入的插件兜底。
+        for (final meta in candidates) {
+          try {
+            final raw = await _call(meta.id, 'importMusicSheet', [
+              detected.url,
+            ]);
+            final songs = _songs(raw, meta);
+            if (songs.isNotEmpty) {
+              return (platform: detected.platform, songs: songs);
+            }
+          } on OnlineException {
+            continue;
+          }
+        }
+        rethrow;
+      }
+    }
+    // 有匹配插件：先插件，失败回退内置平台接口。
     OnlineException? lastError;
-    for (final meta in ordered) {
+    for (final meta in matched) {
       try {
         final raw = await _call(meta.id, 'importMusicSheet', [detected.url]);
         final songs = _songs(raw, meta);
@@ -472,10 +545,11 @@ class OnlineService {
         lastError = e;
       }
     }
-    if (matched.isEmpty) {
-      throw const OnlineException('已导入的音源插件解析不了这个链接，请确认插件与链接匹配');
+    try {
+      return (platform: detected.platform, songs: await viaBuiltin());
+    } on OnlineException {
+      throw lastError ?? const OnlineException('歌单链接解析失败');
     }
-    throw lastError ?? const OnlineException('歌单链接解析失败');
   }
 
   /// 链接导入预览的本地对齐：歌名+歌手（规范化后）对上曲库
