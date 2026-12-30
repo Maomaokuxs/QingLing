@@ -57,11 +57,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   PlayerService._() {
     _player.playbackEventStream.listen(
       _broadcastState,
-      onError: (Object e) => AppLog.warn(
-        'player decoder error fmt=${current?.extension} '
-        'posMs=${_player.position.inMilliseconds}',
-        e,
-      ),
+      onError: _onPlaybackError,
     );
     _player.currentIndexStream.listen((i) {
       if (i != null && i >= 0 && i < _queue.length && i != _index) {
@@ -89,6 +85,14 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         }
       }
       notifyListeners();
+    });
+    // 当前曲真正播起来（ready）就清掉它的换源重试记录：
+    // 这条直链已证明能播，后续断流按新一轮失败处理。
+    _player.playerStateStream.listen((state) {
+      if (state.processingState == ProcessingState.ready) {
+        final c = current;
+        if (c != null) _sourceRetry.remove(c.path);
+      }
     });
     SettingsService.loudnessNormalizationNotifier.addListener(
       _applyLoudnessForCurrent,
@@ -740,6 +744,184 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     );
   }
 
+  /// 播放失败提示（全换源失败才发）：界面监听弹提示条，
+  /// seq 递增保证同一文案连发也触发。
+  final playbackErrorNotifier = ValueNotifier<({int seq, String message})?>(
+    null,
+  );
+  int _playbackErrorSeq = 0;
+
+  /// 在线歌直链失败的重试记录（按歌曲 path）：已试链接
+  /// 集合 + 已重解析次数 + 处理中防重入。
+  final _sourceRetry =
+      <String, ({Set<String> tried, int reResolves, bool handling})>{};
+
+  /// 直链失败后的下一步（纯逻辑可测）：升级的 https 先
+  /// 回退原 http 试一次；否则排除已试链接换源重解析，
+  /// 上限 [maxReResolves] 次；再失败放弃并提示。
+  static const maxReResolves = 2;
+  static ({String? retryUrl, bool reResolve}) planSourceRetry({
+    required String failedUrl,
+    required bool upgraded,
+    required Set<String> triedUrls,
+    required int reResolveAttempts,
+  }) {
+    if (upgraded && failedUrl.toLowerCase().startsWith('https://')) {
+      final http = downgradeMediaUrl(failedUrl);
+      if (!triedUrls.contains(http)) {
+        return (retryUrl: http, reResolve: false);
+      }
+    }
+    if (reResolveAttempts < maxReResolves) {
+      return (retryUrl: null, reResolve: true);
+    }
+    return (retryUrl: null, reResolve: false);
+  }
+
+  /// 引擎报错入口：在线歌的 Source error（code 0 =
+  /// TYPE_SOURCE，明文被拦/直链失效/网络断都在这类）
+  /// 不直接判死——失效该直链缓存，自动回退原链接或
+  /// 换下一个来源重新解析再播，全失败才提示并跳下一首。
+  /// 本地歌与解码类错误保持原日志行为。
+  void _onPlaybackError(Object e) {
+    final song = current;
+    final isSourceError = e is PlayerException && e.code == 0;
+    if (!isSourceError || song == null || !song.isOnline) {
+      AppLog.warn(
+        'player decoder error fmt=${song?.extension} '
+        'posMs=${_player.position.inMilliseconds}',
+        e,
+      );
+      return;
+    }
+    final failedUrl = song.onlineUrl ?? '';
+    final state =
+        _sourceRetry[song.path] ??
+        (tried: <String>{}, reResolves: 0, handling: false);
+    if (state.handling) return;
+    final tried = {...state.tried, if (failedUrl.isNotEmpty) failedUrl};
+    AppLog.event(
+      'player',
+      'playback_source_error',
+      fields: {
+        'host': Uri.tryParse(failedUrl)?.host ?? '',
+        'source': song.sourceName ?? '',
+        'code': e.code,
+        'reResolves': state.reResolves,
+      },
+      warn: true,
+    );
+    _sourceRetry[song.path] = (
+      tried: tried,
+      reResolves: state.reResolves,
+      handling: true,
+    );
+    unawaited(_retryAfterSourceError(song, failedUrl));
+  }
+
+  Future<void> _retryAfterSourceError(SongFile song, String failedUrl) async {
+    final index = _index;
+    final position = _player.position;
+    try {
+      final state = _sourceRetry[song.path]!;
+      final plan = planSourceRetry(
+        failedUrl: failedUrl,
+        upgraded: song.onlineUrlUpgraded,
+        triedUrls: state.tried,
+        reResolveAttempts: state.reResolves,
+      );
+      if (plan.retryUrl != null) {
+        // 升级的 https 播不了：回退原 http 直链（明文
+        // 兜底已放行），不换源、不重新解析。
+        song.onlineUrl = plan.retryUrl;
+        song.onlineUrlUpgraded = false;
+        song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+        _sourceRetry[song.path] = (
+          tried: {...state.tried, plan.retryUrl!},
+          reResolves: state.reResolves,
+          handling: false,
+        );
+        await _swapAndResume(index, song, position);
+        return;
+      }
+      if (plan.reResolve) {
+        // 失效直链缓存，排除已试链接换下一个来源重解析
+        // （竞速候选里同链接自动落败、下一个接手）。
+        song.onlineUrl = null;
+        song.onlineHeaders = null;
+        song.onlineUrlAtMs = 0;
+        song.onlineUrlUpgraded = false;
+        _sourceRetry[song.path] = (
+          tried: state.tried,
+          reResolves: state.reResolves + 1,
+          handling: false,
+        );
+        await OnlineService.resolveMedia(
+          song,
+          force: true,
+          excludeUrls: state.tried,
+        );
+        await _swapAndResume(index, song, position);
+        return;
+      }
+      await _giveUpSourceError(index, song);
+    } catch (err) {
+      AppLog.warn(
+        'player source retry failed source=${song.sourceName}',
+        err is OnlineException ? err.message : err,
+      );
+      await _giveUpSourceError(index, song);
+    } finally {
+      final s = _sourceRetry[song.path];
+      if (s != null && s.handling) {
+        _sourceRetry[song.path] = (
+          tried: s.tried,
+          reResolves: s.reResolves,
+          handling: false,
+        );
+      }
+    }
+  }
+
+  /// 换源后原位换播放源并续播（位置尽量接上失败前）。
+  Future<void> _swapAndResume(
+    int index,
+    SongFile song,
+    Duration position,
+  ) async {
+    if (_index != index || current?.path != song.path) return;
+    await _player.removeAudioSourceAt(index);
+    await _player.insertAudioSource(index, _sourceOf(song));
+    _persistSoon();
+    await _player.seek(position, index: index);
+    if (_intendedPlaying) await _playEngine();
+    notifyListeners();
+  }
+
+  /// 换源全失败：提示用户；有下一首跳下一首续播，
+  /// 没有就暂停停在当前曲，不静默装死。
+  Future<void> _giveUpSourceError(int index, SongFile song) async {
+    _sourceRetry.remove(song.path);
+    song.onlineUrl = null;
+    song.onlineHeaders = null;
+    song.onlineUrlAtMs = 0;
+    song.onlineUrlUpgraded = false;
+    playbackErrorNotifier.value = (
+      seq: ++_playbackErrorSeq,
+      message: '这首歌暂时无法播放，已尝试更换来源',
+    );
+    if (_index != index || current?.path != song.path) return;
+    if (_intendedPlaying && index + 1 < _queue.length) {
+      await jumpTo(index + 1);
+    } else {
+      _intendedPlaying = false;
+      try {
+        await _player.pause();
+      } catch (_) {}
+      notifyListeners();
+    }
+  }
+
   final _resolving = <String, Future<bool>>{};
 
   /// 解析第 [i] 首在线歌并原位换源；队列已变/解析失败返回
@@ -809,6 +991,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> playQueue(List<SongFile> songs, int start) async {
     if (songs.isEmpty) return;
     _intendedPlaying = true;
+    // 用户重新点播即新一轮：清掉该曲旧的换源记录。
+    _sourceRetry.remove(songs[start.clamp(0, songs.length - 1)].path);
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
     try {

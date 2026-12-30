@@ -112,14 +112,28 @@ class SongDedupApp extends StatefulWidget {
 
 class _SongDedupAppState extends State<SongDedupApp>
     with WidgetsBindingObserver {
+  final _messengerKey = GlobalKey<ScaffoldMessengerState>();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 播放换源全失败才提示（播放层已自动重试过）。
+    PlayerService.instance.playbackErrorNotifier.addListener(_onPlaybackError);
+  }
+
+  void _onPlaybackError() {
+    final err = PlayerService.instance.playbackErrorNotifier.value;
+    final messenger = _messengerKey.currentState;
+    if (err == null || messenger == null) return;
+    qSnackMessenger(messenger, err.message);
   }
 
   @override
   void dispose() {
+    PlayerService.instance.playbackErrorNotifier.removeListener(
+      _onPlaybackError,
+    );
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -329,6 +343,7 @@ class _SongDedupAppState extends State<SongDedupApp>
           brightness: Brightness.dark,
         );
         return MaterialApp(
+          scaffoldMessengerKey: _messengerKey,
           title: '清聆',
           scrollBehavior: const _NoStretchScrollBehavior(),
           debugShowCheckedModeBanner: false,

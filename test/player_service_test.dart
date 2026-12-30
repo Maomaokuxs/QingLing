@@ -175,4 +175,53 @@ void main() {
       );
     });
   });
+
+  group('直链失败换源决策', () {
+    test('升级的 https 先回退原 http', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'https://cdn.example.com/a.mp3?sign=1',
+        upgraded: true,
+        triedUrls: {'https://cdn.example.com/a.mp3?sign=1'},
+        reResolveAttempts: 0,
+      );
+      expect(plan.retryUrl, 'http://cdn.example.com/a.mp3?sign=1');
+      expect(plan.reResolve, isFalse);
+    });
+
+    test('原 http 已试过则换源重解析', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'http://cdn.example.com/a.mp3',
+        upgraded: false,
+        triedUrls: {
+          'https://cdn.example.com/a.mp3',
+          'http://cdn.example.com/a.mp3',
+        },
+        reResolveAttempts: 0,
+      );
+      expect(plan.retryUrl, isNull);
+      expect(plan.reResolve, isTrue);
+    });
+
+    test('原生 https 失败直接换源，不降级', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'https://cdn.example.com/a.mp3',
+        upgraded: false,
+        triedUrls: {'https://cdn.example.com/a.mp3'},
+        reResolveAttempts: 1,
+      );
+      expect(plan.retryUrl, isNull);
+      expect(plan.reResolve, isTrue);
+    });
+
+    test('重解析达上限放弃', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'http://cdn.example.com/a.mp3',
+        upgraded: false,
+        triedUrls: {'http://cdn.example.com/a.mp3'},
+        reResolveAttempts: PlayerService.maxReResolves,
+      );
+      expect(plan.retryUrl, isNull);
+      expect(plan.reResolve, isFalse);
+    });
+  });
 }
