@@ -73,10 +73,16 @@ class OnlineService {
     final OnlineSourceMeta meta;
     if (kind == SourceKind.lx) {
       final header = parseLxHeader(code);
-      if (header.name.isEmpty) {
-        throw const OnlineException('落雪源缺少头注释 @name，无法导入');
-      }
-      final inited = await LxRuntime.probe(code, header);
+      // 缺 @name 不拒绝：用文件名兜底显示名。
+      final lxName = lxNameOrFallback(header.name, path);
+      final probeInfo = LxScriptInfo(
+        name: lxName,
+        description: header.description,
+        version: header.version,
+        author: header.author,
+        homepage: header.homepage,
+      );
+      final inited = await LxRuntime.probe(code, probeInfo);
       final lxSources = filterLxInitedSources(inited);
       if (lxSources.isEmpty) {
         throw const OnlineException(
@@ -86,7 +92,7 @@ class OnlineService {
       meta = OnlineSourceMeta.fromLx(
         id: id,
         fileName: '$id.js',
-        name: header.name,
+        name: lxName,
         version: header.version,
         author: header.author,
         description: header.description,

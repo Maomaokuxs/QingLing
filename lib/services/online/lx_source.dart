@@ -42,16 +42,17 @@ class LxScriptInfo {
 }
 
 /// 解析文件开头的块注释里的 @name/@description/@version/
-/// @author/@homepage。只认第一个块注释（官方格式），
+/// @author/@homepage。只认第一个块注释；开头可以是
+/// /**、/*! 或 /*（星海等源用 /*!，只认 /** 会漏掉）。
 /// 没有块注释或没有对应标签时字段为空串。
 LxScriptInfo parseLxHeader(String code) {
   var text = code;
   if (text.startsWith('\uFEFF')) text = text.substring(1);
-  final start = text.indexOf('/**');
+  final start = text.indexOf('/*');
   if (start < 0 || start > 200) return const LxScriptInfo();
-  final end = text.indexOf('*/', start);
+  final end = text.indexOf('*/', start + 2);
   if (end < 0) return const LxScriptInfo();
-  final block = text.substring(start + 3, end);
+  final block = text.substring(start + 2, end);
   String tag(String name) {
     final match = RegExp(r'@' + name + r'\s+([^\n\r*]+)').firstMatch(block);
     if (match == null) return '';
@@ -66,6 +67,18 @@ LxScriptInfo parseLxHeader(String code) {
     author: tag('author'),
     homepage: tag('homepage'),
   );
+}
+
+/// 落雪源显示名兜底：头注释有 @name 用它，没有就用
+/// 导入文件名（去扩展名），再没有给个通用名。
+/// 缺 @name 不再拒绝导入，其他校验不变。
+String lxNameOrFallback(String headerName, String filePath) {
+  final name = headerName.trim();
+  if (name.isNotEmpty) return name;
+  var base = filePath.replaceAll('\\', '/').split('/').last.trim();
+  final dot = base.lastIndexOf('.');
+  if (dot > 0) base = base.substring(0, dot).trim();
+  return base.isEmpty ? '落雪源' : base;
 }
 
 /// 导入时自动识别插件类型：落雪脚本的特征是头注释 @name +

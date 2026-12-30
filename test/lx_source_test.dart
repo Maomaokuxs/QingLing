@@ -38,6 +38,20 @@ void main() {
       expect(info.homepage, 'https://example.com');
     });
 
+    test('/*! 开头的头注释也能解析', () {
+      final info = parseLxHeader('/*!\n * @name 星海音乐源\n'
+          ' * @version v3.2.23\n */\nconst {} = globalThis.lx;');
+      expect(info.name, '星海音乐源');
+      expect(info.version, 'v3.2.23');
+    });
+
+    test('缺 @name 用文件名兜底', () {
+      expect(lxNameOrFallback('', '/sdcard/Download/某音源 v1.js'), '某音源 v1');
+      expect(lxNameOrFallback('  ', 'a/b/c.js'), 'c');
+      expect(lxNameOrFallback('真名', '/x/y.js'), '真名');
+      expect(lxNameOrFallback('', ''), '落雪源');
+    });
+
     test('无块注释返回空', () {
       expect(parseLxHeader(musicFreeScript).name, isEmpty);
       expect(parseLxHeader('').name, isEmpty);
