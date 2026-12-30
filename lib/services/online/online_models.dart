@@ -467,6 +467,24 @@ class OnlinePlaylist {
   }
 }
 
+/// 在线歌手（浏览/搜索共用）。
+class OnlineArtist {
+  const OnlineArtist({
+    required this.sourceId,
+    required this.sourceName,
+    required this.onlineId,
+    required this.name,
+    this.artworkUrl,
+    this.songCount,
+  });
+  final String sourceId;
+  final String sourceName;
+  final String onlineId;
+  final String name;
+  final String? artworkUrl;
+  final int? songCount;
+}
+
 /// 排行榜分组（getTopLists 的一组，如「官方榜」下多个榜单）。
 class OnlineTopListGroup {
   const OnlineTopListGroup({this.title = '', required this.lists});

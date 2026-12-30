@@ -264,6 +264,54 @@ class OnlineService {
     return aggregateSongs(interleaveSongs(results));
   }
 
+  /// 浏览（分平台）：热门/推荐/歌手/排行走内置平台接口；
+  /// 曲库插件的推荐/排行榜仍走 recommendSheets/topLists。
+  static Future<List<OnlineSong>> browseHotSongs(String platform) =>
+      browseHotSongsOf(platform);
+  static Future<List<OnlineSong>> browseRankSongs(
+    String platform, {
+    required bool hot,
+  }) => browseRankSongsOf(platform, hot: hot);
+  static Future<List<OnlinePlaylist>> browseRecommendPlaylists(
+    String platform,
+  ) => browseRecommendPlaylistsOf(platform);
+  static Future<List<OnlineArtist>> browseHotArtists(String platform) =>
+      browseHotArtistsOf(platform);
+  static Future<List<OnlineSong>> browseArtistSongs(OnlineArtist artist) =>
+      browseArtistSongsOf(artist);
+
+  /// 聚合歌单/歌手搜索：各平台并行，失败平台跳过。
+  static Future<List<OnlinePlaylist>> searchAggregatedPlaylists(
+    String query,
+  ) async {
+    final results = await Future.wait([
+      for (final platform in builtinPlatformKeys)
+        searchPlatformPlaylists(
+          platform,
+          query,
+        ).catchError((_) => <OnlinePlaylist>[]),
+    ]);
+    return [for (final r in results) ...r];
+  }
+
+  static Future<List<OnlineArtist>> searchAggregatedArtists(
+    String query,
+  ) async {
+    final results = await Future.wait([
+      for (final platform in builtinPlatformKeys)
+        searchPlatformArtists(
+          platform,
+          query,
+        ).catchError((_) => <OnlineArtist>[]),
+    ]);
+    final seen = <String>{};
+    return [
+      for (final r in results)
+        for (final a in r)
+          if (seen.add(a.name)) a,
+    ];
+  }
+
   /// 某平台当前有没有可用的播放解析源（已启用落雪源
   /// 声明了该平台）。没有时界面明示能搜不能播。
   static bool hasResolverForPlatform(String platform) =>

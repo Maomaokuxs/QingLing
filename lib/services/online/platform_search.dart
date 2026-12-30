@@ -1400,3 +1400,505 @@ Future<({String rawLrc, String translation})> platformLyric(
     return (rawLrc: '', translation: '');
   }
 }
+
+// ---------- 浏览（热门/推荐/歌手/排行） ----------
+// 接口 2026-12-30 电脑逐个实测；通不了的平台抛
+// OnlineException 明确说明，界面出空状态，不造假数据。
+// kw/mg 推荐歌单与热门歌手无免登录公开接口，属已知缺口。
+
+OnlinePlaylist _sheet(
+  String platform,
+  Object id,
+  String title, {
+  String img = '',
+  num? playCount,
+  int? songCount,
+}) => OnlinePlaylist(
+  sourceId: builtinSourceId(platform),
+  sourceName: builtinPlatformLabel(platform),
+  onlineId: '$id',
+  title: title.isEmpty ? '未命名歌单' : title,
+  artworkUrl: img.startsWith('http') ? img : null,
+  playCount: playCount,
+  songCount: songCount,
+  raw: {'id': id, 'title': title, 'platform': platform},
+);
+
+OnlineArtist _artist(
+  String platform,
+  Object id,
+  String name, {
+  String img = '',
+  int? songCount,
+}) => OnlineArtist(
+  sourceId: builtinSourceId(platform),
+  sourceName: builtinPlatformLabel(platform),
+  onlineId: '$id',
+  name: name,
+  artworkUrl: img.startsWith('http') ? img : null,
+  songCount: songCount,
+);
+
+const _wyHeaders = {'Referer': 'https://music.163.com/'};
+const _txHeaders = {'Referer': 'https://y.qq.com/'};
+const _kgHeaders = {'Referer': 'https://www.kugou.com/'};
+const _mgHeaders = {
+  'Referer': 'http://music.migu.cn/',
+  'appid': 'h5',
+  'channel': '014X031',
+  'platform': 'H5',
+  'ua': 'Android_migu',
+  'version': '6.8.8',
+};
+
+/// 热门歌曲（各平台热歌榜前 30）。
+Future<List<OnlineSong>> browseHotSongsOf(String platform) =>
+    browseRankSongsOf(platform, hot: true);
+
+/// 排行榜歌曲：hot 热歌榜 / 新歌榜。
+Future<List<OnlineSong>> browseRankSongsOf(
+  String platform, {
+  required bool hot,
+}) async {
+  switch (platform) {
+    case 'wy':
+      final id = hot ? '3778678' : '3779629';
+      final body = await _getJson(
+        'wy',
+        '排行榜加载',
+        'https://music.163.com/api/playlist/detail?id=$id',
+        headers: _wyHeaders,
+      );
+      final tracks = _list(_map(body['result'])['tracks']);
+      final songs = [for (final t in tracks.take(50)) ?_wyDetailSong(_map(t))];
+      if (songs.isEmpty) throw _fail('wy', '排行榜加载');
+      return songs;
+    case 'tx':
+      final topid = hot ? 26 : 27;
+      final body = await _getJson(
+        'tx',
+        '排行榜加载',
+        'https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg'
+            '?tpl=3&page=detail&topid=$topid&type=top&song_begin=0'
+            '&song_num=30&g_tk=5381&format=json&platform=yqq.json'
+            '&needNewCode=0',
+        headers: _txHeaders,
+      );
+      final songs = <OnlineSong>[];
+      for (final raw in _list(body['songlist'])) {
+        final d = _map(_map(raw)['data']);
+        final mid = _s(d['songmid']);
+        if (mid.isEmpty) continue;
+        final types = _Types()..add('128k');
+        final albumMid = _s(d['albummid']);
+        songs.add(
+          _song(
+            platform: 'tx',
+            songmid: mid,
+            name: decodePlatformName(_s(d['songname'])),
+            singer: _singerNames(d['singer']),
+            albumName: decodePlatformName(_s(d['albumname'])),
+            albumId: albumMid,
+            img: albumMid.isEmpty
+                ? ''
+                : 'https://y.gtimg.cn/music/photo_new/'
+                      'T002R500x500M000$albumMid.jpg',
+            durationSec: _i(d['interval']),
+            types: types,
+            extra: {'albumMid': albumMid, 'strMediaMid': _s(d['strMediaMid'])},
+          ),
+        );
+      }
+      if (songs.isEmpty) throw _fail('tx', '排行榜加载');
+      return songs;
+    case 'kw':
+      final id = hot ? 16 : 17;
+      final body = await _getJson(
+        'kw',
+        '排行榜加载',
+        'http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=30'
+            '&type=bang&data=content&id=$id&show_copyright_off=0'
+            '&pcmp4=1&isbang=1',
+      );
+      final songs = parseKwPlaylist({
+        'result': 'ok',
+        'musiclist': body['musiclist'],
+      });
+      if (songs.isEmpty) throw _fail('kw', '排行榜加载');
+      return songs;
+    case 'kg':
+      final rankid = hot ? 8888 : 74534;
+      final resp = await _request(
+        'kg',
+        '排行榜加载',
+        method: 'GET',
+        url:
+            'http://mobilecdn.kugou.com/api/v3/rank/song?version=9108'
+            '&ranktype=1&plat=0&pagesize=30&area_code=1&page=1'
+            '&rankid=$rankid&with_res_tag=1',
+        headers: _kgHeaders,
+      );
+      var text = _s(resp['dataText']);
+      text = text
+          .replaceAll('<!--KG_TAG_RES_START-->', '')
+          .replaceAll('<!--KG_TAG_RES_END-->', '')
+          .trim();
+      final body = _map(jsonDecode(text));
+      final songs = <OnlineSong>[];
+      for (final raw in _list(_map(body['data'])['info'])) {
+        final item = _map(raw);
+        final hash = _s(item['hash']);
+        if (hash.isEmpty) continue;
+        final filename = decodePlatformName(_s(item['filename']));
+        final at = filename.indexOf(' - ');
+        final types = _Types()..add('128k', hash: hash);
+        songs.add(
+          _song(
+            platform: 'kg',
+            songmid: item['audio_id'] as Object? ?? hash,
+            name: _s(item['songname']).isNotEmpty
+                ? decodePlatformName(_s(item['songname']))
+                : (at > 0 ? filename.substring(at + 3) : filename),
+            singer: at > 0 ? filename.substring(0, at) : '',
+            albumName: decodePlatformName(_s(item['album_name'])),
+            img: _s(item['imgurl']).replaceAll('{size}', '400'),
+            durationSec: _i(item['duration']),
+            types: types,
+            extra: {'hash': hash, 'albumAudioId': item['album_audio_id']},
+          ),
+        );
+      }
+      if (songs.isEmpty) throw _fail('kg', '排行榜加载');
+      return songs;
+    case 'mg':
+      final rankId = hot ? '83048887' : '27553319';
+      final body = await _getJson(
+        'mg',
+        '排行榜加载',
+        'https://app.c.nf.migu.cn/pc/bmw/rank/rank-info/v1.0'
+            '?rankId=$rankId&pageNo=1&pageSize=30',
+        headers: _mgHeaders,
+      );
+      final songs = <OnlineSong>[];
+      for (final raw in _list(_map(body['data'])['contents'])) {
+        final item = _map(raw);
+        final resId = _s(item['resId']);
+        if (resId.isEmpty) continue;
+        final types = _Types()..add('128k');
+        songs.add(
+          _song(
+            platform: 'mg',
+            songmid: resId,
+            name: decodePlatformName(_s(item['txt'])),
+            singer: decodePlatformName(_s(item['txt2'])),
+            albumName: decodePlatformName(_s(item['txt3'])),
+            img: _s(item['img']),
+            types: types,
+            extra: {'copyrightId': resId},
+          ),
+        );
+      }
+      if (songs.isEmpty) throw _fail('mg', '排行榜加载');
+      return songs;
+    default:
+      throw OnlineException('不支持的平台：$platform');
+  }
+}
+
+/// 推荐歌单（kw/mg 无免登录接口，明确抛错）。
+Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
+  switch (platform) {
+    case 'wy':
+      final body = await _getJson(
+        'wy',
+        '推荐歌单加载',
+        'https://music.163.com/api/personalized/playlist?limit=30',
+        headers: _wyHeaders,
+      );
+      return [
+        for (final raw in _list(body['result']))
+          _sheet(
+            'wy',
+            _map(raw)['id'] as Object,
+            decodePlatformName(_s(_map(raw)['name'])),
+            img: _s(_map(raw)['picUrl']),
+            playCount: _map(raw)['playCount'] as num?,
+            songCount: _i(_map(raw)['trackCount']),
+          ),
+      ];
+    case 'tx':
+      final body = await _getJson(
+        'tx',
+        '推荐歌单加载',
+        'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg'
+            '?picmid=1&g_tk=5381&format=json&categoryId=10000000'
+            '&sortId=5&sin=0&ein=29&platform=yqq&hostUin=0&needNewCode=0',
+        headers: const {'Referer': 'https://y.qq.com/portal/playlist.html'},
+      );
+      return [
+        for (final raw in _list(_map(body['data'])['list']))
+          _sheet(
+            'tx',
+            _map(raw)['dissid'] as Object,
+            decodePlatformName(_s(_map(raw)['dissname'])),
+            img: _s(_map(raw)['imgurl']),
+            playCount: _map(raw)['listennum'] as num?,
+          ),
+      ];
+    case 'kg':
+      final body = await _getJson(
+        'kg',
+        '推荐歌单加载',
+        'https://m.kugou.com/plist/index?json=true',
+        headers: _kgHeaders,
+      );
+      final info = _list(_map(_map(body['plist'])['list'])['info']);
+      return [
+        for (final raw in info)
+          _sheet(
+            'kg',
+            _map(raw)['specialid'] as Object,
+            decodePlatformName(_s(_map(raw)['specialname'])),
+            img: _s(_map(raw)['imgurl']).replaceAll('{size}', '400'),
+            playCount: _map(raw)['playcount'] as num?,
+            songCount: _i(_map(raw)['songcount']),
+          ),
+      ];
+    default:
+      throw OnlineException(
+        '${builtinPlatformLabel(platform)}暂无可用的推荐歌单接口，'
+        '可切换其他平台浏览，或用搜索找歌',
+      );
+  }
+}
+
+/// 热门歌手（kw/mg 无免登录接口，明确抛错）。
+Future<List<OnlineArtist>> browseHotArtistsOf(String platform) async {
+  switch (platform) {
+    case 'wy':
+      final body = await _getJson(
+        'wy',
+        '热门歌手加载',
+        'https://music.163.com/api/artist/list'
+            '?type=-1&area=-1&initial=-1&offset=0&limit=30',
+        headers: _wyHeaders,
+      );
+      return [
+        for (final raw in _list(body['artists']))
+          _artist(
+            'wy',
+            _map(raw)['id'] as Object,
+            decodePlatformName(_s(_map(raw)['name'])),
+            img: _s(_map(raw)['picUrl']),
+            songCount: _i(_map(raw)['musicSize']),
+          ),
+      ];
+    case 'tx':
+      final body = await _postJson(
+        'tx',
+        '热门歌手加载',
+        'https://u.y.qq.com/cgi-bin/musicu.fcg',
+        {
+          'comm': {'ct': 19, 'cv': 1859, 'uin': '0'},
+          'singerList': {
+            'module': 'Music.SingerListServer',
+            'method': 'get_singer_list',
+            'param': {
+              'area': -100,
+              'sex': -100,
+              'genre': -100,
+              'index': -100,
+              'sin': 0,
+              'cur_page': 1,
+            },
+          },
+        },
+        headers: _txHeaders,
+      );
+      final list = _list(_map(_map(body['singerList'])['data'])['singerlist']);
+      return [
+        for (final raw in list.take(30))
+          _artist(
+            'tx',
+            _s(_map(raw)['singer_mid']),
+            decodePlatformName(_s(_map(raw)['singer_name'])),
+            img: _s(_map(raw)['singer_pic']),
+          ),
+      ];
+    case 'kg':
+      final body = await _getJson(
+        'kg',
+        '热门歌手加载',
+        'http://mobilecdnbj.kugou.com/api/v5/singer/list?version=9108'
+            '&showtype=1&plat=0&sextype=0&sort=1&pagesize=30&type=0'
+            '&page=1&musician=0',
+        headers: _kgHeaders,
+      );
+      return [
+        for (final raw in _list(_map(body['data'])['info']))
+          _artist(
+            'kg',
+            _map(raw)['singerid'] as Object,
+            decodePlatformName(_s(_map(raw)['singername'])),
+            img: _s(_map(raw)['imgurl']).replaceAll('{size}', '400'),
+          ),
+      ];
+    default:
+      throw OnlineException(
+        '${builtinPlatformLabel(platform)}暂无可用的热门歌手接口，'
+        '可切换其他平台浏览，或用搜索找歌手',
+      );
+  }
+}
+
+/// 歌手歌曲：优先平台歌手接口，拿不到回退按歌手名搜索。
+Future<List<OnlineSong>> browseArtistSongsOf(OnlineArtist artist) async {
+  final platform = builtinPlatformOf(artist.sourceId) ?? '';
+  try {
+    switch (platform) {
+      case 'wy':
+        final body = await _getJson(
+          'wy',
+          '歌手歌曲加载',
+          'https://music.163.com/api/artist/songs?id=${artist.onlineId}'
+              '&offset=0&total=true&limit=50',
+          headers: _wyHeaders,
+        );
+        final songs = [
+          for (final t in _list(body['songs'])) ?_wyDetailSong(_map(t)),
+        ];
+        if (songs.isNotEmpty) return songs;
+      case 'tx':
+        final body = await _postJson(
+          'tx',
+          '歌手歌曲加载',
+          'https://u.y.qq.com/cgi-bin/musicu.fcg',
+          {
+            'comm': {'ct': 19, 'cv': 1859, 'uin': '0'},
+            'singerSongList': {
+              'module': 'musichall.song_list_server',
+              'method': 'GetSingerSongList',
+              'param': {
+                'singerMid': artist.onlineId,
+                'begin': 0,
+                'num': 50,
+                'order': 1,
+              },
+            },
+          },
+          headers: _txHeaders,
+        );
+        final list = _list(
+          _map(_map(body['singerSongList'])['data'])['songList'],
+        );
+        final songs = [
+          for (final raw in list) ?_txSong(_map(_map(raw)['songInfo'])),
+        ];
+        if (songs.isNotEmpty) return songs;
+    }
+  } catch (_) {
+    // 回退搜索
+  }
+  final page = await searchPlatformSongs(platform, artist.name, limit: 50);
+  return page.items;
+}
+
+/// 平台歌单搜索（聚合歌单搜索用，单平台失败由调用方跳过）。
+Future<List<OnlinePlaylist>> searchPlatformPlaylists(
+  String platform,
+  String query,
+) async {
+  switch (platform) {
+    case 'wy':
+      final body = await _getJson(
+        'wy',
+        '歌单搜索',
+        'https://music.163.com/api/cloudsearch/pc'
+            '?s=${Uri.encodeComponent(query)}&type=1000&offset=0'
+            '&total=true&limit=30',
+        headers: _wyHeaders,
+      );
+      return [
+        for (final raw in _list(_map(body['result'])['playlists']))
+          _sheet(
+            'wy',
+            _map(raw)['id'] as Object,
+            decodePlatformName(_s(_map(raw)['name'])),
+            img: _s(_map(raw)['coverImgUrl']),
+            playCount: _map(raw)['playCount'] as num?,
+            songCount: _i(_map(raw)['trackCount']),
+          ),
+      ];
+    case 'kg':
+      final body = await _getJson(
+        'kg',
+        '歌单搜索',
+        'http://mobilecdn.kugou.com/api/v3/search/special'
+            '?format=json&keyword=${Uri.encodeComponent(query)}'
+            '&page=1&pagesize=30&showtype=1',
+        headers: _kgHeaders,
+      );
+      return [
+        for (final raw in _list(_map(body['data'])['info']))
+          _sheet(
+            'kg',
+            _map(raw)['specialid'] as Object,
+            decodePlatformName(_s(_map(raw)['specialname'])),
+            img: _s(_map(raw)['imgurl']).replaceAll('{size}', '400'),
+            playCount: _map(raw)['playcount'] as num?,
+            songCount: _i(_map(raw)['songcount']),
+          ),
+      ];
+    default:
+      throw OnlineException('${builtinPlatformLabel(platform)}暂无歌单搜索接口');
+  }
+}
+
+/// 平台歌手搜索（聚合歌手搜索用）。
+Future<List<OnlineArtist>> searchPlatformArtists(
+  String platform,
+  String query,
+) async {
+  switch (platform) {
+    case 'wy':
+      final body = await _getJson(
+        'wy',
+        '歌手搜索',
+        'https://music.163.com/api/cloudsearch/pc'
+            '?s=${Uri.encodeComponent(query)}&type=100&offset=0'
+            '&total=true&limit=30',
+        headers: _wyHeaders,
+      );
+      return [
+        for (final raw in _list(_map(body['result'])['artists']))
+          _artist(
+            'wy',
+            _map(raw)['id'] as Object,
+            decodePlatformName(_s(_map(raw)['name'])),
+            img: _s(_map(raw)['picUrl']),
+            songCount: _i(_map(raw)['musicSize']),
+          ),
+      ];
+    case 'kg':
+      final body = await _getJson(
+        'kg',
+        '歌手搜索',
+        'http://mobilecdn.kugou.com/api/v3/search/singer'
+            '?format=json&keyword=${Uri.encodeComponent(query)}'
+            '&page=1&pagesize=30&showtype=1',
+        headers: _kgHeaders,
+      );
+      return [
+        for (final raw in _list(_map(body['data'])['info']))
+          _artist(
+            'kg',
+            _map(raw)['singerid'] as Object,
+            decodePlatformName(_s(_map(raw)['singername'])),
+            img: _s(_map(raw)['imgurl']).replaceAll('{size}', '400'),
+            songCount: _i(_map(raw)['songcount']),
+          ),
+      ];
+    default:
+      throw OnlineException('${builtinPlatformLabel(platform)}暂无歌手搜索接口');
+  }
+}
