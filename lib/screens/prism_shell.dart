@@ -789,6 +789,361 @@ void _pushPlayer(BuildContext context, [ScanCoordinator? coordinator]) {
 
 // ---------------- 曲库（home-mock 定版） ----------------
 
+/// 歌单边栏长按菜单（重命名/删除）：曲库与在线页共用。
+Future<void> showPlaylistDrawerMenu(
+  BuildContext context,
+  Playlist playlist,
+) async {
+  if (playlist.isFavorites) return;
+  final action = await qShowMenu<String>(
+    context,
+    items: const [
+      QMenuItem('rename', '重命名'),
+      QMenuItem('delete', '删除歌单', danger: true),
+    ],
+  );
+  if (!context.mounted || action == null) return;
+  if (action == 'rename') {
+    final name = await showPlaylistNameDialog(
+      context,
+      title: '重命名歌单',
+      initial: playlist.name,
+      confirm: '保存',
+    );
+    if (name != null) await PlaylistService.rename(playlist.id, name);
+  } else if (action == 'delete') {
+    final ok = await qConfirm(
+      context,
+      title: '删除歌单',
+      content: '删除「${playlist.name}」？歌单里的歌曲文件不会被删除。',
+      confirm: '删除',
+      danger: true,
+    );
+    if (ok) await PlaylistService.delete(playlist.id);
+  }
+}
+
+/// 歌单边栏层：曲库与在线页共用同一组件、同一手势。
+/// 边栏藏在内容层下方，整页右滑时内容层右移露出，
+/// 交界左侧阴影让边栏视觉上低于内容层；开着时点
+/// 内容层或左滑收回。在线与本地切换只走边栏：
+/// 点全部歌曲/我喜欢/歌单回本地，点在线进/留在在线，
+/// 不另设返回入口。
+class PlaylistDrawerLayer extends StatefulWidget {
+  const PlaylistDrawerLayer({
+    super.key,
+    required this.child,
+    required this.allSongs,
+    required this.selectedPlaylistId,
+    this.onlineSelected = false,
+    this.gestureEnabled = true,
+    required this.bottomInset,
+    required this.onSelectPlaylist,
+    required this.onSelectOnline,
+    required this.onCreatePlaylist,
+    this.onOpenChanged,
+  });
+
+  final Widget child;
+  final List<SongFile> allSongs;
+
+  /// 当前本地歌单：null=全部歌曲（onlineSelected 时不选中）。
+  final String? selectedPlaylistId;
+  final bool onlineSelected;
+  final bool gestureEnabled;
+  final double bottomInset;
+  final ValueChanged<String?> onSelectPlaylist;
+  final VoidCallback onSelectOnline;
+  final VoidCallback onCreatePlaylist;
+
+  /// 边栏可见性变化（系统返回先收边栏的页面据此拦截）。
+  final ValueChanged<bool>? onOpenChanged;
+
+  @override
+  State<PlaylistDrawerLayer> createState() => PlaylistDrawerLayerState();
+}
+
+class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
+  static const width = 104.0;
+  double _offset = 0;
+  bool _snap = false;
+  bool get isOpen => _offset > width / 2;
+  bool get isVisible => _offset > 0;
+
+  bool _notifiedVisible = false;
+
+  void _notifyVisible() {
+    final visible = _offset > 0;
+    if (visible == _notifiedVisible) return;
+    _notifiedVisible = visible;
+    widget.onOpenChanged?.call(visible);
+  }
+
+  void setOpen(bool open) {
+    if (!mounted) return;
+    setState(() {
+      _snap = true;
+      _offset = open ? width : 0;
+    });
+    _notifyVisible();
+  }
+
+  void close() => setOpen(false);
+
+  /// 边栏本体（更窄样式）：约 104dp，只封面+名字不显示
+  /// 首数；封面取歌单第一首有封面的歌，没有用灰音符
+  /// 占位（全部歌曲/我喜欢同口径）。选中不用外边缘
+  /// 描边：柔和白卡淡高亮 + 弹性按压膨大。底部新建
+  /// 只加号钮，长按自建歌单重命名/删除。
+  Widget _drawer(QTokens t) {
+    final playlists = PlaylistService.playlists.value;
+    final all = widget.allSongs;
+    final library = {for (final song in all) song.path: song};
+    List<SongFile> candidatesOf(Playlist playlist) => [
+      for (final e in playlist.entries)
+        if (library[e.path] != null)
+          library[e.path]!
+        else if (e.isOnline || File(e.path).existsSync())
+          e.toSongFile(),
+    ];
+    Widget item({
+      required String name,
+      required List<SongFile> candidates,
+      required String coverKey,
+      required bool selected,
+      required VoidCallback onTap,
+      VoidCallback? onLongPress,
+      Widget? icon,
+    }) {
+      return Center(
+        child: SizedBox(
+          width: 88,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            onLongPress: onLongPress,
+            // 选中底色与缩放瞬时切换（任一时刻只有一张卡），
+            // 按压膨大只留 QPress、无底色无阴影（样式 B）；
+            // 补间会让旧选中卡在相邻图标下慢慢淡出，
+            // 看起来像按压底色跑到相邻按钮。
+            child: QPress(
+              scale: 1.02,
+              shadow: false,
+              child: Transform.scale(
+                scale: selected ? 1.03 : 1.0,
+                child: Container(
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 8,
+                  ),
+                  padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
+                  decoration: BoxDecoration(
+                    color: selected ? t.card : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    children: [
+                      icon ??
+                          _DrawerCover(
+                            candidates: candidates,
+                            coverKey: coverKey,
+                            active: _offset > 0,
+                          ),
+                      const SizedBox(height: 7),
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: selected ? t.primary : t.text,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      width: width,
+      color: t.page,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(height: MediaQuery.paddingOf(context).top + 14),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 12),
+              children: [
+                item(
+                  name: '全部歌曲',
+                  candidates: all,
+                  coverKey: 'all|${identityHashCode(all)}|${all.length}',
+                  selected:
+                      !widget.onlineSelected &&
+                      widget.selectedPlaylistId == null,
+                  onTap: () => widget.onSelectPlaylist(null),
+                  icon: _DrawerGlyph(t: t, kind: 'disc'),
+                ),
+                for (final playlist in playlists) ...[
+                  item(
+                    name: playlist.name,
+                    candidates: candidatesOf(playlist),
+                    coverKey:
+                        '${playlist.id}|${playlist.entries.length}|'
+                        '${playlist.entries.isEmpty ? '' : playlist.entries.first.path}|'
+                        '${playlist.entries.isEmpty ? '' : playlist.entries.last.path}',
+                    selected:
+                        !widget.onlineSelected &&
+                        widget.selectedPlaylistId == playlist.id,
+                    onTap: () => widget.onSelectPlaylist(playlist.id),
+                    onLongPress: () =>
+                        showPlaylistDrawerMenu(context, playlist),
+                    icon: playlist.isFavorites
+                        ? _DrawerGlyph(t: t, kind: 'heart')
+                        : null,
+                  ),
+                  // 「在线」只在导入音源插件后出现，位于我喜欢
+                  // 之下；没导入/删光时全应用无在线入口。
+                  if (playlist.isFavorites && OnlineService.hasAnySource)
+                    item(
+                      name: '在线',
+                      candidates: const [],
+                      coverKey: 'online',
+                      selected: widget.onlineSelected,
+                      onTap: () {
+                        if (widget.onlineSelected) {
+                          close();
+                        } else {
+                          widget.onSelectOnline();
+                        }
+                      },
+                      icon: _DrawerGlyph(t: t, kind: 'online'),
+                    ),
+                ],
+                item(
+                  name: '新建歌单',
+                  candidates: const [],
+                  coverKey: 'add',
+                  selected: false,
+                  onTap: widget.onCreatePlaylist,
+                  icon: _DrawerGlyph(t: t, kind: 'add'),
+                ),
+                SizedBox(height: widget.bottomInset),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    // 整页横滑判定（不限左缘）：关着只认右滑开、开着
+    // 只认左滑收，方向锁定防斜滑误触。
+    return RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      gestures: {
+        DirectionLockedHorizontalDragGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<
+              DirectionLockedHorizontalDragGestureRecognizer
+            >(() => DirectionLockedHorizontalDragGestureRecognizer(), (r) {
+              r.dragStartBehavior = DragStartBehavior.down;
+              r.enabled = widget.gestureEnabled;
+              r.acceptDirection = _offset > 0 ? -1 : 1;
+              r.onStart = (_) => setState(() => _snap = false);
+              r.onUpdate = (d) {
+                setState(() {
+                  _offset = (_offset + d.delta.dx).clamp(0.0, width);
+                });
+                _notifyVisible();
+              };
+              r.onEnd = (d) {
+                final v = d.primaryVelocity ?? 0;
+                setOpen(v.abs() > 300 ? v > 0 : isOpen);
+              };
+              r.onCancel = () => setOpen(isOpen);
+            }),
+      },
+      child: Stack(
+        children: [
+          // 开合动画：跟手拖动时边栏视差滑入（左移 28→0）
+          // + 淡入 + 微缩放，松手吸附与点选收回走
+          // 280ms easeOutCubic，与内容层同步。
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: AnimatedContainer(
+                duration: Duration(milliseconds: _snap ? 280 : 0),
+                curve: Curves.easeOutCubic,
+                transformAlignment: Alignment.centerLeft,
+                transform:
+                    Matrix4.translationValues(-28 * (1 - _offset / width), 0, 0)
+                      ..scaleByDouble(
+                        0.97 + 0.03 * (_offset / width),
+                        0.97 + 0.03 * (_offset / width),
+                        1,
+                        1,
+                      ),
+                child: AnimatedOpacity(
+                  duration: Duration(milliseconds: _snap ? 280 : 0),
+                  curve: Curves.easeOutCubic,
+                  opacity: 0.35 + 0.65 * (_offset / width),
+                  child: _drawer(t),
+                ),
+              ),
+            ),
+          ),
+          AnimatedContainer(
+            duration: Duration(milliseconds: _snap ? 280 : 0),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(_offset, 0, 0),
+            decoration: BoxDecoration(
+              color: t.card,
+              boxShadow: _offset > 0
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: 0.22 * (_offset / width),
+                        ),
+                        blurRadius: 28,
+                        offset: const Offset(-14, 0),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: widget.child,
+          ),
+          // 边栏开着时点内容层收回（横滑收回走整页判定），
+          // 点按区随开合动画同步移动。
+          if (_offset > 0)
+            AnimatedPositioned(
+              duration: Duration(milliseconds: _snap ? 280 : 0),
+              curve: Curves.easeOutCubic,
+              left: _offset,
+              top: 0,
+              bottom: 0,
+              width: 400,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: close,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LibraryPage extends StatefulWidget {
   const _LibraryPage({required this.coordinator, this.onOpenDecisionGroup});
   final ScanCoordinator coordinator;
@@ -840,12 +1195,9 @@ class _LibraryPageState extends State<_LibraryPage>
   String? _libraryDrillTitle;
   List<SongFile>? _libraryDrillSongs;
 
-  /// 歌单抽屉：自上而下贯通，藏在曲库层下方，曲库整页
-  /// 右滑时曲库层右移露出，交界左侧阴影让抽屉视觉上低于曲库。
-  static const _drawerWidth = 104.0;
-  double _drawerOffset = 0;
-  bool _drawerSnap = false;
-  bool get _drawerOpen => _drawerOffset > _drawerWidth / 2;
+  /// 歌单边栏：与在线页共用 PlaylistDrawerLayer，
+  /// 本页只管选歌单/进在线的回调。
+  final _drawerKey = GlobalKey<PlaylistDrawerLayerState>();
   final _scroll = ScrollController();
   final _drillScroll = ScrollController();
   final _albumScroll = ScrollController();
@@ -1255,11 +1607,20 @@ class _LibraryPageState extends State<_LibraryPage>
     );
   }
 
-  void _setDrawer(bool open) {
-    setState(() {
-      _drawerSnap = true;
-      _drawerOffset = open ? _drawerWidth : 0;
-    });
+  void _setDrawer(bool open) => _drawerKey.currentState?.setOpen(open);
+
+  /// 边栏点「在线」：进在线页；在线页边栏点本地歌单
+  /// 带歌单 id 返回，本页切到该歌单浏览（不停播）。
+  Future<void> _openOnline() async {
+    _setDrawer(false);
+    final result = await Navigator.push<OnlineExitResult>(
+      context,
+      QSlidePageRoute(
+        builder: (_) => OnlineHomePage(coordinator: widget.coordinator),
+      ),
+    );
+    if (!mounted || result == null) return;
+    _selectPlaylist(result.playlistId);
   }
 
   /// 点歌单只换浏览列表：不停播、不动队列，抽屉收回，
@@ -1283,186 +1644,6 @@ class _LibraryPageState extends State<_LibraryPage>
     if (name == null || !mounted) return;
     final created = await PlaylistService.create(name);
     if (created != null && mounted) _selectPlaylist(created.id);
-  }
-
-  Future<void> _playlistMenu(Playlist playlist) async {
-    if (playlist.isFavorites) return;
-    final action = await qShowMenu<String>(
-      context,
-      items: const [
-        QMenuItem('rename', '重命名'),
-        QMenuItem('delete', '删除歌单', danger: true),
-      ],
-    );
-    if (!mounted || action == null) return;
-    if (action == 'rename') {
-      final name = await showPlaylistNameDialog(
-        context,
-        title: '重命名歌单',
-        initial: playlist.name,
-        confirm: '保存',
-      );
-      if (name != null) await PlaylistService.rename(playlist.id, name);
-    } else if (action == 'delete') {
-      final ok = await qConfirm(
-        context,
-        title: '删除歌单',
-        content: '删除「${playlist.name}」？歌单里的歌曲文件不会被删除。',
-        confirm: '删除',
-        danger: true,
-      );
-      if (ok) await PlaylistService.delete(playlist.id);
-    }
-  }
-
-  /// 歌单边栏（更窄样式）：约 118dp，只封面+名字不显示首数；
-  /// 封面取歌单第一首有封面的歌，没有用灰音符占位（全部歌曲/
-  /// 我喜欢同口径）。选中不用外边缘描边：柔和白卡淡高亮渐变+
-  /// 软阴影，弹性按压膨大，切换弹性动画。底部新建只加号钮，
-  /// 长按自建歌单重命名/删除。
-  Widget _drawer(QTokens t) {
-    final playlists = PlaylistService.playlists.value;
-    final all = widget.coordinator.allSongs;
-    final library = {for (final song in all) song.path: song};
-    List<SongFile> candidatesOf(Playlist playlist) => [
-      for (final e in playlist.entries)
-        if (library[e.path] != null)
-          library[e.path]!
-        else if (e.isOnline || File(e.path).existsSync())
-          e.toSongFile(),
-    ];
-    Widget item({
-      required String name,
-      required List<SongFile> candidates,
-      required String coverKey,
-      required bool selected,
-      required VoidCallback onTap,
-      VoidCallback? onLongPress,
-      Widget? icon,
-    }) {
-      return Center(
-        child: SizedBox(
-          width: 88,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            onLongPress: onLongPress,
-            // 按压底色映射到相邻图标根因：选中柔白卡走
-            // AnimatedContainer 320ms 颜色补间，点选切换时旧选中项
-            // 白卡在相邻图标下慢慢淡出、新项同时淡入，抽屉收回
-            // 280ms 期间两张卡同屏，看起来像按压底色跑到相邻按钮。
-            // 前两轮关阴影、缩缩放都没碰这层补间。选中底色与缩放
-            // 改瞬时切换，任一时刻只有一张卡；按压膨大只留 QPress，
-            // 无底色无阴影（样式 B）。
-            child: QPress(
-              scale: 1.02,
-              shadow: false,
-              child: Transform.scale(
-                scale: selected ? 1.03 : 1.0,
-                child: Container(
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 2,
-                    vertical: 8,
-                  ),
-                  padding: const EdgeInsets.fromLTRB(6, 10, 6, 9),
-                  decoration: BoxDecoration(
-                    color: selected ? t.card : Colors.transparent,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Column(
-                    children: [
-                      icon ??
-                          _DrawerCover(
-                            candidates: candidates,
-                            coverKey: coverKey,
-                            active: _drawerOffset > 0,
-                          ),
-                      const SizedBox(height: 7),
-                      Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                          color: selected ? t.primary : t.text,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      width: _drawerWidth,
-      color: t.page,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(height: MediaQuery.paddingOf(context).top + 14),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.only(bottom: 12),
-              children: [
-                item(
-                  name: '全部歌曲',
-                  candidates: all,
-                  coverKey: 'all|${identityHashCode(all)}|${all.length}',
-                  selected: _playlistId == null,
-                  onTap: () => _selectPlaylist(null),
-                  icon: _DrawerGlyph(t: t, kind: 'disc'),
-                ),
-                for (final playlist in playlists) ...[
-                  item(
-                    name: playlist.name,
-                    candidates: candidatesOf(playlist),
-                    coverKey:
-                        '${playlist.id}|${playlist.entries.length}|'
-                        '${playlist.entries.isEmpty ? '' : playlist.entries.first.path}|'
-                        '${playlist.entries.isEmpty ? '' : playlist.entries.last.path}',
-                    selected: _playlistId == playlist.id,
-                    onTap: () => _selectPlaylist(playlist.id),
-                    onLongPress: () => _playlistMenu(playlist),
-                    icon: playlist.isFavorites
-                        ? _DrawerGlyph(t: t, kind: 'heart')
-                        : null,
-                  ),
-                  // 「在线」只在导入音源插件后出现，位于我喜欢之下；
-                  // 没导入/删光时全应用无在线入口。
-                  if (playlist.isFavorites && OnlineService.hasAnySource)
-                    item(
-                      name: '在线',
-                      candidates: const [],
-                      coverKey: 'online',
-                      selected: false,
-                      onTap: () {
-                        _setDrawer(false);
-                        _push(context, const OnlineHomePage());
-                      },
-                      icon: _DrawerGlyph(t: t, kind: 'online'),
-                    ),
-                ],
-                item(
-                  name: '新建歌单',
-                  candidates: const [],
-                  coverKey: 'add',
-                  selected: false,
-                  onTap: _createPlaylist,
-                  icon: _DrawerGlyph(t: t, kind: 'add'),
-                ),
-                SizedBox(height: _playingDockInset(context)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   List<SongFile> _searchSource() {
@@ -2721,7 +2902,7 @@ class _LibraryPageState extends State<_LibraryPage>
                         .map((s) => s.isLx ? '${s.platform}（落雪）' : s.platform)
                         .join(' · '),
               icon: QIcons.online,
-              onTap: () => _push(context, const OnlineHomePage()),
+              onTap: _openOnline,
             );
           }
           final pl = playlists[hasOnline && i > 2 ? i - 2 : i - 1];
@@ -2959,584 +3140,493 @@ class _LibraryPageState extends State<_LibraryPage>
           _closeSearch();
         }
       },
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.translucent,
-        gestures: {
-          DirectionLockedHorizontalDragGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<
-                DirectionLockedHorizontalDragGestureRecognizer
-              >(() => DirectionLockedHorizontalDragGestureRecognizer(), (r) {
-                r.dragStartBehavior = DragStartBehavior.down;
-                r.enabled = !_searchOpen;
-                r.acceptDirection = _drawerOffset > 0 ? -1 : 1;
-                r.onStart = (_) => setState(() => _drawerSnap = false);
-                r.onUpdate = (d) {
-                  setState(() {
-                    _drawerOffset = (_drawerOffset + d.delta.dx).clamp(
-                      0.0,
-                      _drawerWidth,
-                    );
-                  });
-                };
-                r.onEnd = (d) {
-                  final v = d.primaryVelocity ?? 0;
-                  _setDrawer(v.abs() > 300 ? v > 0 : _drawerOpen);
-                };
-                r.onCancel = () => _setDrawer(_drawerOpen);
-              }),
-        },
-        child: Stack(
-          children: [
-            // 左侧歌单栏开合动画：跟手拖动时内容层视差滑入
-            // （左移 28→0）+ 淡入 + 微缩放，松手吸附与点选
-            // 收回走 280ms easeOutCubic，与曲库层同步。
-            Positioned.fill(
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: AnimatedContainer(
-                  duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
-                  curve: Curves.easeOutCubic,
-                  transformAlignment: Alignment.centerLeft,
-                  transform:
-                      Matrix4.translationValues(
-                        -28 * (1 - _drawerOffset / _drawerWidth),
-                        0,
-                        0,
-                      )..scaleByDouble(
-                        0.97 + 0.03 * (_drawerOffset / _drawerWidth),
-                        0.97 + 0.03 * (_drawerOffset / _drawerWidth),
-                        1,
-                        1,
-                      ),
-                  child: AnimatedOpacity(
-                    duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
-                    curve: Curves.easeOutCubic,
-                    opacity: 0.35 + 0.65 * (_drawerOffset / _drawerWidth),
-                    child: _drawer(t),
+      child: Stack(
+        children: [
+          PlaylistDrawerLayer(
+            key: _drawerKey,
+            allSongs: widget.coordinator.allSongs,
+            selectedPlaylistId: _playlistId,
+            gestureEnabled: !_searchOpen,
+            bottomInset: _playingDockInset(context),
+            onSelectPlaylist: _selectPlaylist,
+            onSelectOnline: _openOnline,
+            onCreatePlaylist: _createPlaylist,
+            child: Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    MediaQuery.paddingOf(context).top + 20,
+                    12,
+                    12,
+                  ),
+                  child: SizedBox(
+                    height: 44,
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _currentPlaylist?.name ?? '曲库',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w900,
+                              color: t.text,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${songs.length} 首',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: t.muted,
+                          ),
+                        ),
+                        const Spacer(),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ),
-            AnimatedContainer(
-              duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
-              curve: Curves.easeOutCubic,
-              transform: Matrix4.translationValues(_drawerOffset, 0, 0),
-              decoration: BoxDecoration(
-                color: t.card,
-                boxShadow: _drawerOffset > 0
-                    ? [
-                        BoxShadow(
-                          color: Colors.black.withValues(
-                            alpha: 0.22 * (_drawerOffset / _drawerWidth),
-                          ),
-                          blurRadius: 28,
-                          offset: const Offset(-14, 0),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Column(
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      20,
-                      MediaQuery.paddingOf(context).top + 20,
-                      12,
-                      12,
-                    ),
-                    child: SizedBox(
-                      height: 44,
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              _currentPlaylist?.name ?? '曲库',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.w900,
-                                color: t.text,
+                _libraryTabs(t),
+                Expanded(
+                  child: QTabContentTransition(
+                    switchKey: _libraryTab,
+                    direction: _libraryTabDirection,
+                    child: _libraryTab != 0
+                        ? _libraryTabContent(t)
+                        : songs.isEmpty
+                        ? RefreshIndicator(
+                            color: t.primary,
+                            displacement: 18,
+                            strokeWidth: 4.5,
+                            backgroundColor: t.card,
+                            onRefresh: () async {
+                              if (!widget.coordinator.scanning) {
+                                await widget.coordinator.scan();
+                              }
+                            },
+                            child: ListView(
+                              physics: const AlwaysScrollableScrollPhysics(
+                                parent: ClampingScrollPhysics(),
                               ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${songs.length} 首',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: t.muted,
-                            ),
-                          ),
-                          const Spacer(),
-                        ],
-                      ),
-                    ),
-                  ),
-                  _libraryTabs(t),
-                  Expanded(
-                    child: QTabContentTransition(
-                      switchKey: _libraryTab,
-                      direction: _libraryTabDirection,
-                      child: _libraryTab != 0
-                          ? _libraryTabContent(t)
-                          : songs.isEmpty
-                          ? RefreshIndicator(
-                              color: t.primary,
-                              displacement: 18,
-                              strokeWidth: 4.5,
-                              backgroundColor: t.card,
-                              onRefresh: () async {
-                                if (!widget.coordinator.scanning) {
-                                  await widget.coordinator.scan();
-                                }
-                              },
-                              child: ListView(
-                                physics: const AlwaysScrollableScrollPhysics(
-                                  parent: ClampingScrollPhysics(),
-                                ),
-                                children: [
-                                  SizedBox(
-                                    height:
-                                        MediaQuery.sizeOf(context).height *
-                                        0.55,
-                                    child: QEmpty(
-                                      _isCustomPlaylist
-                                          ? '歌单是空的'
-                                          : _currentPlaylist?.isFavorites ==
-                                                true
-                                          ? '还没有收藏'
-                                          : widget.coordinator.allSongs.isEmpty
-                                          ? '共 0 首\n曲库为空，下拉刷新扫描'
-                                          : '没有匹配的歌曲',
-                                      icon: _isCustomPlaylist
-                                          ? QIcons.playlist
-                                          : widget.coordinator.allSongs.isEmpty
-                                          ? QIcons.music
-                                          : QIcons.search,
-                                      actionLabel: _isCustomPlaylist
-                                          ? '添加歌曲'
-                                          : null,
-                                      onAction: _isCustomPlaylist
-                                          ? _addSongsToCurrentPlaylist
-                                          : null,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )
-                          : Stack(
                               children: [
-                                ListenableBuilder(
-                                  listenable: player,
-                                  builder: (context, _) => NotificationListener<ScrollNotification>(
-                                    onNotification: (_) {
-                                      _onScroll(songs);
-                                      return false;
+                                SizedBox(
+                                  height:
+                                      MediaQuery.sizeOf(context).height * 0.55,
+                                  child: QEmpty(
+                                    _isCustomPlaylist
+                                        ? '歌单是空的'
+                                        : _currentPlaylist?.isFavorites == true
+                                        ? '还没有收藏'
+                                        : widget.coordinator.allSongs.isEmpty
+                                        ? '共 0 首\n曲库为空，下拉刷新扫描'
+                                        : '没有匹配的歌曲',
+                                    icon: _isCustomPlaylist
+                                        ? QIcons.playlist
+                                        : widget.coordinator.allSongs.isEmpty
+                                        ? QIcons.music
+                                        : QIcons.search,
+                                    actionLabel: _isCustomPlaylist
+                                        ? '添加歌曲'
+                                        : null,
+                                    onAction: _isCustomPlaylist
+                                        ? _addSongsToCurrentPlaylist
+                                        : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : Stack(
+                            children: [
+                              ListenableBuilder(
+                                listenable: player,
+                                builder: (context, _) => NotificationListener<ScrollNotification>(
+                                  onNotification: (_) {
+                                    _onScroll(songs);
+                                    return false;
+                                  },
+                                  // 下拉刷新触发扫描，无刷新按钮；
+                                  // 扫完停曲库，数据一并更新。
+                                  child: RefreshIndicator(
+                                    color: t.primary,
+                                    displacement: 18,
+                                    strokeWidth: 4.5,
+                                    backgroundColor: t.card,
+                                    onRefresh: () async {
+                                      if (!widget.coordinator.scanning) {
+                                        await widget.coordinator.scan();
+                                      }
                                     },
-                                    // 下拉刷新触发扫描，无刷新按钮；
-                                    // 扫完停曲库，数据一并更新。
-                                    child: RefreshIndicator(
-                                      color: t.primary,
-                                      displacement: 18,
-                                      strokeWidth: 4.5,
-                                      backgroundColor: t.card,
-                                      onRefresh: () async {
-                                        if (!widget.coordinator.scanning) {
-                                          await widget.coordinator.scan();
-                                        }
-                                      },
-                                      child: ListView.builder(
-                                        physics:
-                                            const AlwaysScrollableScrollPhysics(
-                                              parent: ClampingScrollPhysics(),
-                                            ),
-                                        controller: _scroll,
-                                        padding: EdgeInsets.only(
-                                          bottom: player.current == null
-                                              ? _idleDockInset(context)
-                                              : _playingDockInset(context),
-                                        ),
-                                        itemCount: songs.length + 1,
-                                        itemBuilder: (ctx, i) {
-                                          if (i == songs.length) {
-                                            return SizedBox(
-                                              height: 26,
-                                              child: Center(
-                                                child: Text(
-                                                  '已经到底了',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: t.muted,
-                                                  ),
-                                                ),
-                                              ),
-                                            );
-                                          }
-                                          final s = songs[i];
-                                          final isCurrent =
-                                              player.current?.path == s.path;
-                                          return QPress(
-                                            child: Container(
-                                              key: ValueKey(s.path),
-                                              height: _rowHeight,
-                                              // 高亮左右边距相等：左侧距
-                                              // 屏边 12，右侧以筛选字母
-                                              // 字形为标准、距字形约 12。
-                                              // 字母列容器宽 44，字形居中
-                                              // 左缘距屏右约 36，故右距
-                                              // 48；不透过字母列。
-                                              margin: const EdgeInsets.only(
-                                                left: 12,
-                                                right: 48,
-                                              ),
-                                              // 无分割线：靠行距留白区分，选中态保留浅底
-                                              decoration: BoxDecoration(
-                                                color: isCurrent
-                                                    ? t.accentSofter
-                                                    : Colors.transparent,
-                                                borderRadius:
-                                                    BorderRadius.circular(18),
-                                              ),
-                                              child: GestureDetector(
-                                                behavior:
-                                                    HitTestBehavior.opaque,
-                                                onTap: () async {
-                                                  try {
-                                                    await player.playQueue(
-                                                      songs,
-                                                      i,
-                                                    );
-                                                  } catch (_) {
-                                                    if (ctx.mounted) {
-                                                      qSnack(ctx, '无法播放这首歌');
-                                                    }
-                                                  }
-                                                },
-                                                onLongPress: () =>
-                                                    showSongDetailsSheet(
-                                                      ctx,
-                                                      s,
-                                                      onPlay: () => player
-                                                          .playQueue(songs, i),
-                                                      coordinator:
-                                                          widget.coordinator,
-                                                      onOpenDecision: widget
-                                                          .onOpenDecisionGroup,
-                                                    ),
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.fromLTRB(
-                                                        8,
-                                                        8,
-                                                        4,
-                                                        8,
-                                                      ),
-                                                  child: Row(
-                                                    children: [
-                                                      QSongCover(
-                                                        song: s,
-                                                        size: 44,
-                                                      ),
-                                                      const SizedBox(width: 12),
-                                                      Expanded(
-                                                        child: Column(
-                                                          mainAxisAlignment:
-                                                              MainAxisAlignment
-                                                                  .center,
-                                                          crossAxisAlignment:
-                                                              CrossAxisAlignment
-                                                                  .start,
-                                                          children: [
-                                                            Text(
-                                                              _nameOf(s),
-                                                              maxLines: 1,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                              style: TextStyle(
-                                                                fontSize: 17,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w700,
-                                                                color: isCurrent
-                                                                    ? t.primary
-                                                                    : t.text,
-                                                              ),
-                                                            ),
-                                                            const SizedBox(
-                                                              height: 3,
-                                                            ),
-                                                            Text(
-                                                              _subtitle(s),
-                                                              maxLines: 1,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                              style: TextStyle(
-                                                                fontSize: 13,
-                                                                color: t.muted,
-                                                              ),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                      if (isCurrent &&
-                                                          player.playing)
-                                                        const Padding(
-                                                          padding:
-                                                              EdgeInsets.only(
-                                                                right: 6,
-                                                              ),
-                                                          child: QEqBars(),
-                                                        ),
-                                                      // 裸三点：实心图标无圆形包裹
-                                                      GestureDetector(
-                                                        behavior:
-                                                            HitTestBehavior
-                                                                .opaque,
-                                                        onTap: () => showSongDetailsSheet(
-                                                          ctx,
-                                                          s,
-                                                          onPlay: () =>
-                                                              player.playQueue(
-                                                                songs,
-                                                                i,
-                                                              ),
-                                                          coordinator: widget
-                                                              .coordinator,
-                                                          onOpenDecision: widget
-                                                              .onOpenDecisionGroup,
-                                                        ),
-                                                        child: Padding(
-                                                          padding:
-                                                              const EdgeInsets.all(
-                                                                8,
-                                                              ),
-                                                          child: Icon(
-                                                            QIcons.more,
-                                                            size: 22,
-                                                            color: t.muted,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
+                                    child: ListView.builder(
+                                      physics:
+                                          const AlwaysScrollableScrollPhysics(
+                                            parent: ClampingScrollPhysics(),
+                                          ),
+                                      controller: _scroll,
+                                      padding: EdgeInsets.only(
+                                        bottom: player.current == null
+                                            ? _idleDockInset(context)
+                                            : _playingDockInset(context),
+                                      ),
+                                      itemCount: songs.length + 1,
+                                      itemBuilder: (ctx, i) {
+                                        if (i == songs.length) {
+                                          return SizedBox(
+                                            height: 26,
+                                            child: Center(
+                                              child: Text(
+                                                '已经到底了',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: t.muted,
                                                 ),
                                               ),
                                             ),
                                           );
-                                        },
-                                      ),
+                                        }
+                                        final s = songs[i];
+                                        final isCurrent =
+                                            player.current?.path == s.path;
+                                        return QPress(
+                                          child: Container(
+                                            key: ValueKey(s.path),
+                                            height: _rowHeight,
+                                            // 高亮左右边距相等：左侧距
+                                            // 屏边 12，右侧以筛选字母
+                                            // 字形为标准、距字形约 12。
+                                            // 字母列容器宽 44，字形居中
+                                            // 左缘距屏右约 36，故右距
+                                            // 48；不透过字母列。
+                                            margin: const EdgeInsets.only(
+                                              left: 12,
+                                              right: 48,
+                                            ),
+                                            // 无分割线：靠行距留白区分，选中态保留浅底
+                                            decoration: BoxDecoration(
+                                              color: isCurrent
+                                                  ? t.accentSofter
+                                                  : Colors.transparent,
+                                              borderRadius:
+                                                  BorderRadius.circular(18),
+                                            ),
+                                            child: GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: () async {
+                                                try {
+                                                  await player.playQueue(
+                                                    songs,
+                                                    i,
+                                                  );
+                                                } catch (_) {
+                                                  if (ctx.mounted) {
+                                                    qSnack(ctx, '无法播放这首歌');
+                                                  }
+                                                }
+                                              },
+                                              onLongPress: () =>
+                                                  showSongDetailsSheet(
+                                                    ctx,
+                                                    s,
+                                                    onPlay: () => player
+                                                        .playQueue(songs, i),
+                                                    coordinator:
+                                                        widget.coordinator,
+                                                    onOpenDecision: widget
+                                                        .onOpenDecisionGroup,
+                                                  ),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.fromLTRB(
+                                                      8,
+                                                      8,
+                                                      4,
+                                                      8,
+                                                    ),
+                                                child: Row(
+                                                  children: [
+                                                    QSongCover(
+                                                      song: s,
+                                                      size: 44,
+                                                    ),
+                                                    const SizedBox(width: 12),
+                                                    Expanded(
+                                                      child: Column(
+                                                        mainAxisAlignment:
+                                                            MainAxisAlignment
+                                                                .center,
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .start,
+                                                        children: [
+                                                          Text(
+                                                            _nameOf(s),
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 17,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                              color: isCurrent
+                                                                  ? t.primary
+                                                                  : t.text,
+                                                            ),
+                                                          ),
+                                                          const SizedBox(
+                                                            height: 3,
+                                                          ),
+                                                          Text(
+                                                            _subtitle(s),
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 13,
+                                                              color: t.muted,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                    if (isCurrent &&
+                                                        player.playing)
+                                                      const Padding(
+                                                        padding:
+                                                            EdgeInsets.only(
+                                                              right: 6,
+                                                            ),
+                                                        child: QEqBars(),
+                                                      ),
+                                                    // 裸三点：实心图标无圆形包裹
+                                                    GestureDetector(
+                                                      behavior: HitTestBehavior
+                                                          .opaque,
+                                                      onTap: () =>
+                                                          showSongDetailsSheet(
+                                                            ctx,
+                                                            s,
+                                                            onPlay: () => player
+                                                                .playQueue(
+                                                                  songs,
+                                                                  i,
+                                                                ),
+                                                            coordinator: widget
+                                                                .coordinator,
+                                                            onOpenDecision: widget
+                                                                .onOpenDecisionGroup,
+                                                          ),
+                                                      child: Padding(
+                                                        padding:
+                                                            const EdgeInsets.all(
+                                                              8,
+                                                            ),
+                                                        child: Icon(
+                                                          QIcons.more,
+                                                          size: 22,
+                                                          color: t.muted,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
-                                // 右侧索引 0 + A-Z + #：按可用高度均分每格，
-                                // 小屏幕也全显示；点按与上下滑动 scrub 都跳对应分类。
-                                Positioned(
-                                  right: 0,
-                                  top: 0,
-                                  bottom: player.current == null
-                                      ? _idleDockInset(context)
-                                      : _playingDockInset(context),
-                                  width: 44,
-                                  child: LayoutBuilder(
-                                    builder: (context, constraints) {
-                                      final itemH =
-                                          constraints.maxHeight /
-                                          _letters.length;
-                                      final fontSize = itemH >= 24
-                                          ? 13.0
-                                          : itemH >= 18
-                                          ? 11.0
-                                          : 9.5;
-                                      final d = itemH < 30 ? itemH : 30.0;
-                                      void scrub(
-                                        double dy, {
-                                        required bool animate,
-                                      }) {
-                                        final i = (dy / itemH).floor().clamp(
-                                          0,
-                                          _letters.length - 1,
-                                        );
-                                        final letter = _letters[i];
-                                        setState(() {
-                                          _scrubLetter = letter;
-                                        });
-                                        _jumpToLetter(
-                                          letter,
-                                          songs,
-                                          animate: animate,
-                                        );
-                                      }
+                              ),
+                              // 右侧索引 0 + A-Z + #：按可用高度均分每格，
+                              // 小屏幕也全显示；点按与上下滑动 scrub 都跳对应分类。
+                              Positioned(
+                                right: 0,
+                                top: 0,
+                                bottom: player.current == null
+                                    ? _idleDockInset(context)
+                                    : _playingDockInset(context),
+                                width: 44,
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final itemH =
+                                        constraints.maxHeight / _letters.length;
+                                    final fontSize = itemH >= 24
+                                        ? 13.0
+                                        : itemH >= 18
+                                        ? 11.0
+                                        : 9.5;
+                                    final d = itemH < 30 ? itemH : 30.0;
+                                    void scrub(
+                                      double dy, {
+                                      required bool animate,
+                                    }) {
+                                      final i = (dy / itemH).floor().clamp(
+                                        0,
+                                        _letters.length - 1,
+                                      );
+                                      final letter = _letters[i];
+                                      setState(() {
+                                        _scrubLetter = letter;
+                                      });
+                                      _jumpToLetter(
+                                        letter,
+                                        songs,
+                                        animate: animate,
+                                      );
+                                    }
 
-                                      void endScrub() {
-                                        if (_scrubLetter != null) {
-                                          setState(() => _scrubLetter = null);
-                                        }
+                                    void endScrub() {
+                                      if (_scrubLetter != null) {
+                                        setState(() => _scrubLetter = null);
                                       }
+                                    }
 
-                                      return Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTapDown: (e) => scrub(
-                                              e.localPosition.dy,
-                                              animate: true,
-                                            ),
-                                            onTapUp: (_) => endScrub(),
-                                            onTapCancel: endScrub,
-                                            onVerticalDragStart: (e) => scrub(
-                                              e.localPosition.dy,
-                                              animate: false,
-                                            ),
-                                            onVerticalDragUpdate: (e) => scrub(
-                                              e.localPosition.dy,
-                                              animate: false,
-                                            ),
-                                            onVerticalDragEnd: (_) =>
-                                                endScrub(),
-                                            onVerticalDragCancel: endScrub,
-                                            child: Column(
-                                              children: [
-                                                for (final letter
-                                                    in _letters.split(''))
-                                                  SizedBox(
-                                                    width: 44,
-                                                    height: itemH,
-                                                    child: Center(
-                                                      child: Container(
-                                                        width: d,
-                                                        height: d,
-                                                        alignment:
-                                                            Alignment.center,
-                                                        decoration: BoxDecoration(
-                                                          shape:
-                                                              BoxShape.circle,
+                                    return Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTapDown: (e) => scrub(
+                                            e.localPosition.dy,
+                                            animate: true,
+                                          ),
+                                          onTapUp: (_) => endScrub(),
+                                          onTapCancel: endScrub,
+                                          onVerticalDragStart: (e) => scrub(
+                                            e.localPosition.dy,
+                                            animate: false,
+                                          ),
+                                          onVerticalDragUpdate: (e) => scrub(
+                                            e.localPosition.dy,
+                                            animate: false,
+                                          ),
+                                          onVerticalDragEnd: (_) => endScrub(),
+                                          onVerticalDragCancel: endScrub,
+                                          child: Column(
+                                            children: [
+                                              for (final letter
+                                                  in _letters.split(''))
+                                                SizedBox(
+                                                  width: 44,
+                                                  height: itemH,
+                                                  child: Center(
+                                                    child: Container(
+                                                      width: d,
+                                                      height: d,
+                                                      alignment:
+                                                          Alignment.center,
+                                                      decoration: BoxDecoration(
+                                                        shape: BoxShape.circle,
+                                                        color:
+                                                            letter ==
+                                                                _currentLetter
+                                                            ? t.primary
+                                                            : Colors
+                                                                  .transparent,
+                                                      ),
+                                                      child: Text(
+                                                        letter,
+                                                        style: TextStyle(
+                                                          fontSize: fontSize,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          height: 1,
                                                           color:
                                                               letter ==
                                                                   _currentLetter
-                                                              ? t.primary
-                                                              : Colors
-                                                                    .transparent,
-                                                        ),
-                                                        child: Text(
-                                                          letter,
-                                                          style: TextStyle(
-                                                            fontSize: fontSize,
-                                                            fontWeight:
-                                                                FontWeight.w800,
-                                                            height: 1,
-                                                            color:
-                                                                letter ==
-                                                                    _currentLetter
-                                                                ? Colors.white
-                                                                : present
-                                                                      .contains(
-                                                                        letter,
-                                                                      )
-                                                                ? t.muted
-                                                                : t.muted
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            0.3,
-                                                                      ),
-                                                          ),
+                                                              ? Colors.white
+                                                              : present
+                                                                    .contains(
+                                                                      letter,
+                                                                    )
+                                                              ? t.muted
+                                                              : t.muted
+                                                                    .withValues(
+                                                                      alpha:
+                                                                          0.3,
+                                                                    ),
                                                         ),
                                                       ),
                                                     ),
                                                   ),
-                                              ],
-                                            ),
+                                                ),
+                                            ],
                                           ),
-                                          // 圆形气泡固定在索引条垂直中间，
-                                          // 只换字母不跟手，避免盖住底部定位按钮。
-                                          Positioned(
-                                            right: 52,
-                                            top:
-                                                (constraints.maxHeight - 64) /
-                                                2,
-                                            child: IgnorePointer(
-                                              child: AnimatedOpacity(
-                                                opacity: _scrubLetter == null
-                                                    ? 0
+                                        ),
+                                        // 圆形气泡固定在索引条垂直中间，
+                                        // 只换字母不跟手，避免盖住底部定位按钮。
+                                        Positioned(
+                                          right: 52,
+                                          top: (constraints.maxHeight - 64) / 2,
+                                          child: IgnorePointer(
+                                            child: AnimatedOpacity(
+                                              opacity: _scrubLetter == null
+                                                  ? 0
+                                                  : 1,
+                                              duration: const Duration(
+                                                milliseconds: 120,
+                                              ),
+                                              child: AnimatedScale(
+                                                scale: _scrubLetter == null
+                                                    ? 0.7
                                                     : 1,
                                                 duration: const Duration(
-                                                  milliseconds: 120,
+                                                  milliseconds: 140,
                                                 ),
-                                                child: AnimatedScale(
-                                                  scale: _scrubLetter == null
-                                                      ? 0.7
-                                                      : 1,
-                                                  duration: const Duration(
-                                                    milliseconds: 140,
-                                                  ),
-                                                  curve: Curves.easeOutCubic,
-                                                  child: Container(
-                                                    width: 64,
-                                                    height: 64,
-                                                    alignment: Alignment.center,
-                                                    decoration: BoxDecoration(
-                                                      color: t.primary,
-                                                      shape: BoxShape.circle,
-                                                      boxShadow: [
-                                                        BoxShadow(
-                                                          color: t.primary
-                                                              .withValues(
-                                                                alpha: 0.35,
-                                                              ),
-                                                          blurRadius: 20,
-                                                          offset: const Offset(
-                                                            0,
-                                                            8,
-                                                          ),
+                                                curve: Curves.easeOutCubic,
+                                                child: Container(
+                                                  width: 64,
+                                                  height: 64,
+                                                  alignment: Alignment.center,
+                                                  decoration: BoxDecoration(
+                                                    color: t.primary,
+                                                    shape: BoxShape.circle,
+                                                    boxShadow: [
+                                                      BoxShadow(
+                                                        color: t.primary
+                                                            .withValues(
+                                                              alpha: 0.35,
+                                                            ),
+                                                        blurRadius: 20,
+                                                        offset: const Offset(
+                                                          0,
+                                                          8,
                                                         ),
-                                                      ],
-                                                    ),
-                                                    child: Text(
-                                                      _scrubLetter ?? '',
-                                                      style: const TextStyle(
-                                                        fontSize: 30,
-                                                        fontWeight:
-                                                            FontWeight.w900,
-                                                        height: 1,
-                                                        color: Colors.white,
                                                       ),
+                                                    ],
+                                                  ),
+                                                  child: Text(
+                                                    _scrubLetter ?? '',
+                                                    style: const TextStyle(
+                                                      fontSize: 30,
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      height: 1,
+                                                      color: Colors.white,
                                                     ),
                                                   ),
                                                 ),
                                               ),
                                             ),
                                           ),
-                                        ],
-                                      );
-                                    },
-                                  ),
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
-                                // 添加歌曲在搜索上方（自建歌单才有），
-                                // 拇指够得着，不放标题栏顶上。
-                                if (_isCustomPlaylist)
-                                  Positioned(
-                                    right: 48,
-                                    bottom:
-                                        (player.current == null
-                                            ? _idleDockInset(context)
-                                            : _playingDockInset(context)) +
-                                        12 +
-                                        (_locateVisible(songs) ? 128 : 64),
-                                    child: _roundButton(
-                                      t,
-                                      icon: QIcons.add,
-                                      label: '添加歌曲',
-                                      color: t.primary,
-                                      onTap: _addSongsToCurrentPlaylist,
-                                    ),
-                                  ),
-                                // 搜索在定位上方，两钮右移贴近索引栏；
-                                // 当前歌不在当前歌单时定位隐藏（不停播）。
+                              ),
+                              // 添加歌曲在搜索上方（自建歌单才有），
+                              // 拇指够得着，不放标题栏顶上。
+                              if (_isCustomPlaylist)
                                 Positioned(
                                   right: 48,
                                   bottom:
@@ -3544,51 +3634,53 @@ class _LibraryPageState extends State<_LibraryPage>
                                           ? _idleDockInset(context)
                                           : _playingDockInset(context)) +
                                       12 +
-                                      (_locateVisible(songs) ? 64 : 0),
+                                      (_locateVisible(songs) ? 128 : 64),
                                   child: _roundButton(
                                     t,
-                                    icon: QIcons.search,
-                                    label: '搜索',
-                                    onTap: _openSearch,
+                                    icon: QIcons.add,
+                                    label: '添加歌曲',
+                                    color: t.primary,
+                                    onTap: _addSongsToCurrentPlaylist,
                                   ),
                                 ),
-                                if (_locateVisible(songs))
-                                  Positioned(
-                                    right: 48,
-                                    bottom: _playingDockInset(context) + 12,
-                                    child: _roundButton(
-                                      t,
-                                      icon: QIcons.locate,
-                                      label: '定位正在播放歌曲',
-                                      color: t.primary,
-                                      onTap: () => _locatePlaying(songs),
-                                    ),
+                              // 搜索在定位上方，两钮右移贴近索引栏；
+                              // 当前歌不在当前歌单时定位隐藏（不停播）。
+                              Positioned(
+                                right: 48,
+                                bottom:
+                                    (player.current == null
+                                        ? _idleDockInset(context)
+                                        : _playingDockInset(context)) +
+                                    12 +
+                                    (_locateVisible(songs) ? 64 : 0),
+                                child: _roundButton(
+                                  t,
+                                  icon: QIcons.search,
+                                  label: '搜索',
+                                  onTap: _openSearch,
+                                ),
+                              ),
+                              if (_locateVisible(songs))
+                                Positioned(
+                                  right: 48,
+                                  bottom: _playingDockInset(context) + 12,
+                                  child: _roundButton(
+                                    t,
+                                    icon: QIcons.locate,
+                                    label: '定位正在播放歌曲',
+                                    color: t.primary,
+                                    onTap: () => _locatePlaying(songs),
                                   ),
-                              ],
-                            ),
-                    ),
+                                ),
+                            ],
+                          ),
                   ),
-                ],
-              ),
-            ),
-            // 抽屉开着时点曲库层收回（横滑收回走整页判定），
-            // 点按区随开合动画同步移动。
-            if (_drawerOffset > 0)
-              AnimatedPositioned(
-                duration: Duration(milliseconds: _drawerSnap ? 280 : 0),
-                curve: Curves.easeOutCubic,
-                left: _drawerOffset,
-                top: 0,
-                bottom: 0,
-                width: 400,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _setDrawer(false),
                 ),
-              ),
-            if (_searchOpen) _searchPanel(t),
-          ],
-        ),
+              ],
+            ),
+          ),
+          if (_searchOpen) _searchPanel(t),
+        ],
       ),
     );
   }
