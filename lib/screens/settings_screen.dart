@@ -65,7 +65,7 @@ class SettingsScreen extends StatelessWidget {
             children: [
               _Row(
                 title: '音源插件',
-                subtitle: '导入音源插件，管理已导入的插件',
+                subtitle: '导入音源插件，管理在在线页「音源」标签',
                 onTap: () => Navigator.push(
                   context,
                   QSlidePageRoute(builder: (_) => const SourceSettingsPage()),
