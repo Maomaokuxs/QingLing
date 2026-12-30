@@ -8,6 +8,8 @@ import '../../models/song_file.dart';
 import '../app_log.dart';
 import '../cache_service.dart';
 import 'link_platform.dart';
+import 'lx_runtime.dart';
+import 'lx_source.dart';
 import 'musicfree_runtime.dart';
 import 'online_models.dart';
 import 'plugin_store.dart';
@@ -21,12 +23,22 @@ class OnlineService {
 
   static final PluginStore _store = PluginStore.instance;
   static final MusicFreeRuntimePool _pool = MusicFreeRuntimePool();
+  static final LxRuntimePool _lxPool = LxRuntimePool();
 
   static ValueNotifier<List<OnlineSourceMeta>> get sourcesNotifier =>
       _store.sources;
   static List<OnlineSourceMeta> get sources => _store.sources.value;
   static List<OnlineSourceMeta> get enabledSources => _store.enabled;
+
+  /// 已启用的曲库型插件（MusicFree）：在线首页只认这类。
+  static List<OnlineSourceMeta> get enabledLibrarySources =>
+      librarySourcesOf(sources);
+
+  /// 已启用的落雪源：只负责播放解析，优先于曲库插件自身解析。
+  static List<OnlineSourceMeta> get enabledLxSources => lxSourcesOf(sources);
+
   static bool get hasAnySource => _store.hasAny;
+  static bool get hasLibrarySource => enabledLibrarySources.isNotEmpty;
 
   /// 已解析播放 URL 缓存有效期：插件给的直链多有时效，
   /// 超过就重新解析，不拿过期链接喂引擎。
@@ -34,8 +46,9 @@ class OnlineService {
 
   static Future<void> load() => _store.load();
 
-  /// 导入音源插件文件：读代码 → 探针验 platform 与能力 →
-  /// 落盘进索引。失败抛 [OnlineException]，不留半成品。
+  /// 导入音源插件文件：自动识别 MusicFree / 落雪源，
+  /// 探针验证后落盘进索引。失败抛 [OnlineException]，
+  /// 不留半成品。本体不内置、不推荐任何具体音源。
   static Future<OnlineSourceMeta> importPluginFile(String path) async {
     final file = File(path);
     if (!await file.exists()) {
@@ -46,29 +59,64 @@ class OnlineService {
     if (code.length > 8 * 1024 * 1024) {
       throw const OnlineException('插件文件过大，不像音源插件');
     }
-    final probe = await MusicFreeRuntime.probe(code);
+    final kind = detectSourceKind(code);
+    if (kind == null) {
+      throw const OnlineException('无法识别的音源插件：既不是 MusicFree 插件，也不是落雪源脚本');
+    }
     final id = 'src_${DateTime.now().microsecondsSinceEpoch}';
-    final meta = OnlineSourceMeta.fromProbe(
-      id: id,
-      fileName: '$id.js',
-      probe: probe,
-    );
+    final OnlineSourceMeta meta;
+    if (kind == SourceKind.lx) {
+      final header = parseLxHeader(code);
+      if (header.name.isEmpty) {
+        throw const OnlineException('落雪源缺少头注释 @name，无法导入');
+      }
+      final inited = await LxRuntime.probe(code, header);
+      final lxSources = filterLxInitedSources(inited);
+      if (lxSources.isEmpty) {
+        throw const OnlineException(
+          '落雪源没有声明可用的平台（需要 kw/kg/tx/wy/mg/local 之一的 musicUrl）',
+        );
+      }
+      meta = OnlineSourceMeta.fromLx(
+        id: id,
+        fileName: '$id.js',
+        name: header.name,
+        version: header.version,
+        author: header.author,
+        description: header.description,
+        homepage: header.homepage,
+        lxSources: lxSources,
+      );
+    } else {
+      final probe = await MusicFreeRuntime.probe(code);
+      meta = OnlineSourceMeta.fromProbe(
+        id: id,
+        fileName: '$id.js',
+        probe: probe,
+      );
+    }
     final saved = await _store.save(meta, code);
     _pool.invalidate(saved.id);
+    _lxPool.invalidate(saved.id);
     AppLog.info(
-      'online source imported platform=${saved.platform} '
-      'caps=${saved.capabilities.length}',
+      'online source imported kind=${saved.kind.name} '
+      'platform=${saved.platform} caps=${saved.capabilities.length}'
+      '${saved.isLx ? ' lxPlatforms=${saved.lxSources.keys.join(',')}' : ''}',
     );
     return saved;
   }
 
   static Future<void> setEnabled(String id, bool enabled) async {
     await _store.setEnabled(id, enabled);
-    if (!enabled) _pool.invalidate(id);
+    if (!enabled) {
+      _pool.invalidate(id);
+      _lxPool.invalidate(id);
+    }
   }
 
   static Future<void> deleteSource(String id) async {
     _pool.invalidate(id);
+    _lxPool.invalidate(id);
     await _store.delete(id);
   }
 
@@ -78,6 +126,7 @@ class OnlineService {
   ) async {
     await _store.setUserVariableValues(id, values);
     _pool.invalidate(id);
+    _lxPool.invalidate(id);
   }
 
   static OnlineSourceMeta _metaOf(String sourceId) {
@@ -93,6 +142,9 @@ class OnlineService {
     List<Object?> args,
   ) async {
     final meta = _metaOf(sourceId);
+    if (meta.isLx) {
+      throw OnlineException('落雪源「${meta.platform}」只负责播放解析，没有曲库功能');
+    }
     final runtime = await _pool.obtain(meta, () => _store.readCode(meta.id));
     return runtime.call(method, args);
   }
@@ -257,6 +309,17 @@ class OnlineService {
     }
     final online = OnlineSong.fromSongFile(song);
     if (online == null) throw const OnlineException('在线歌曲数据不完整');
+    // 落雪源优先解析：按歌曲来源平台推断 lx 平台 key，
+    // 逐个试已启用且声明了该平台的落雪源；全失败再回退
+    // 曲库插件自身 getMediaSource。日志记解析走了哪条路，
+    // 不记 URL 本身。
+    final lxUrl = await _resolveViaLx(song, online);
+    if (lxUrl != null) {
+      song.onlineUrl = lxUrl;
+      song.onlineHeaders = null;
+      song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
+      return (url: lxUrl, headers: null);
+    }
     final raw = await _call(song.sourceId!, 'getMediaSource', [
       online.raw,
       'standard',
@@ -275,10 +338,71 @@ class OnlineService {
       };
       if (headers.isEmpty) headers = null;
     }
+    AppLog.info('online resolve via musicfree source=${song.sourceName ?? ''}');
     song.onlineUrl = url;
     song.onlineHeaders = headers;
     song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
     return (url: url, headers: headers);
+  }
+
+  /// 落雪解析：成功返回校验过的 http(s) URL，推断不出平台/
+  /// 无匹配落雪源/全部失败返回 null（调用方回退曲库插件）。
+  static Future<String?> _resolveViaLx(SongFile song, OnlineSong online) async {
+    final lxPlatform = inferLxPlatform(
+      sourceName: song.sourceName ?? online.sourceName,
+      raw: online.raw,
+    );
+    if (lxPlatform == null) return null;
+    final candidates = enabledLxSources
+        .where((s) => s.lxSources.containsKey(lxPlatform))
+        .toList();
+    if (candidates.isEmpty) return null;
+    final musicInfo = buildLxMusicInfo(
+      lxPlatform: lxPlatform,
+      onlineId: online.onlineId,
+      title: online.title,
+      artist: online.artist,
+      album: online.album,
+      artworkUrl: online.artworkUrl,
+      durationMs: online.durationMs,
+      raw: online.raw,
+    );
+    for (final meta in candidates) {
+      final quality = pickLxQuality(meta.lxSources[lxPlatform] ?? const []);
+      try {
+        final runtime = await _lxPool.obtain(
+          meta,
+          () => _store.readCode(meta.id),
+        );
+        final result = await runtime.callMusicUrl(
+          source: lxPlatform,
+          quality: quality,
+          musicInfo: musicInfo,
+        );
+        // 协议返回 URL 字符串；少数脚本包一层 {url}，一并认，
+        // 但最终都过同一道 http(s)/长度校验。
+        final url = validateLxMusicUrl(result is Map ? result['url'] : result);
+        if (url == null) {
+          AppLog.warn(
+            'online resolve lx invalid url source=${meta.platform} '
+            'lxPlatform=$lxPlatform',
+          );
+          continue;
+        }
+        AppLog.info(
+          'online resolve via lx source=${meta.platform} '
+          'lxPlatform=$lxPlatform quality=$quality',
+        );
+        return url;
+      } catch (e) {
+        AppLog.warn(
+          'online resolve lx failed source=${meta.platform} '
+          'lxPlatform=$lxPlatform',
+          e,
+        );
+      }
+    }
+    return null;
   }
 
   /// 在线歌词：插件 getLyric 的 rawLrc + translation，
@@ -319,11 +443,17 @@ class OnlineService {
     if (detected == null) {
       throw const OnlineException('没识别出歌单链接，请粘贴完整的歌单分享链接');
     }
-    final candidates = enabledSources
+    final candidates = enabledLibrarySources
         .where((s) => s.has(SourceCapability.importSheet))
         .toList();
     if (candidates.isEmpty) {
-      throw OnlineException('还没有可解析歌单链接的音源插件，请先在设置里导入音源插件');
+      if (enabledLxSources.isNotEmpty) {
+        throw const OnlineException(
+          '落雪源只负责播放解析，不能解析歌单链接；'
+          '请再导入支持歌单导入的曲库型音源插件',
+        );
+      }
+      throw const OnlineException('还没有可解析歌单链接的音源插件，请先在设置里导入音源插件');
     }
     final matched = candidates
         .where((s) => detected.platform.matchesPluginName(s.platform))
