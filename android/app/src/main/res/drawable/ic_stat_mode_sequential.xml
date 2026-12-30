@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 通知栏操作图标：矢量 24dp，与系统上一首/暂停/下一首同尺寸。
-     此前用 96x96 PNG 放 drawable/（mdpi 桶），系统按 96dp 显示而巨大被裁。 -->
+     此前用 96x96 PNG 放 drawable/（mdpi 桶），系统按 96dp 显示而巨大被裁。
+     顺序图标用疏三线：无圆点，线加粗、间距拉开，小尺寸下不糊。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24"
     android:tint="#FFFFFF">
     <path android:fillColor="@android:color/white"
-        android:pathData="M3,13h2v-2H3v2zm0,4h2v-2H3v2zm0,-8h2V7H3v2zm4,4h14v-2H7v2zm0,4h14v-2H7v2zM7,7v2h14V7H7z"/>
+        android:pathData="M5.2,5H18.8A1.2,1.2 0,0 1,20 6.2A1.2,1.2 0,0 1,18.8 7.4H5.2A1.2,1.2 0,0 1,4 6.2A1.2,1.2 0,0 1,5.2 5ZM5.2,10.8H18.8A1.2,1.2 0,0 1,20 12A1.2,1.2 0,0 1,18.8 13.2H5.2A1.2,1.2 0,0 1,4 12A1.2,1.2 0,0 1,5.2 10.8ZM5.2,16.6H18.8A1.2,1.2 0,0 1,20 17.8A1.2,1.2 0,0 1,18.8 19H5.2A1.2,1.2 0,0 1,4 17.8A1.2,1.2 0,0 1,5.2 16.6Z"/>
 </vector>
