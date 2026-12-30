@@ -95,7 +95,7 @@ const String lxShimJs = r'''
     if (node.tag !== 0x02 || node.length === 0) throw new Error('RSA 公钥格式不正确');
     var slice = bytes.slice(node.start, node.start + node.length);
     while (slice.length > 1 && slice[0] === 0) slice.shift();
-    return { value: BigInt('0x' + (internal.bytesToHex(slice) || '0')), byteLength: slice.length };
+    return { value: internal.BN.fromBytes(slice), byteLength: slice.length };
   }
   function parseRsaPublicKey(pem) {
     var base64 = String(pem || '')
@@ -127,7 +127,7 @@ const String lxShimJs = r'''
     var exponentNode = derRead(der, modulusNode.next);
     var modulus = derInteger(der, modulusNode);
     var exponent = derInteger(der, exponentNode);
-    if (modulus.value <= 0n || exponent.value <= 0n) {
+    if (modulus.value.s <= 0 || exponent.value.s <= 0) {
       throw new Error('RSA 公钥格式不正确');
     }
     return { modulus: modulus.value, exponent: exponent.value, byteLength: modulus.byteLength };
@@ -140,17 +140,10 @@ const String lxShimJs = r'''
     }
     // RSA_NO_PADDING 左填充零到模数字节数（1024 位即 128）。
     var padded = new Array(key.byteLength - data.length).fill(0).concat(data);
-    var message = BigInt('0x' + (internal.bytesToHex(padded) || '0'));
-    if (message >= key.modulus) throw new Error('RSA 待加密数据不小于模数');
-    var result = 1n;
-    var base = message % key.modulus;
-    var exp = key.exponent;
-    while (exp > 0n) {
-      if (exp & 1n) result = (result * base) % key.modulus;
-      exp >>= 1n;
-      base = (base * base) % key.modulus;
-    }
-    var hex = result.toString(16);
+    var message = internal.BN.fromBytes(padded);
+    if (internal.BN.cmp(message, key.modulus) >= 0) throw new Error('RSA 待加密数据不小于模数');
+    var result = internal.BN.modPow(message, key.exponent, key.modulus);
+    var hex = internal.BN.toString(result, 16);
     if (hex.length % 2) hex = '0' + hex;
     var out = internal.hexToBytes(hex);
     while (out.length < key.byteLength) out.unshift(0);

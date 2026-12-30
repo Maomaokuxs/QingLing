@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:song_dedup/services/online/js_shims.dart';
+import 'package:song_dedup/services/online/lx_shims.dart';
 import 'package:song_dedup/services/online/lx_source.dart';
 import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/plugin_host.dart';
@@ -403,6 +405,18 @@ void main() {
       expect(asciiEscapeJs('abc123'), 'abc123');
       final out = asciiEscapeJs('𝄞');
       expect(out, r'\ud834\udd1e');
+    });
+  });
+
+  group('垫片 QuickJS 兼容', () {
+    test('垫片不用 BigInt（设备 QuickJS 未编 BIGNUM）', () {
+      // flutter_js_runtime 的 QuickJS 2020-11-08 无
+      // CONFIG_BIGNUM：0n 字面量直接 SyntaxError，
+      // 星海导入曾卡在垫片第 373 行。
+      for (final shim in [musicFreeShimJs, lxShimJs]) {
+        expect(shim.contains('BigInt('), isFalse);
+        expect(RegExp(r'[0-9]n[^a-zA-Z0-9_]').hasMatch(shim), isFalse);
+      }
     });
   });
 }

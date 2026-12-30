@@ -362,30 +362,255 @@ const String musicFreeShimJs = r'''
   dayjsModule.unix = function (s) { return dayjsModule(s * 1000); };
   dayjsModule.extend = function () {};
 
-  // ---------- big-integer（BigInt 包装子集） ----------
+  // ---------- 纯 JS 大整数 ----------
+  // flutter_js_runtime 的 QuickJS(2020-11-08) 没编
+  // CONFIG_BIGNUM/libbf：大整数字面量直接
+  // SyntaxError: invalid number literal，大整数构造也不
+  // 存在（星海导入卡在垫片第 373 行就是这个）。
+  // big-integer 模块与落雪 RSA 都改用这份纯 JS 实现：
+  // 符号 + 2^26 进制小端肢，乘积 <2^52 在 double
+  // 精确整数范围内；除法逐位长除，RSA 公钥指数小
+  // （通常 65537）模幂足够快。
+  var BN_BASE = 67108864; // 2^26
+  function bnNorm(sign, limbs) {
+    var n = limbs.length;
+    while (n > 0 && limbs[n - 1] === 0) n--;
+    limbs.length = n;
+    return { s: n === 0 ? 0 : (sign < 0 ? -1 : 1), a: limbs };
+  }
+  function bnZero() { return { s: 0, a: [] }; }
+  function bnFromNumber(v) {
+    if (!isFinite(v)) throw new Error('大整数数值不正确');
+    v = Math.trunc(v);
+    var sign = v < 0 ? -1 : 1;
+    v = Math.abs(v);
+    var limbs = [];
+    while (v > 0) { limbs.push(v % BN_BASE); v = Math.floor(v / BN_BASE); }
+    return bnNorm(sign, limbs);
+  }
+  function bnFromString(str) {
+    var t = String(str).trim();
+    var sign = 1;
+    if (t.charAt(0) === '-') { sign = -1; t = t.slice(1); }
+    else if (t.charAt(0) === '+') t = t.slice(1);
+    var radix = 10;
+    if (/^0[xX]/.test(t)) { radix = 16; t = t.slice(2); }
+    else if (/^0[bB]/.test(t)) { radix = 2; t = t.slice(2); }
+    else if (/^0[oO]/.test(t)) { radix = 8; t = t.slice(2); }
+    if (t === '') throw new Error('大整数格式不正确');
+    var result = bnZero();
+    for (var i = 0; i < t.length; i++) {
+      var d = parseInt(t.charAt(i), 16);
+      if (isNaN(d) || d >= radix) throw new Error('大整数格式不正确');
+      result = bnAddSmall(bnMulSmall(result, radix), d);
+    }
+    if (result.s !== 0) result.s = sign;
+    return result;
+  }
+  function bnFromBytes(bytes) {
+    var result = bnZero();
+    for (var i = 0; i < bytes.length; i++) {
+      result = bnAddSmall(bnMulSmall(result, 256), bytes[i] & 255);
+    }
+    return result;
+  }
+  function bnMulSmall(x, m) {
+    if (x.s === 0 || m === 0) return bnZero();
+    var limbs = [], carry = 0;
+    for (var i = 0; i < x.a.length; i++) {
+      var cur = x.a[i] * m + carry;
+      limbs.push(cur % BN_BASE);
+      carry = Math.floor(cur / BN_BASE);
+    }
+    while (carry > 0) { limbs.push(carry % BN_BASE); carry = Math.floor(carry / BN_BASE); }
+    return bnNorm(x.s, limbs);
+  }
+  function bnAddSmall(x, d) {
+    if (d === 0) return bnNorm(x.s, x.a.slice());
+    if (x.s === 0) return bnFromNumber(d);
+    var limbs = x.a.slice(), carry = d, i = 0;
+    while (carry > 0) {
+      var cur = (limbs[i] || 0) + carry;
+      limbs[i] = cur % BN_BASE;
+      carry = Math.floor(cur / BN_BASE);
+      i++;
+    }
+    return bnNorm(x.s, limbs);
+  }
+  function bnCmpAbs(x, y) {
+    if (x.a.length !== y.a.length) return x.a.length < y.a.length ? -1 : 1;
+    for (var i = x.a.length - 1; i >= 0; i--) {
+      if (x.a[i] !== y.a[i]) return x.a[i] < y.a[i] ? -1 : 1;
+    }
+    return 0;
+  }
+  function bnCmp(x, y) {
+    if (x.s !== y.s) return x.s < y.s ? -1 : 1;
+    if (x.s === 0) return 0;
+    var c = bnCmpAbs(x, y);
+    return x.s > 0 ? c : -c;
+  }
+  function bnAddAbs(x, y, sign) {
+    var limbs = [], carry = 0, n = Math.max(x.a.length, y.a.length);
+    for (var i = 0; i < n; i++) {
+      var cur = (x.a[i] || 0) + (y.a[i] || 0) + carry;
+      limbs.push(cur % BN_BASE);
+      carry = Math.floor(cur / BN_BASE);
+    }
+    if (carry) limbs.push(carry);
+    return bnNorm(sign, limbs);
+  }
+  function bnSubAbs(x, y, sign) { // |x| >= |y|
+    var limbs = [], borrow = 0;
+    for (var i = 0; i < x.a.length; i++) {
+      var cur = x.a[i] - (y.a[i] || 0) - borrow;
+      if (cur < 0) { cur += BN_BASE; borrow = 1; } else borrow = 0;
+      limbs.push(cur);
+    }
+    return bnNorm(sign, limbs);
+  }
+  function bnAdd(x, y) {
+    if (x.s === 0) return bnNorm(y.s, y.a.slice());
+    if (y.s === 0) return bnNorm(x.s, x.a.slice());
+    if (x.s === y.s) return bnAddAbs(x, y, x.s);
+    var c = bnCmpAbs(x, y);
+    if (c === 0) return bnZero();
+    return c > 0 ? bnSubAbs(x, y, x.s) : bnSubAbs(y, x, y.s);
+  }
+  function bnNeg(x) { return { s: -x.s, a: x.a.slice() }; }
+  function bnSub(x, y) { return bnAdd(x, bnNeg(y)); }
+  function bnMul(x, y) {
+    if (x.s === 0 || y.s === 0) return bnZero();
+    var limbs = new Array(x.a.length + y.a.length).fill(0);
+    for (var i = 0; i < x.a.length; i++) {
+      var carry = 0;
+      for (var j = 0; j < y.a.length; j++) {
+        var cur = limbs[i + j] + x.a[i] * y.a[j] + carry;
+        limbs[i + j] = cur % BN_BASE;
+        carry = Math.floor(cur / BN_BASE);
+      }
+      var k = i + y.a.length;
+      while (carry > 0) {
+        var c2 = limbs[k] + carry;
+        limbs[k] = c2 % BN_BASE;
+        carry = Math.floor(c2 / BN_BASE);
+        k++;
+      }
+    }
+    return bnNorm(x.s * y.s, limbs);
+  }
+  function bnBitLen(x) {
+    if (x.s === 0) return 0;
+    var top = x.a[x.a.length - 1], bits = 0;
+    while (top > 0) { bits++; top = Math.floor(top / 2); }
+    return (x.a.length - 1) * 26 + bits;
+  }
+  function bnTestBit(x, i) {
+    var limb = Math.floor(i / 26);
+    if (limb >= x.a.length) return 0;
+    return Math.floor(x.a[limb] / Math.pow(2, i % 26)) % 2;
+  }
+  function bnShl1(x) { // |x| 左移一位，符号保留
+    if (x.s === 0) return bnZero();
+    var limbs = [], carry = 0;
+    for (var i = 0; i < x.a.length; i++) {
+      var cur = x.a[i] * 2 + carry;
+      limbs.push(cur % BN_BASE);
+      carry = Math.floor(cur / BN_BASE);
+    }
+    if (carry) limbs.push(carry);
+    return bnNorm(x.s, limbs);
+  }
+  function bnDivModAbs(x, y) { // y 非零，返回 [商, 余] 均为非负
+    if (bnCmpAbs(x, y) < 0) return [bnZero(), bnNorm(1, x.a.slice())];
+    var q = bnZero(), r = bnZero();
+    for (var i = bnBitLen(x) - 1; i >= 0; i--) {
+      r = bnShl1(r);
+      if (bnTestBit(x, i)) r = bnAddSmall(r, 1);
+      q = bnShl1(q);
+      if (bnCmpAbs(r, y) >= 0) {
+        r = bnSubAbs(r, y, 1);
+        q = bnAddSmall(q, 1);
+      }
+    }
+    return [q, r];
+  }
+  function bnDivMod(x, y) {
+    if (y.s === 0) throw new Error('大整数除以零');
+    var dm = bnDivModAbs(bnNorm(1, x.a.slice()), bnNorm(1, y.a.slice()));
+    var q = dm[0], r = dm[1];
+    if (q.s !== 0) q.s = x.s * y.s;
+    if (r.s !== 0) r.s = x.s; // 与 BigInt % 同号（被除数符号）
+    return [q, r];
+  }
+  function bnToString(x, radix) {
+    radix = radix || 10;
+    if (x.s === 0) return '0';
+    var digits = '0123456789abcdefghijklmnopqrstuvwxyz';
+    var cur = bnNorm(1, x.a.slice()), out = '';
+    var divisor = bnFromNumber(radix);
+    while (cur.s !== 0) {
+      var dm = bnDivModAbs(cur, divisor);
+      out = digits.charAt(dm[1].a[0] || 0) + out;
+      cur = dm[0];
+    }
+    return (x.s < 0 ? '-' : '') + out;
+  }
+  function bnToNumber(x) { return Number(bnToString(x, 10)); }
+  function bnModPow(base, exp, mod) {
+    if (mod.s <= 0) throw new Error('模数不正确');
+    var result = bnFromNumber(1);
+    var b = bnDivMod(base, mod)[1];
+    if (b.s < 0) b = bnAdd(b, mod);
+    var bits = bnBitLen(exp);
+    for (var i = bits - 1; i >= 0; i--) {
+      result = bnDivMod(bnMul(result, result), mod)[1];
+      if (bnTestBit(exp, i)) result = bnDivMod(bnMul(result, b), mod)[1];
+    }
+    return result;
+  }
+  var BN = {
+    fromNumber: bnFromNumber, fromString: bnFromString,
+    fromBytes: bnFromBytes, cmp: bnCmp, add: bnAdd, sub: bnSub,
+    mul: bnMul, divMod: bnDivMod, neg: bnNeg,
+    toString: bnToString, toNumber: bnToNumber, modPow: bnModPow,
+    zero: bnZero, one: function () { return bnFromNumber(1); }
+  };
+
+  // ---------- big-integer（纯 JS 大整数包装子集） ----------
   function bigIntModule(value) {
     var v;
     if (value && value._isBigInt) v = value._v;
-    else if (typeof value === 'bigint') v = value;
-    else if (typeof value === 'number') v = BigInt(Math.trunc(value));
-    else v = BigInt(String(value === undefined ? 0 : value).trim() || '0');
+    else if (value && typeof value === 'object' && Array.isArray(value.a)) v = value;
+    else if (typeof value === 'number') v = bnFromNumber(value);
+    else v = bnFromString(String(value === undefined ? 0 : value).trim() || '0');
     function wrap(x) { return bigIntModule(x); }
     return {
       _isBigInt: true, _v: v,
-      toString: function (radix) { return v.toString(radix || 10); },
-      valueOf: function () { return v; },
-      toJSNumber: function () { return Number(v); },
-      add: function (o) { return wrap(v + bigIntModule(o)._v); },
-      subtract: function (o) { return wrap(v - bigIntModule(o)._v); },
-      multiply: function (o) { return wrap(v * bigIntModule(o)._v); },
-      divide: function (o) { return wrap(v / bigIntModule(o)._v); },
-      mod: function (o) { return wrap(v % bigIntModule(o)._v); },
-      pow: function (o) { return wrap(v ** bigIntModule(o)._v); },
-      compare: function (o) { var x = bigIntModule(o)._v; return v < x ? -1 : v > x ? 1 : 0; },
-      equals: function (o) { return v === bigIntModule(o)._v; },
-      isZero: function () { return v === 0n; },
-      abs: function () { return wrap(v < 0n ? -v : v); },
-      negate: function () { return wrap(-v); }
+      toString: function (radix) { return bnToString(v, radix || 10); },
+      valueOf: function () { return bnToNumber(v); },
+      toJSNumber: function () { return bnToNumber(v); },
+      add: function (o) { return wrap(bnAdd(v, bigIntModule(o)._v)); },
+      subtract: function (o) { return wrap(bnSub(v, bigIntModule(o)._v)); },
+      multiply: function (o) { return wrap(bnMul(v, bigIntModule(o)._v)); },
+      divide: function (o) { return wrap(bnDivMod(v, bigIntModule(o)._v)[0]); },
+      mod: function (o) { return wrap(bnDivMod(v, bigIntModule(o)._v)[1]); },
+      pow: function (o) {
+        var e = bigIntModule(o)._v;
+        if (e.s < 0) throw new Error('大整数负指数不支持');
+        var result = bnFromNumber(1), base = v;
+        var bits = bnBitLen(e);
+        for (var i = bits - 1; i >= 0; i--) {
+          result = bnMul(result, result);
+          if (bnTestBit(e, i)) result = bnMul(result, base);
+        }
+        return wrap(result);
+      },
+      compare: function (o) { return bnCmp(v, bigIntModule(o)._v); },
+      equals: function (o) { return bnCmp(v, bigIntModule(o)._v) === 0; },
+      isZero: function () { return v.s === 0; },
+      abs: function () { return wrap(bnNorm(1, v.a.slice())); },
+      negate: function () { return wrap(bnNeg(v)); }
     };
   }
   bigIntModule.zero = bigIntModule(0);
@@ -1037,7 +1262,8 @@ const String musicFreeShimJs = r'''
     qsStringify: qsStringify,
     md5Bytes: md5Bytes,
     aesKeyExpand: aesKeyExpand,
-    aesBlock: aesBlock
+    aesBlock: aesBlock,
+    BN: BN
   };
 
   g.__ql_call = async function (name, argsJson) {
