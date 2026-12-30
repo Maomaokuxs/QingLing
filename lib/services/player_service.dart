@@ -260,11 +260,27 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// （ready）或用户改点别的歌后清除/更换。
   String? _userTappedPath;
 
-  /// 当前曲播放失败状态（停在该曲时常驻显示
-  /// 「播放失败」，不只一闪提示）：值为失败曲 path，
-  /// 播起来/改点别的歌即清除。
+  /// 当前曲播放失败的内部标记：值为失败曲 path，播起来/
+  /// 改点别的歌即清除。失败呈现走原有提示，不进底栏副标题。
   String? _failedPath;
-  bool get currentFailed => _failedPath != null && current?.path == _failedPath;
+
+  /// 前台解析/换源进行中计数：点播起播、跳播、恢复播放、
+  /// 直链失败换源都算；后台预取后面歌曲不算，免得正常
+  /// 播放时底栏进度条无故变波浪。界面据此把简约播放器
+  /// 进度条切成波浪流动，成功/失败都恢复直条。
+  int _foregroundResolving = 0;
+  bool get resolving => _foregroundResolving > 0;
+
+  Future<T> _trackResolving<T>(Future<T> Function() run) async {
+    _foregroundResolving++;
+    notifyListeners();
+    try {
+      return await run();
+    } finally {
+      _foregroundResolving--;
+      notifyListeners();
+    }
+  }
 
   /// 自动续播连续失败首数：失败跳下一首找能播的，但
   /// 连跳封顶，免得整队快速刷完、提示被逐首刷掉。
@@ -837,7 +853,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       reResolves: state.reResolves,
       handling: true,
     );
-    unawaited(_retryAfterSourceError(song, failedUrl));
+    unawaited(_trackResolving(() => _retryAfterSourceError(song, failedUrl)));
   }
 
   Future<void> _retryAfterSourceError(SongFile song, String failedUrl) async {
@@ -1025,7 +1041,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   /// 自动切到未解析在线歌时补解析续播；失败跳下一首。
   Future<void> _resolveCurrentAndPlay(int i) async {
-    final ok = await _resolveAndSwap(i);
+    final ok = await _trackResolving(() => _resolveAndSwap(i));
     if (_index != i) return;
     if (!ok) {
       // 自动切过来的歌解析失败：统一收尾，连跳封顶。
@@ -1068,7 +1084,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       // 起播的在线歌先解析直链再设源，不让用户先听占位静音；
       // 其余在线歌占位 + 预取，整队不逐首等解析。
       if (current!.isOnline && !_isResolved(current!)) {
-        await OnlineService.resolveMedia(current!);
+        await _trackResolving(() => OnlineService.resolveMedia(current!));
       }
       // 先关/开随机再设源：上一队列的随机序不能带进新队列，
       // 顺序模式下队列就是列表原序、下一首即列表下一首。
@@ -1298,7 +1314,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 在线歌插入前先解析，解析失败直接抛给界面提示，不进队列。
     if (song.isOnline && !_isResolved(song)) {
       try {
-        await OnlineService.resolveMedia(song);
+        await _trackResolving(() => OnlineService.resolveMedia(song));
       } catch (_) {
         if (_userTappedPath == song.path) _userTappedPath = null;
         rethrow;
@@ -1340,7 +1356,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       // 跳到未解析的在线歌：先解析换源再 seek；失败走
       // 统一收尾（点播停曲，自动连跳封顶），不递归刷队。
       if (_queue[i].isOnline && !_isResolved(_queue[i])) {
-        final ok = await _resolveAndSwap(i);
+        final ok = await _trackResolving(() => _resolveAndSwap(i));
         if (!ok) {
           await _handleTrackFailure(i, _queue[i], message: '这首歌暂时无法播放');
           return;
@@ -1462,7 +1478,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       // 保住恢复进度再播；解析失败停在暂停态不崩。
       if (current!.isOnline && !_isResolved(current!)) {
         final pos = _player.position;
-        final ok = await _resolveAndSwap(_index);
+        final ok = await _trackResolving(() => _resolveAndSwap(_index));
         if (!ok) {
           _failedPath = current!.path;
           _notifyPlaybackError('这首歌暂时无法播放');
@@ -1491,7 +1507,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final song = current;
     if (song != null && song.isOnline && !_isResolved(song)) {
       final pos = _player.position;
-      final ok = await _resolveAndSwap(_index);
+      final ok = await _trackResolving(() => _resolveAndSwap(_index));
       if (!ok) {
         _intendedPlaying = false;
         _failedPath = song.path;

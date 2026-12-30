@@ -269,4 +269,36 @@ void main() {
     expect(capsule().left, closeTo(itemW * 2, 0.01));
     expect(capsule().top, 7);
   });
+
+  testWidgets('换源中进度条变波浪，结束恢复直条且副标题无失败字样', (tester) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Widget row(bool resolving) => _wrap(
+      QDockPlayRow(
+        song: _song(),
+        playing: false,
+        resolving: resolving,
+        progress: 0.42,
+        onOpen: () {},
+        onPrevious: () {},
+        onToggle: () {},
+        onNext: () {},
+        onQueue: () {},
+      ),
+    );
+    await tester.pumpWidget(row(true));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const ValueKey('q-dock-wave')), findsOneWidget);
+    expect(find.byKey(const ValueKey('q-dock-progress-fill')), findsNothing);
+    expect(find.text('正在换源…'), findsOneWidget);
+    expect(find.textContaining('播放失败'), findsNothing);
+    // 换源结束（成功或失败）：停波浪回直条，副标题恢复原样。
+    await tester.pumpWidget(row(false));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('q-dock-wave')), findsNothing);
+    expect(find.byKey(const ValueKey('q-dock-progress-fill')), findsOneWidget);
+    expect(find.text('ANU · FLAC'), findsOneWidget);
+    expect(find.textContaining('播放失败'), findsNothing);
+  });
 }

@@ -4209,7 +4209,7 @@ class QMiniPlayer extends StatelessWidget {
         return QDockPlayRow(
           song: song,
           playing: song != null && player.playing,
-          failed: player.currentFailed,
+          resolving: player.resolving,
           progress: frac,
           onOpen: () => _pushPlayer(context, coordinator),
           onPrevious: song == null ? null : player.skipToPrevious,
@@ -4230,7 +4230,7 @@ class QDockPlayRow extends StatefulWidget {
     super.key,
     required this.song,
     required this.playing,
-    this.failed = false,
+    this.resolving = false,
     required this.progress,
     required this.onOpen,
     required this.onPrevious,
@@ -4244,9 +4244,10 @@ class QDockPlayRow extends StatefulWidget {
   final SongFile? song;
   final bool playing;
 
-  /// 当前曲播放失败：副标题常驻「播放失败」，
-  /// 直到播起来或改点别的歌，不只一闪提示。
-  final bool failed;
+  /// 前台解析/换源中：胶囊进度条变整条波浪流动，
+  /// 副标题显示「正在换源…」；成功恢复直条进度，
+  /// 失败停波浪、副标题恢复原样，失败只走原有提示。
+  final bool resolving;
 
   /// 播放进度 0~1。
   final double progress;
@@ -4263,10 +4264,34 @@ class QDockPlayRow extends StatefulWidget {
   State<QDockPlayRow> createState() => _QDockPlayRowState();
 }
 
-class _QDockPlayRowState extends State<QDockPlayRow> {
+class _QDockPlayRowState extends State<QDockPlayRow>
+    with SingleTickerProviderStateMixin {
+  /// 波浪流动相位：只在解析/换源中转动，停下不耗电。
+  late final AnimationController _wave = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.resolving) _wave.repeat();
+  }
+
+  @override
+  void didUpdateWidget(QDockPlayRow old) {
+    super.didUpdateWidget(old);
+    if (widget.resolving && !_wave.isAnimating) {
+      _wave.repeat();
+    } else if (!widget.resolving && _wave.isAnimating) {
+      _wave.stop();
+    }
+  }
+
   double _dx = 0;
   @override
   void dispose() {
+    _wave.dispose();
     _cancelLaunchHold();
     super.dispose();
   }
@@ -4378,8 +4403,9 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
     final s = song;
     final subtitle = s == null
         ? '选择一首歌曲开始播放'
+        : widget.resolving
+        ? '正在换源…'
         : [
-            if (widget.failed) '播放失败',
             if (s.artist.isNotEmpty) s.artist,
             if (s.extension.isNotEmpty) s.extension.toUpperCase(),
           ].join(' · ');
@@ -4439,8 +4465,8 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: widget.failed ? t.danger : t.muted,
-                          fontWeight: widget.failed
+                          color: widget.resolving ? t.primary : t.muted,
+                          fontWeight: widget.resolving
                               ? FontWeight.w800
                               : FontWeight.normal,
                         ),
@@ -4509,34 +4535,57 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
           ),
           // 胶囊分割条即进度条：两头半圆粗线，浅灰轨道 +
           // 高亮填充按播放比例；无播放时 progress=0 为空槽。
+          // 解析/换源中整条变高亮波浪流动（样式 A），不显
+          // 已播比例；成功压平回直条，失败停波浪回直条。
           SizedBox(
             key: const ValueKey('q-dock-divider'),
             height: QTokens.dockDividerHeight,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18),
               child: Center(
-                child: LayoutBuilder(
-                  builder: (context, constraints) => Stack(
-                    children: [
-                      Container(
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: t.text.withValues(alpha: t.dark ? 0.16 : 0.12),
-                          borderRadius: BorderRadius.circular(999),
+                child: widget.resolving
+                    ? LayoutBuilder(
+                        builder: (context, constraints) => AnimatedBuilder(
+                          animation: _wave,
+                          builder: (context, _) => CustomPaint(
+                            key: const ValueKey('q-dock-wave'),
+                            size: Size(
+                              constraints.maxWidth,
+                              QTokens.dockDividerHeight,
+                            ),
+                            painter: _WaveProgressPainter(
+                              color: t.primary,
+                              phase: _wave.value,
+                            ),
+                          ),
+                        ),
+                      )
+                    : LayoutBuilder(
+                        builder: (context, constraints) => Stack(
+                          children: [
+                            Container(
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: t.text.withValues(
+                                  alpha: t.dark ? 0.16 : 0.12,
+                                ),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            Container(
+                              key: const ValueKey('q-dock-progress-fill'),
+                              height: 4,
+                              width:
+                                  constraints.maxWidth *
+                                  progress.clamp(0.0, 1.0),
+                              decoration: BoxDecoration(
+                                color: t.primary,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      Container(
-                        key: const ValueKey('q-dock-progress-fill'),
-                        height: 4,
-                        width: constraints.maxWidth * progress.clamp(0.0, 1.0),
-                        decoration: BoxDecoration(
-                          color: t.primary,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ),
             ),
           ),
@@ -4557,6 +4606,46 @@ class _QDockPlayRowState extends State<QDockPlayRow> {
       ),
     );
   }
+}
+
+/// 换源波浪进度条（样式 A 整条波浪流动）：整条约
+/// [peaks] 个波峰，比加密版 mock 的约 9 个再密一档；
+/// 振幅压在分割带高度内，线宽 3 不糊成锯齿。相位
+/// 0~1 对应波形右移一个波长，循环无缝。
+class _WaveProgressPainter extends CustomPainter {
+  const _WaveProgressPainter({required this.color, required this.phase});
+
+  final Color color;
+  final double phase;
+
+  static const peaks = 14;
+  static const amplitude = 2.3;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    final wavelength = size.width / peaks;
+    final path = Path();
+    for (var x = 0.0; x <= size.width; x += 2) {
+      final y =
+          size.height / 2 +
+          math.sin((x / wavelength - phase) * 2 * math.pi) * amplitude;
+      if (x == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_WaveProgressPainter old) =>
+      old.phase != phase || old.color != color;
 }
 
 /// 全屏播放页（mock player-lyrics.html A 款）：
