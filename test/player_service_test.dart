@@ -130,4 +130,49 @@ void main() {
       expect(PlayerService.insertAfterCurrentTarget(current: 4, length: 5), 5);
     });
   });
+
+  group('顺序播放按列表顺序', () {
+    test('下一首即列表下一首，末尾停住，列表循环回头', () {
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.sequential,
+          current: 2,
+          length: 30,
+        ),
+        3,
+      );
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.sequential,
+          current: 29,
+          length: 30,
+        ),
+        isNull,
+      );
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.repeatAll,
+          current: 29,
+          length: 30,
+        ),
+        0,
+      );
+      expect(
+        PlayerService.sequentialPrevIndex(
+          mode: PlayMode.sequential,
+          current: 2,
+          length: 30,
+        ),
+        1,
+      );
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.shuffle,
+          current: 2,
+          length: 30,
+        ),
+        isNull,
+      );
+    });
+  });
 }

@@ -501,7 +501,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           .timeout(
             const Duration(seconds: 8),
             onTimeout: () {
-              AppLog.event('player', 'restore_timeout'); return null;
+              AppLog.event('player', 'restore_timeout');
+              return null;
             },
           );
       await _applyMode();
@@ -817,11 +818,24 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       if (current!.isOnline && !_isResolved(current!)) {
         await OnlineService.resolveMedia(current!);
       }
+      // 先关/开随机再设源：上一队列的随机序不能带进新队列，
+      // 顺序模式下队列就是列表原序、下一首即列表下一首。
+      await _applyMode();
       await _player.setAudioSources([
         for (final s in songs) _sourceOf(s),
       ], initialIndex: _index);
       _prefetchOnline(_index);
       await _applyMode();
+      AppLog.event(
+        'player',
+        'queue_build',
+        fields: {
+          'count': songs.length,
+          'start': _index,
+          'mode': _mode.name,
+          'online': songs.where((e) => e.isOnline).length,
+        },
+      );
       _applyLoudnessForCurrent();
       notifyListeners();
       AppLog.info(
@@ -833,6 +847,35 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       AppLog.warn('player playQueue failed', e);
       rethrow;
     }
+  }
+
+  /// 顺序类模式的下一首索引：严格按队列（即列表）顺序，
+  /// 不受引擎随机序残留影响；末尾顺序停住返回 null，
+  /// 列表循环回第一首。随机/单曲返回 null 走引擎。
+  static int? sequentialNextIndex({
+    required PlayMode mode,
+    required int current,
+    required int length,
+  }) {
+    if (length <= 0 || current < 0) return null;
+    return switch (mode) {
+      PlayMode.sequential => current + 1 < length ? current + 1 : null,
+      PlayMode.repeatAll => (current + 1) % length,
+      _ => null,
+    };
+  }
+
+  static int? sequentialPrevIndex({
+    required PlayMode mode,
+    required int current,
+    required int length,
+  }) {
+    if (length <= 0 || current < 0) return null;
+    return switch (mode) {
+      PlayMode.sequential => current - 1 >= 0 ? current - 1 : null,
+      PlayMode.repeatAll => (current - 1 + length) % length,
+      _ => null,
+    };
   }
 
   /// 模式→just_audio 循环方式。顺序/随机播到队列末尾停住，
@@ -1194,10 +1237,34 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   }
 
   @override
-  Future<void> skipToNext() => _player.seekToNext();
+  Future<void> skipToNext() async {
+    final next = sequentialNextIndex(
+      mode: _mode,
+      current: _index,
+      length: _queue.length,
+    );
+    if (next != null) {
+      await jumpTo(next);
+      return;
+    }
+    if (_mode == PlayMode.sequential) return; // 末尾停住
+    await _player.seekToNext();
+  }
 
   @override
-  Future<void> skipToPrevious() => _player.seekToPrevious();
+  Future<void> skipToPrevious() async {
+    final prev = sequentialPrevIndex(
+      mode: _mode,
+      current: _index,
+      length: _queue.length,
+    );
+    if (prev != null) {
+      await jumpTo(prev);
+      return;
+    }
+    if (_mode == PlayMode.sequential) return;
+    await _player.seekToPrevious();
+  }
 
   /// 通知栏右「关闭」：暂停并收起通知栏/前台服务，
   /// 队列与进度保留，回应用点播放可续播（不销毁引擎）。
