@@ -52,7 +52,7 @@ void main() {
     final docs = Directory('${tmp.path}/docs')..createSync(recursive: true);
     File('${docs.path}/export_lists.json').writeAsStringSync('{corrupt');
     final data = await BackupService.buildBackup();
-    (data['settings'] as Map)['keep_best'] = 9;
+    (data['settings'] as Map)['keep_best'] = 3; // 合法值但不同于导入前 2
     data['ignoredGroups'] = ['other'];
     data['exportLists'] = [
       {

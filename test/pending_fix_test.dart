@@ -252,7 +252,11 @@ void main() {
       await tester.tap(find.text('没标签的歌'));
       await tester.pump();
       // 编辑+失效+重扫含真实文件 IO：真实异步与假时钟交替推进
-      for (var i = 0; i < 250 && (c.scanning || !c.pendingFix.isEmpty); i++) {
+      for (
+        var i = 0;
+        i < 250 && (c.scanning || c.mediaTagsChecking || !c.pendingFix.isEmpty);
+        i++
+      ) {
         await tester.runAsync(
           () => Future.delayed(const Duration(milliseconds: 20)),
         );
