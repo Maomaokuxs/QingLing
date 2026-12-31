@@ -38,6 +38,7 @@ class PluginImportOutcome {
     this.error,
     this.replacedFromVersion,
     this.importedVersion,
+    this.skipped = false,
   });
   final String fileName;
   final String? importedName;
@@ -47,7 +48,10 @@ class PluginImportOutcome {
   /// 「已更新 vA → vB」反馈；非替换为 null。
   final String? replacedFromVersion;
   final String? importedVersion;
-  bool get ok => error == null;
+
+  /// 同名替换被用户取消：不算失败，旧插件原样保留。
+  final bool skipped;
+  bool get ok => error == null && !skipped;
   bool get replaced => replacedFromVersion != null;
 
   String get replacedText =>
@@ -55,15 +59,28 @@ class PluginImportOutcome {
       ' → ${importedVersion == null || importedVersion!.isEmpty ? '新版' : 'v$importedVersion'}';
 }
 
+/// 同名替换被取消的内部信号，批量导入据此记为跳过。
+class PluginReplaceCancelled implements Exception {
+  const PluginReplaceCancelled(this.platform);
+  final String platform;
+}
+
 /// 批量导入汇总文案：成功几个、失败哪几个及原因。
 String summarizePluginImports(List<PluginImportOutcome> outcomes) {
   final ok = outcomes.where((e) => e.ok).toList();
-  final bad = outcomes.where((e) => !e.ok).toList();
+  final skipped = outcomes.where((e) => e.skipped).toList();
+  final bad = outcomes.where((e) => !e.ok && !e.skipped).toList();
   final buf = StringBuffer('成功导入 ${ok.length} 个');
   if (ok.isNotEmpty) {
     buf.write(
       '：${ok.map((e) => '${e.importedName ?? e.fileName}'
           '${e.replaced ? '（${e.replacedText}）' : ''}').join('、')}',
+    );
+  }
+  if (skipped.isNotEmpty) {
+    buf.write(
+      '\n已跳过 ${skipped.length} 个（未替换现有插件）：'
+      '${skipped.map((e) => e.importedName ?? e.fileName).join('、')}',
     );
   }
   if (bad.isNotEmpty) {
@@ -244,7 +261,11 @@ class OnlineService {
   /// 探针验证后落盘进索引。失败抛 [OnlineException]，
   /// 不留半成品。本体不内置、不推荐任何具体音源。
   static Future<({OnlineSourceMeta saved, OnlineSourceMeta? replaced})>
-  importPluginFile(String path) async {
+  importPluginFile(
+    String path, {
+    Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
+    confirmReplace,
+  }) async {
     final file = File(path);
     if (!await file.exists()) {
       throw const OnlineException('插件文件不存在');
@@ -298,6 +319,19 @@ class OnlineService {
         probe: probe,
       );
     }
+    // 同名替换先确认：探针已拿到新插件身份、尚未落盘，
+    // 取消则旧插件原样保留、不留半成品。
+    if (confirmReplace != null) {
+      OnlineSourceMeta? existing;
+      for (final m in sources) {
+        if (m.kind == meta.kind && m.platform == meta.platform) {
+          existing = m;
+        }
+      }
+      if (existing != null && !await confirmReplace(existing, meta)) {
+        throw PluginReplaceCancelled(existing.platform);
+      }
+    }
     final result = await _store.save(meta, code);
     final saved = result.saved;
     _pool.invalidate(saved.id);
@@ -326,19 +360,32 @@ class OnlineService {
   /// 批量导入：逐个识别/校验/导入，单个失败不影响其余；
   /// 同名替换口径与单个导入一致（store.save 内处理）。
   static Future<List<PluginImportOutcome>> importPluginFiles(
-    List<String> paths,
-  ) async {
+    List<String> paths, {
+    Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
+    confirmReplace,
+  }) async {
     final outcomes = <PluginImportOutcome>[];
     for (final path in paths) {
       final fileName = path.split('/').last;
       try {
-        final result = await importPluginFile(path);
+        final result = await importPluginFile(
+          path,
+          confirmReplace: confirmReplace,
+        );
         outcomes.add(
           PluginImportOutcome(
             fileName: fileName,
             importedName: result.saved.platform,
             replacedFromVersion: result.replaced?.version,
             importedVersion: result.saved.version,
+          ),
+        );
+      } on PluginReplaceCancelled catch (e) {
+        outcomes.add(
+          PluginImportOutcome(
+            fileName: fileName,
+            importedName: e.platform,
+            skipped: true,
           ),
         );
       } catch (e) {

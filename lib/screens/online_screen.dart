@@ -2192,10 +2192,40 @@ Future<void> importSourcePlugin(BuildContext context) async {
     confirm: '导入',
   );
   if (!ok || !context.mounted) return;
-  final outcomes = await OnlineService.importPluginFiles(paths);
+  final outcomes = await OnlineService.importPluginFiles(
+    paths,
+    // 同名插件替换前逐个确认（新增确认流程，走现有
+    // QDialog，不动菜单样式行为）；取消只跳过该文件。
+    confirmReplace: (existing, incoming) async {
+      if (!context.mounted) return false;
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (c) => QDialog(
+          title: const Text('替换现有插件'),
+          content: Text(
+            '已导入同名插件「${existing.platform}」'
+            '${existing.version.isEmpty ? '' : ' v${existing.version}'}，'
+            '新文件为${incoming.version.isEmpty ? '未标注版本' : ' v${incoming.version}'}。'
+            '\n替换后保留现有启用状态与插件设置，旧文件会被删除。',
+          ),
+          actions: [
+            QButton(
+              label: '不替换',
+              secondary: true,
+              onTap: () => Navigator.pop(c, false),
+            ),
+            QButton(label: '替换', onTap: () => Navigator.pop(c, true)),
+          ],
+        ),
+      );
+      return replace ?? false;
+    },
+  );
   if (!context.mounted) return;
   final summary = summarizePluginImports(outcomes);
-  if (outcomes.length == 1 && outcomes.single.ok) {
+  if (outcomes.length == 1 && outcomes.single.skipped) {
+    qSnack(context, '已取消替换，现有插件保持不变');
+  } else if (outcomes.length == 1 && outcomes.single.ok) {
     final o = outcomes.single;
     qSnack(
       context,
