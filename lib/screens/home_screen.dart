@@ -67,6 +67,11 @@ class _HomeScreenState extends State<HomeScreen> {
   // 调试触发扫描走 SystemChannel 的 startScan 回调（自动化测试用广播）。
   String? _playingPath;
   Timer? _previewTimer;
+  StreamSubscription<void>? _completeSub;
+  StreamSubscription<Duration>? _positionSub;
+
+  /// 试听代次：连点/切换时迟到的播放完成与定时器不串扰。
+  int _previewSeq = 0;
   bool _deleting = false; // 删除防重入（D2）
 
   @override
@@ -82,14 +87,17 @@ class _HomeScreenState extends State<HomeScreen> {
       coordinator.maybeAutoScan();
       _maybeCheckUpdateOnStartup();
     }
-    _player.onPlayerComplete.listen((_) {
-      _playProgress.value = 0;
-      if (mounted) setState(() => _playingPath = null);
+    _completeSub = _player.onPlayerComplete.listen((_) {
+      if (!mounted) return;
       _previewTimer?.cancel();
+      _playProgress.value = 0;
+      setState(() => _playingPath = null);
     });
-    _player.onPositionChanged.listen((pos) {
+    _positionSub = _player.onPositionChanged.listen((pos) {
+      if (!mounted) return;
       var p = pos.inMilliseconds / 10000;
       if (p > 1) p = 1;
+      if (p < 0) p = 0;
       _playProgress.value = p;
     });
     SystemChannel.channel.setMethodCallHandler((call) async {
@@ -105,6 +113,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _previewSeq++;
+    _completeSub?.cancel();
+    _positionSub?.cancel();
     coordinator.removeListener(_onCoordinatorChanged);
     if (widget.coordinator == null) coordinator.dispose();
     _player.dispose();
@@ -115,24 +126,31 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 从头播放（10 秒自动停），供试听/对比试听复用。
   Future<void> _playFromStart(SongFile s) async {
+    final seq = ++_previewSeq;
     await _player.stop();
+    if (seq != _previewSeq) return;
     _previewTimer?.cancel();
     await _player.play(DeviceFileSource(s.path));
+    if (seq != _previewSeq || !mounted) return;
     _playProgress.value = 0;
-    if (mounted) setState(() => _playingPath = s.path);
-    // 10s 自动停止
+    setState(() => _playingPath = s.path);
+    // 10s 自动停止（只停自己这一代，不停后来切换的试听）
     _previewTimer = Timer(const Duration(seconds: 10), () async {
+      if (seq != _previewSeq) return;
       await _player.stop();
+      if (seq != _previewSeq || !mounted) return;
       _playProgress.value = 0;
-      if (mounted) setState(() => _playingPath = null);
+      setState(() => _playingPath = null);
     });
   }
 
   Future<void> _stopPreview() async {
+    _previewSeq++;
     _previewTimer?.cancel();
     await _player.stop();
+    if (!mounted) return;
     _playProgress.value = 0;
-    if (mounted) setState(() => _playingPath = null);
+    setState(() => _playingPath = null);
   }
 
   Future<void> _togglePreview(SongFile s) async {
@@ -480,8 +498,9 @@ class _HomeScreenState extends State<HomeScreen> {
     // 删除清单先行保存并验证（D7）：存不下就中止，一个都不删。
     final ExportList pending;
     try {
-      pending =
-          await ExportListService.savePendingDelete(snapshot.values.toList());
+      pending = await ExportListService.savePendingDelete(
+        snapshot.values.toList(),
+      );
     } catch (e) {
       AppLog.warn('home pending delete list failed', e);
       if (mounted) qSnack(context, '删除清单保存失败，未删除任何文件');
@@ -490,11 +509,13 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       // 安全删除：先备份到回收站再删除。只有成功备份的
       // 文件才删——没进回收站的绝不能动，否则就是丢数据。
-      final trashRecords =
-          await TrashService.moveToTrash(snapshot.keys.toList());
+      final trashRecords = await TrashService.moveToTrash(
+        snapshot.keys.toList(),
+      );
       final recordByPath = {for (final r in trashRecords) r.originalPath: r};
-      final notBackedUp =
-          snapshot.keys.where((path) => !recordByPath.containsKey(path)).length;
+      final notBackedUp = snapshot.keys
+          .where((path) => !recordByPath.containsKey(path))
+          .length;
       final targets = [
         for (final r in trashRecords)
           DeleteTarget(
@@ -511,10 +532,10 @@ class _HomeScreenState extends State<HomeScreen> {
         for (final r in trashRecords)
           if (result.rollbackSafe.contains(r.originalPath)) r,
       ]);
-      await ExportListService.finalizePendingDelete(
-        pending.id,
-        {...result.deleted, ...result.unknown},
-      );
+      await ExportListService.finalizePendingDelete(pending.id, {
+        ...result.deleted,
+        ...result.unknown,
+      });
       final deleted = result.deleted;
       if (!mounted) return;
       if (deleted.isEmpty) {
@@ -523,34 +544,49 @@ class _HomeScreenState extends State<HomeScreen> {
           result.unknown.isNotEmpty
               ? '删除结果无法确认，回收站备份已保留'
               : result.cancelled.isNotEmpty
-                  ? '已取消，文件未动'
-                  : '未删除任何文件',
+              ? '已取消，文件未动'
+              : '未删除任何文件',
         );
         return;
       }
       final keptRecords = trashRecords
-          .where((r) =>
-              deleted.contains(r.originalPath) ||
-              result.unknown.contains(r.originalPath))
+          .where(
+            (r) =>
+                deleted.contains(r.originalPath) ||
+                result.unknown.contains(r.originalPath),
+          )
           .toList();
-      final exportPath = await ExportListService.exportDeleteListText([
-        for (final r in keptRecords)
-          (name: r.name, size: r.size, originalPath: r.originalPath),
-      ]);
+      // 导出文本失败不挡已完成删除的状态同步与撤销入口。
+      String? exportPath;
+      try {
+        exportPath = await ExportListService.exportDeleteListText([
+          for (final r in keptRecords)
+            (name: r.name, size: r.size, originalPath: r.originalPath),
+        ]);
+      } catch (e) {
+        AppLog.warn('home delete export text failed', e);
+      }
       if (!mounted) return;
-      // 删掉的文件可能正在试听：停掉播放器并清掉试听状态
-      await _player.stop();
-      _previewTimer?.cancel();
-      _playProgress.value = 0;
-      setState(() => _playingPath = null);
+      // 先同步曲库状态，再停试听/清队列：后两者失败
+      // 不让已删文件还留在界面上。
       coordinator.applyDeletion(deleted, deleted.length);
-      await PlayerService.instance.removePaths(deleted);
+      _previewSeq++;
+      _previewTimer?.cancel();
+      try {
+        await _player.stop();
+      } catch (_) {}
+      _playProgress.value = 0;
+      if (mounted) setState(() => _playingPath = null);
+      try {
+        await PlayerService.instance.removePaths(deleted);
+      } catch (_) {}
       if (!mounted) return;
       final deletedRecords = trashRecords
           .where((r) => deleted.contains(r.originalPath))
           .toList();
       final freedBytes = deletedRecords.fold(0, (p, e) => p + e.size);
-      final partial = notBackedUp + result.failed.length + result.cancelled.length;
+      final partial =
+          notBackedUp + result.failed.length + result.cancelled.length;
       if (partial > 0 || result.unknown.isNotEmpty) {
         qSnack(
           context,
