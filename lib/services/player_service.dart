@@ -88,6 +88,21 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _broadcastState(_player.playbackEvent);
       notifyListeners();
     });
+    // 自然播完（顺序末尾/随机末尾）：清播放意图。只靠
+    // 通知广播特判 completed 不够——意图不清，第一次点
+    // 播放会被 toggle 当成暂停、第二次才重播。单曲/列表
+    // 循环不进 completed，不受影响。
+    _player.processingStateStream.listen((state) {
+      if (state != ProcessingState.completed) return;
+      if (_suppressIndexEvents > 0 || _restoring) return;
+      if (!_intendedPlaying) return;
+      _intendedPlaying = false;
+      _userTappedPath = null;
+      _resetUserTappedSkips();
+      _broadcastState(_player.playbackEvent);
+      _persistSoon();
+      notifyListeners();
+    });
     unawaited(_setupAudioFocus());
     // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
     // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
@@ -1136,6 +1151,18 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   ProcessingState? _lastLoggedState;
 
+  /// 通知栏播放态单一派生判据：图标（播放/暂停钮）与
+  /// 广播 playing 字段共用。切歌 loading/buffering 期间
+  /// 引擎 playing 短暂变 false，按意图广播免得前台服务
+  /// 反复进出触发 ANR；ready 后以引擎实际为准，焦点被
+  /// 抢停下时通知同步暂停；播完恒为暂停。
+  bool get _broadcastPlaying =>
+      _intendedPlaying &&
+      (_player.playing ||
+          _player.processingState == ProcessingState.loading ||
+          _player.processingState == ProcessingState.buffering) &&
+      _player.processingState != ProcessingState.completed;
+
   void _broadcastState(PlaybackEvent event) {
     // 播放日志：状态变化/播完/解码错误落 app.log（诊断导出可见），
     // 只记格式/时长/位置/错误码，不记路径与歌名。
@@ -1165,7 +1192,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
             customAction: const CustomMediaAction(name: 'cycle_mode'),
           ),
           MediaControl.skipToPrevious,
-          if (_player.playing) MediaControl.pause else MediaControl.play,
+          if (_broadcastPlaying) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
           const MediaControl(
             androidIcon: 'drawable/ic_stat_close',
@@ -1186,17 +1213,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           ProcessingState.ready => AudioProcessingState.ready,
           ProcessingState.completed => AudioProcessingState.completed,
         },
-        playing:
-            _intendedPlaying &&
-            (_player.playing ||
-                _player.processingState == ProcessingState.loading ||
-                _player.processingState == ProcessingState.buffering) &&
-            _player.processingState != ProcessingState.completed,
-        // 切歌 loading/buffering 期间 just_audio playing 短暂变 false，
-        // 若如实广播，audio_service 会退出再进入前台服务，
-        // HyperOS 上该循环触发 ANR 杀进程；这段按意图广播。
-        // ready 后以实际为准：音频焦点被抢引擎停下时，
-        // 通知栏必须同步显示暂停，不能还报播放中。
+        playing: _broadcastPlaying,
         updatePosition: _player.position,
         bufferedPosition: _player.bufferedPosition,
         speed: _player.speed,
