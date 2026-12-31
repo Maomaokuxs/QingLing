@@ -4868,6 +4868,62 @@ class _NowPlayingPageState extends State<NowPlayingPage>
 
   double _dragDy = 0;
 
+  /// 进度拖动预览：拖动中只更新预览比例/时间，不真 seek，
+  /// 原播放继续，避免滑动全程杂音；松手才 seek 一次。
+  /// 松手后预览保留到落点稳定（定时清除），期间位置流
+  /// 不把滑条拽回旧位置，落点不抽搐。
+  // 用 ValueNotifier 隔离重建：拖动高频更新只重建进度条+时间行，
+  // 不拖封面/歌词整页跟着重建，滑条才跟得上手。
+  final _seekPreview = ValueNotifier<double?>(null);
+  bool _seekDragging = false;
+  String? _seekSongPath;
+  Timer? _seekSettleTimer;
+  DateTime? _lastSeekCommitAt;
+  double? _lastSeekCommitFrac;
+
+  void _previewSeek(double f, String songPath) {
+    _seekSettleTimer?.cancel();
+    _seekDragging = true;
+    _seekSongPath = songPath;
+    _seekPreview.value = f.clamp(0.0, 1.0);
+  }
+
+  void _commitSeek(double f, Duration dur, String songPath) {
+    if (dur.inMilliseconds <= 0) {
+      _cancelSeekPreview();
+      return;
+    }
+    final target = f.clamp(0.0, 1.0);
+    _seekDragging = false;
+    _seekSongPath = songPath;
+    _seekPreview.value = target;
+    // 外层条带与 Slider 点按可能各报一次松手：同位置短时内只 seek 一次。
+    final now = DateTime.now();
+    final duplicate =
+        _lastSeekCommitAt != null &&
+        now.difference(_lastSeekCommitAt!) <
+            const Duration(milliseconds: 300) &&
+        _lastSeekCommitFrac != null &&
+        (target - _lastSeekCommitFrac!).abs() < 0.01;
+    if (!duplicate) {
+      _lastSeekCommitAt = now;
+      _lastSeekCommitFrac = target;
+      PlayerService.instance.seekTo(
+        Duration(milliseconds: (target * dur.inMilliseconds).round()),
+      );
+    }
+    _seekSettleTimer?.cancel();
+    _seekSettleTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted && !_seekDragging) _seekPreview.value = null;
+    });
+  }
+
+  void _cancelSeekPreview() {
+    _seekSettleTimer?.cancel();
+    _seekDragging = false;
+    _seekPreview.value = null;
+  }
+
   /// 点封面切样式二歌词的过渡：封面缩小飞左上、标题跟随、
   /// 歌词自下淡入（mock player-raised-lyrics.html）。
   late final _coverAnim = AnimationController(
@@ -4917,6 +4973,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     SettingsService.fluidBackgroundNotifier.removeListener(_onFluidChanged);
     _FluidBackgroundState.cacheVersion.removeListener(_onFluidChanged);
     _deferredTimer?.cancel();
+    _seekSettleTimer?.cancel();
+    _seekPreview.dispose();
     _posTimer?.cancel();
     _posSub?.cancel();
     _pos.dispose();
@@ -5100,7 +5158,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                 _ensureLyrics(song);
                 final dur = player.duration;
                 final pos = player.position > dur ? dur : player.position;
-                final frac = dur.inMilliseconds > 0
+                final baseFrac = dur.inMilliseconds > 0
                     ? pos.inMilliseconds / dur.inMilliseconds
                     : 0.0;
                 final lyricIndex = LyricsService.currentIndex(_lyrics, pos);
@@ -5384,66 +5442,117 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                           ),
                           const SizedBox(height: 2),
                           // 进度条触摸热区加高到 56dp（视觉不变）：prism Slider
-                          // 本体高 44 居中，上下各 6dp 的条带由外层手势接管
-                          // 点按/横拖 seek，中间仍走 Slider 自己的手势。
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              void seekAt(double dx) {
-                                if (dur.inMilliseconds <= 0) return;
-                                final f = (dx / constraints.maxWidth).clamp(
-                                  0.0,
-                                  1.0,
-                                );
-                                player.seekTo(
-                                  Duration(
-                                    milliseconds: (f * dur.inMilliseconds)
-                                        .round(),
-                                  ),
-                                );
-                              }
+                          // 本体高 44 居中，上下各 6dp 的条带由外层手势接管。
+                          // 拖动只预览、松手才 seek 一次（见 _previewSeek）：
+                          // 滑动全程不真跳播，无杂音，滑条跟手不抽搐。
+                          ValueListenableBuilder<double?>(
+                            valueListenable: _seekPreview,
+                            builder: (context, previewValue, _) {
+                              // 拖动/落点期间只认预览，不被位置流拽回；
+                              // 切歌预览失效。歌词仍认真实位置。
+                              final preview = _seekSongPath == song.path
+                                  ? previewValue
+                                  : null;
+                              final frac = preview ?? baseFrac;
+                              final displayPos =
+                                  preview != null && dur.inMilliseconds > 0
+                                  ? Duration(
+                                      milliseconds:
+                                          (preview * dur.inMilliseconds)
+                                              .round(),
+                                    )
+                                  : pos;
+                              return Column(
+                                children: [
+                                  LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      double fracAt(double dx) =>
+                                          (dx / constraints.maxWidth).clamp(
+                                            0.0,
+                                            1.0,
+                                          );
 
-                              return GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTapDown: (d) => seekAt(d.localPosition.dx),
-                                onHorizontalDragStart: (d) =>
-                                    seekAt(d.localPosition.dx),
-                                onHorizontalDragUpdate: (d) =>
-                                    seekAt(d.localPosition.dx),
-                                child: SizedBox(
-                                  height: 56,
-                                  child: Center(
-                                    child: prism.Theme(
-                                      data: prism.ThemeData(
-                                        colorScheme: prism.ColorScheme.fromSeed(
-                                          seedColor: t.primary,
-                                          brightness: t.dark
-                                              ? Brightness.dark
-                                              : Brightness.light,
-                                          style: prism.ColorStyle.tinted,
+                                      return GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTapDown: (d) => _previewSeek(
+                                          fracAt(d.localPosition.dx),
+                                          song.path,
                                         ),
-                                      ),
-                                      child: prism.Slider(
-                                        value: frac.clamp(0.0, 1.0),
-                                        onChanged: (v) => player.seekTo(
-                                          Duration(
-                                            milliseconds:
-                                                (v * dur.inMilliseconds)
-                                                    .round(),
+                                        onTapUp: (d) => _commitSeek(
+                                          fracAt(d.localPosition.dx),
+                                          dur,
+                                          song.path,
+                                        ),
+                                        onTapCancel: _cancelSeekPreview,
+                                        onHorizontalDragStart: (d) =>
+                                            _previewSeek(
+                                              fracAt(d.localPosition.dx),
+                                              song.path,
+                                            ),
+                                        onHorizontalDragUpdate: (d) =>
+                                            _previewSeek(
+                                              fracAt(d.localPosition.dx),
+                                              song.path,
+                                            ),
+                                        onHorizontalDragEnd: (_) {
+                                          final f = _seekPreview.value;
+                                          if (f != null) {
+                                            _commitSeek(f, dur, song.path);
+                                          }
+                                        },
+                                        onHorizontalDragCancel:
+                                            _cancelSeekPreview,
+                                        child: SizedBox(
+                                          height: 56,
+                                          child: Center(
+                                            child: prism.Theme(
+                                              data: prism.ThemeData(
+                                                colorScheme:
+                                                    prism.ColorScheme.fromSeed(
+                                                      seedColor: t.primary,
+                                                      brightness: t.dark
+                                                          ? Brightness.dark
+                                                          : Brightness.light,
+                                                      style: prism
+                                                          .ColorStyle
+                                                          .tinted,
+                                                    ),
+                                              ),
+                                              child: prism.Slider(
+                                                value: frac.clamp(0.0, 1.0),
+                                                onChanged: (v) =>
+                                                    _previewSeek(v, song.path),
+                                                onChangeEnd: (v) => _commitSeek(
+                                                  v,
+                                                  dur,
+                                                  song.path,
+                                                ),
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ),
+                                      );
+                                    },
                                   ),
-                                ),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        _fmt(displayPos),
+                                        style: preview != null
+                                            ? t.caption.copyWith(
+                                                color: t.primary,
+                                                fontWeight: FontWeight.w700,
+                                              )
+                                            : t.caption,
+                                      ),
+                                      Text(_fmt(dur), style: t.caption),
+                                    ],
+                                  ),
+                                ],
                               );
                             },
-                          ),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(_fmt(pos), style: t.caption),
-                              Text(_fmt(dur), style: t.caption),
-                            ],
                           ),
                           const SizedBox(height: 8),
                           _controls(t, player),
