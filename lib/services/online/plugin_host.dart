@@ -40,34 +40,46 @@ class PluginHost {
   /// 并注入安全随机种子（JS 侧据此播种 Math.random，
   /// randomBytes/盐值不走可预测的默认随机）。
   static void install(JavascriptRuntime runtime) {
+    installWithBridge(runtime, (channel, args) async {
+      final req = args is String
+          ? jsonDecode(args) as Map<String, dynamic>
+          : Map<String, dynamic>.from(args as Map);
+      if (channel == '__ql_http') {
+        return jsonEncode(await hostHttp(req));
+      }
+      final op = req['op'] as String? ?? '';
+      final data = base64Decode(req['dataBase64'] as String? ?? '');
+      if (data.length > 16 * 1024 * 1024) {
+        return jsonEncode({'__ql_error': 'zlib 数据过大，已拒绝'});
+      }
+      final out = zlibTransform(op, data);
+      if (out.length > 16 * 1024 * 1024) {
+        return jsonEncode({'__ql_error': 'zlib 结果过大，已拒绝'});
+      }
+      return jsonEncode({'dataBase64': base64Encode(out)});
+    });
+  }
+
+  /// 同 [install]，但宿主请求经 [bridge] 转发执行。
+  /// 插件 isolate 里用：HTTP/zlib 回主 isolate 代发，
+  /// 拦局域网与大小封顶口径不变。
+  static void installWithBridge(
+    JavascriptRuntime runtime,
+    Future<String> Function(String channel, dynamic args) bridge,
+  ) {
     final random = Random.secure();
     final seed = [for (var i = 0; i < 16; i++) random.nextInt(256)];
     runtime.evaluate('globalThis.__ql_random_seed = ${jsonEncode(seed)};');
     runtime.onMessage('__ql_http', (dynamic args) async {
       try {
-        final req = args is String
-            ? jsonDecode(args) as Map<String, dynamic>
-            : Map<String, dynamic>.from(args as Map);
-        return jsonEncode(await hostHttp(req));
+        return await bridge('__ql_http', args);
       } catch (e) {
         return jsonEncode({'__ql_error': '网络请求失败：$e'});
       }
     });
     runtime.onMessage('__ql_zlib', (dynamic args) async {
       try {
-        final req = args is String
-            ? jsonDecode(args) as Map<String, dynamic>
-            : Map<String, dynamic>.from(args as Map);
-        final op = req['op'] as String? ?? '';
-        final data = base64Decode(req['dataBase64'] as String? ?? '');
-        if (data.length > 16 * 1024 * 1024) {
-          return jsonEncode({'__ql_error': 'zlib 数据过大，已拒绝'});
-        }
-        final out = zlibTransform(op, data);
-        if (out.length > 16 * 1024 * 1024) {
-          return jsonEncode({'__ql_error': 'zlib 结果过大，已拒绝'});
-        }
-        return jsonEncode({'dataBase64': base64Encode(out)});
+        return await bridge('__ql_zlib', args);
       } catch (e) {
         return jsonEncode({'__ql_error': 'zlib 处理失败：$e'});
       }

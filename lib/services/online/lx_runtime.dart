@@ -1,14 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_js_runtime/flutter_js_runtime.dart';
-
 import '../app_log.dart';
 import 'js_shims.dart';
 import 'lx_shims.dart';
 import 'lx_source.dart';
 import 'online_models.dart';
 import 'plugin_host.dart';
+import 'plugin_isolate.dart';
 
 /// 落雪（LX）源运行时：每个脚本独立 JS runtime（QuickJS），
 /// 注入 MusicFree 沙箱 shim + 落雪垫片后加载脚本，
@@ -16,13 +15,14 @@ import 'plugin_host.dart';
 ///
 /// 隔离边界与 MusicFree 一致：网络只经宿主代发（拦局域网），
 /// require 白名单外抛错，碰不到文件系统与数据库。
-/// 单次调用超时 [callTimeout]，超时销毁 runtime 下次重建。
+/// 单次调用超时 [callTimeout]，插件跑在独立 isolate，
+/// 超时硬终止该 isolate 下次重建，同步死循环堵不住应用。
 class LxRuntime {
   LxRuntime._(this.meta, this._code);
 
   final OnlineSourceMeta meta;
   final String _code;
-  JavascriptRuntime? _runtime;
+  PluginIsolateRuntime? _runtime;
   Future<void> _chain = Future.value();
   bool _disposed = false;
 
@@ -42,25 +42,25 @@ class LxRuntime {
     String code,
     LxScriptInfo info,
   ) async {
-    final runtime = getJavascriptRuntime(xhr: false);
+    final runtime = await PluginIsolateRuntime.spawn();
     try {
-      PluginHost.install(runtime);
-      final load = runtime.evaluate(asciiEscapeJs(_loadScript(code, info)));
+      final load = await runtime.evaluate(
+        asciiEscapeJs(_loadScript(code, info)),
+      );
       if (load.isError) {
-        throw OnlineException('落雪源加载失败：${_shortError(load.stringResult)}');
+        throw OnlineException('落雪源加载失败：${_shortError(load.result)}');
       }
-      final pending = await runtime.evaluateAsync('__ql_lx_wait_inited(8000)');
-      runtime.executePendingJob();
-      final result = await runtime
-          .handlePromise(pending)
-          .timeout(const Duration(seconds: 10));
+      final result = await runtime.callAsync(
+        '__ql_lx_wait_inited(8000)',
+        timeout: const Duration(seconds: 10),
+      );
       if (result.isError) {
-        throw OnlineException('落雪源初始化失败：${_shortError(result.stringResult)}');
+        throw OnlineException('落雪源初始化失败：${_shortError(result.result)}');
       }
-      if (result.stringResult.length > 8 * 1024 * 1024) {
+      if (result.result.length > 8 * 1024 * 1024) {
         throw const OnlineException('音源返回数据过大，已拒绝');
       }
-      final decoded = jsonDecode(result.stringResult);
+      final decoded = jsonDecode(result.result);
       if (decoded is! Map) throw const OnlineException('落雪源格式不正确');
       final map = Map<String, dynamic>.from(decoded);
       if (map['inited'] == null) {
@@ -104,17 +104,18 @@ class LxRuntime {
         '})();\n';
   }
 
-  Future<JavascriptRuntime> _ensureRuntime() async {
+  Future<PluginIsolateRuntime> _ensureRuntime() async {
     final existing = _runtime;
     if (existing != null) return existing;
-    final runtime = getJavascriptRuntime(xhr: false);
-    PluginHost.install(runtime);
+    final runtime = await PluginIsolateRuntime.spawn();
     final info = parseLxHeader(_code);
-    final load = runtime.evaluate(asciiEscapeJs(_loadScript(_code, info)));
+    final load = await runtime.evaluate(
+      asciiEscapeJs(_loadScript(_code, info)),
+    );
     if (load.isError) {
       runtime.dispose();
       throw OnlineException(
-        '落雪源「${meta.platform}」加载失败：${_shortError(load.stringResult)}',
+        '落雪源「${meta.platform}」加载失败：${_shortError(load.result)}',
       );
     }
     _runtime = runtime;
@@ -124,15 +125,14 @@ class LxRuntime {
   bool _initedReady = false;
   bool _initedWaited = false;
 
-  Future<void> _waitInited(JavascriptRuntime runtime) async {
+  Future<void> _waitInited(PluginIsolateRuntime runtime) async {
     try {
-      final pending = await runtime.evaluateAsync('__ql_lx_wait_inited(8000)');
-      runtime.executePendingJob();
-      final result = await runtime
-          .handlePromise(pending)
-          .timeout(const Duration(seconds: 10));
+      final result = await runtime.callAsync(
+        '__ql_lx_wait_inited(8000)',
+        timeout: const Duration(seconds: 10),
+      );
       if (!result.isError) {
-        final decoded = jsonDecode(result.stringResult);
+        final decoded = jsonDecode(result.result);
         if (decoded is Map && decoded['inited'] != null) {
           _initedReady = true;
           final update = decoded['updateAlert'];
@@ -149,6 +149,8 @@ class LxRuntime {
       }
     } catch (_) {
       // 初始化等待失败不阻塞：调用时 handler 不在会明确报错。
+      // 超时硬终止过的 runtime 清掉引用，下次调用重建。
+      if (runtime.isDead && identical(_runtime, runtime)) _runtime = null;
     }
   }
 
@@ -197,20 +199,19 @@ class LxRuntime {
         'action': 'musicUrl',
         'info': {'type': quality, 'musicInfo': musicInfo},
       });
-      final pending = await runtime.evaluateAsync(
+      final result = await runtime.callAsync(
         asciiEscapeJs('__ql_lx_call(${jsonEncode(args)})'),
+        timeout: callTimeout,
       );
-      runtime.executePendingJob();
-      final result = await runtime.handlePromise(pending).timeout(callTimeout);
       if (result.isError) {
         throw OnlineException(
-          '落雪源「${meta.platform}」调用失败：${_shortError(result.stringResult)}',
+          '落雪源「${meta.platform}」调用失败：${_shortError(result.result)}',
         );
       }
-      if (result.stringResult.length > 8 * 1024 * 1024) {
+      if (result.result.length > 8 * 1024 * 1024) {
         throw const OnlineException('音源返回数据过大，已拒绝');
       }
-      final decoded = jsonDecode(result.stringResult);
+      final decoded = jsonDecode(result.result);
       if (decoded is Map && decoded['ok'] == true) return decoded['data'];
       final error = decoded is Map ? '${decoded['error'] ?? ''}' : '';
       throw OnlineException(
