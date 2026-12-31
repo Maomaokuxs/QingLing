@@ -309,7 +309,7 @@ class PlaylistService {
         h = (h * 0x01000193) & 0xffffffff;
       }
       final key =
-          '${_prefsKey}.corrupt-${h.toRadixString(16).padLeft(8, '0')}';
+          '$_prefsKey.corrupt-${h.toRadixString(16).padLeft(8, '0')}';
       if (!prefs.containsKey(key)) await prefs.setString(key, raw);
     } catch (e) {
       AppLog.warn('playlist_service quarantine failed', e);
