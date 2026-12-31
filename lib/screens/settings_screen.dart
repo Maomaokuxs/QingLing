@@ -867,7 +867,7 @@ class _DataTileState extends State<DataTile> {
     setState(() => _busy = true);
     try {
       final path = await BackupService.exportBackup();
-      _snack('备份已保存到 $path');
+      _snack('备份已保存到 $path（不含回收站音频）');
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
     } catch (e) {
@@ -1162,7 +1162,7 @@ class DataScreen extends StatelessWidget {
                 const QSection('备份与恢复'),
                 _Row(
                   title: '导出备份',
-                  subtitle: '全部设置、忽略分组、导出清单与回收站记录',
+                  subtitle: '全部设置、忽略分组、导出清单与回收站记录（不含回收站音频）',
                   onTap: onExport,
                 ),
                 _Row(

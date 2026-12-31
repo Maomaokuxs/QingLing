@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'app_version.dart';
 import 'data_dir.dart';
+import 'data_safety.dart';
 import 'export_list_service.dart';
 import 'ignore_service.dart';
 import 'playlist_service.dart';
@@ -41,10 +42,13 @@ class BackupImportResult {
 class BackupService {
   static const formatVersion = 1;
 
+  /// 唯一文件名：精确到毫秒，同分钟连导不覆盖唯一旧备份（D8）；
+  /// 落盘前还会按已存在文件再加序号兜底。
   static String fileNameFor(DateTime now) {
     String two(int v) => v.toString().padLeft(2, '0');
+    final ms = now.millisecond.toString().padLeft(3, '0');
     return '清聆备份_${now.year}-${two(now.month)}-${two(now.day)}_'
-        '${two(now.hour)}${two(now.minute)}.json';
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}_$ms.json';
   }
 
   /// 组装备份内容（不落盘），便于测试。
@@ -64,6 +68,10 @@ class BackupService {
       'formatVersion': formatVersion,
       'exportedAt': DateTime.now().toIso8601String(),
       'appVersion': version,
+      // 明示范围（D8）：只含记录与设置，不含回收站音频文件，
+      // 换机恢复后回收站记录对应的音频不在新机上。
+      'includesTrashAudio': false,
+      'note': '本备份不含回收站音频文件，只含设置、歌单与各类记录',
       'settings': settings,
       'ignoredGroups': IgnoreService.ignored.value.toList(),
       'ignoredGroupLabels': {
@@ -83,22 +91,29 @@ class BackupService {
   }
 
   /// 导出到数据目录/备份/，返回实际保存路径（展示用）。
-  static Future<String> exportBackup() async {
-    await DataDir.load();
-    await DataDir.ensureStructure();
-    final data = await buildBackup();
-    final name = fileNameFor(DateTime.now());
-    final ok = await DataDir.store.writeText(
-      DataDir.backupSub,
-      name,
-      jsonEncode(data),
-    );
-    if (!ok) throw const BackupException(ServiceErrorCode.backupWriteFailed);
-    final back = await DataDir.store.readText(DataDir.backupSub, name);
-    if (back == null) throw const BackupException(ServiceErrorCode.backupVerifyFailed);
-    parseBackup(back);
-    return '${DataDir.displayPath}/${DataDir.backupSub}/$name';
-  }
+  /// 唯一文件名不覆盖旧备份，校验写+回读哈希比对（D8）。
+  static Future<String> exportBackup() =>
+      DataOpQueue.run('backup.export', () async {
+        await DataDir.load();
+        await DataDir.ensureStructure();
+        final data = await buildBackup();
+        final content = jsonEncode(data);
+        final name = await nextAvailableNameAsync(
+          fileNameFor(DateTime.now()),
+          (c) => DataDir.store.exists(DataDir.backupSub, c),
+        );
+        final ok = await DataDir.store
+            .writeTextVerified(DataDir.backupSub, name, content);
+        if (!ok) {
+          throw const BackupException(ServiceErrorCode.backupWriteFailed);
+        }
+        final back = await DataDir.store.readText(DataDir.backupSub, name);
+        if (back == null || hashText(back) != hashText(content)) {
+          throw const BackupException(ServiceErrorCode.backupVerifyFailed);
+        }
+        parseBackup(back);
+        return '${DataDir.displayPath}/${DataDir.backupSub}/$name';
+      });
 
   /// 数据目录/备份/ 下的备份文件名，新的在前。
   static Future<List<String>> listBackups() async {
@@ -183,66 +198,157 @@ class BackupService {
   }
 
   /// 导入已校验的备份：设置与忽略分组覆盖，清单与回收站记录合并去重。
+  ///
+  /// 原子性（D8）：导入前先给五处状态拍快照，逐步应用并
+  /// 验证，任一步失败用快照整体回滚再抛错，绝不虚报成功、
+  /// 不留半导入状态。全局串行，与回收站/搬移互斥。
   static Future<BackupImportResult> importBackup(
     Map<String, dynamic> map,
+  ) =>
+      DataOpQueue.run('backup.import', () => _importBackup(map));
+
+  static Future<BackupImportResult> _importBackup(
+    Map<String, dynamic> map,
   ) async {
-    final settings = Map<String, dynamic>.from(map['settings'] as Map);
-    final applied = await SettingsService.applySettings(settings);
-    final ignored = ((map['ignoredGroups'] as List?) ?? [])
-        .cast<String>()
-        .toSet();
-    final ignoredLabels = <String, String>{
-      for (final e in ((map['ignoredGroupLabels'] as Map?) ?? {}).entries)
-        if (e.key is String && e.value is String)
-          e.key as String: e.value as String,
-    };
-    await IgnoreService.replaceAll(ignored, nextLabels: ignoredLabels);
-
-    final incomingLists = ((map['exportLists'] as List?) ?? [])
-        .map((e) => ExportList.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-    final existingLists = await ExportListService.loadAll();
-    final knownIds = existingLists.map((e) => e.id).toSet();
-    final newLists = incomingLists
-        .where((e) => !knownIds.contains(e.id))
-        .toList();
-    if (newLists.isNotEmpty) {
-      final merged = [...existingLists, ...newLists]
-        ..sort((a, b) => b.savedAt.compareTo(a.savedAt));
-      await ExportListService.writeAll(merged);
-    }
-
-    final incomingTrash = ((map['trashRecords'] as List?) ?? [])
-        .map((e) => TrashRecord.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-    final trashAdded = await TrashService.mergeRecords(incomingTrash);
-
-    // 歌单合并：自建按 id 去重新增，我喜欢按路径并集；旧备份无此字段跳过。
+    // ---- 快照（任一快照失败在改动前中止）----
+    await IgnoreService.load();
     await PlaylistService.load();
-    final incomingPlaylists = ((map['playlists'] as List?) ?? [])
-        .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-    final playlistMerge = await PlaylistService.mergeImported(
-      incomingPlaylists,
-    );
+    final settingsSnapshot = await SettingsService.exportSettings();
+    final ignoredSnapshot = {...IgnoreService.ignored.value};
+    final labelsSnapshot = {...IgnoreService.labels.value};
+    final listsSnapshot = await ExportListService.loadAll();
+    final trashSnapshot = await TrashService.snapshotLogRaw();
+    if (trashSnapshot == null) {
+      throw const BackupException(ServiceErrorCode.backupImportFailed);
+    }
+    final playlistsSnapshot = [...PlaylistService.playlists.value];
 
-    ({String backupPath, String currentPath})? dataDirNote;
-    final dataDir = map['dataDir'];
-    await DataDir.load();
-    if (dataDir is Map && dataDir['path'] is String) {
-      final path = dataDir['path'] as String;
-      if (path != DataDir.displayPath) {
-        dataDirNote = (backupPath: path, currentPath: DataDir.displayPath);
+    Future<void> rollback() async {
+      // 回滚尽力而为、逐项独立，单项失败不挡其余项。
+      try {
+        await SettingsService.applySettings(settingsSnapshot);
+      } catch (e) {
+        AppLog.warn('backup rollback settings failed', e);
+      }
+      try {
+        await IgnoreService.replaceAll(ignoredSnapshot,
+            nextLabels: labelsSnapshot);
+      } catch (e) {
+        AppLog.warn('backup rollback ignore failed', e);
+      }
+      try {
+        await ExportListService.writeAll(listsSnapshot, force: true);
+      } catch (e) {
+        AppLog.warn('backup rollback lists failed', e);
+      }
+      try {
+        await TrashService.restoreLogRaw(trashSnapshot);
+      } catch (e) {
+        AppLog.warn('backup rollback trash failed', e);
+      }
+      try {
+        await PlaylistService.replaceAllForBackup(playlistsSnapshot);
+      } catch (e) {
+        AppLog.warn('backup rollback playlists failed', e);
       }
     }
-    return BackupImportResult(
-      settingsApplied: applied,
-      ignoredCount: ignored.length,
-      exportListsAdded: newLists.length,
-      trashRecordsAdded: trashAdded,
-      playlistsAdded: playlistMerge.playlistsAdded,
-      favoritesAdded: playlistMerge.favoritesAdded,
-      dataDirNote: dataDirNote,
-    );
+
+    try {
+      final settings = Map<String, dynamic>.from(map['settings'] as Map);
+      final applied = await SettingsService.applySettings(settings);
+      final settingsBack = await SettingsService.exportSettings();
+      for (final e in settings.entries) {
+        if ('${settingsBack[e.key]}' != '${e.value}') {
+          throw StateError('settings verify failed at ${e.key}');
+        }
+      }
+      final ignored = ((map['ignoredGroups'] as List?) ?? [])
+          .cast<String>()
+          .toSet();
+      final ignoredLabels = <String, String>{
+        for (final e in ((map['ignoredGroupLabels'] as Map?) ?? {}).entries)
+          if (e.key is String && e.value is String)
+            e.key as String: e.value as String,
+      };
+      await IgnoreService.replaceAll(ignored, nextLabels: ignoredLabels);
+      if (IgnoreService.ignored.value.length != ignored.length ||
+          !IgnoreService.ignored.value.containsAll(ignored)) {
+        throw StateError('ignored verify failed');
+      }
+
+      final incomingLists = ((map['exportLists'] as List?) ?? [])
+          .map((e) => ExportList.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final knownIds = listsSnapshot.map((e) => e.id).toSet();
+      final newLists = incomingLists
+          .where((e) => !knownIds.contains(e.id))
+          .toList();
+      if (newLists.isNotEmpty) {
+        final merged = [...listsSnapshot, ...newLists]
+          ..sort((a, b) => b.savedAt.compareTo(a.savedAt));
+        await ExportListService.writeAll(merged);
+        final backIds =
+            (await ExportListService.loadAll()).map((e) => e.id).toSet();
+        if (!newLists.every((e) => backIds.contains(e.id))) {
+          throw StateError('export lists verify failed');
+        }
+      }
+
+      final incomingTrash = ((map['trashRecords'] as List?) ?? [])
+          .map((e) => TrashRecord.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final trashAdded = await TrashService.mergeRecords(incomingTrash);
+      if (incomingTrash.isNotEmpty) {
+        final backKeys = (await TrashService.loadLog())
+            .map((r) => '${r.trashName}|${r.time.toIso8601String()}')
+            .toSet();
+        final validIncoming = incomingTrash
+            .where((r) => isSafeStoreName(r.trashName))
+            .toList();
+        if (!validIncoming.every((r) =>
+            backKeys.contains('${r.trashName}|${r.time.toIso8601String()}'))) {
+          throw StateError('trash records verify failed');
+        }
+      }
+
+      // 歌单合并：自建按 id 去重新增，我喜欢按路径并集；旧备份无此字段跳过。
+      final incomingPlaylists = ((map['playlists'] as List?) ?? [])
+          .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final playlistMerge = await PlaylistService.mergeImported(
+        incomingPlaylists,
+      );
+      final backPlaylistIds =
+          PlaylistService.playlists.value.map((e) => e.id).toSet();
+      if (!incomingPlaylists
+          .where((e) => !e.isFavorites)
+          .every((e) => backPlaylistIds.contains(e.id))) {
+        throw StateError('playlists verify failed');
+      }
+
+      ({String backupPath, String currentPath})? dataDirNote;
+      final dataDir = map['dataDir'];
+      await DataDir.load();
+      if (dataDir is Map && dataDir['path'] is String) {
+        final path = dataDir['path'] as String;
+        if (path != DataDir.displayPath) {
+          dataDirNote = (backupPath: path, currentPath: DataDir.displayPath);
+        }
+      }
+      return BackupImportResult(
+        settingsApplied: applied,
+        ignoredCount: ignored.length,
+        exportListsAdded: newLists.length,
+        trashRecordsAdded: trashAdded,
+        playlistsAdded: playlistMerge.playlistsAdded,
+        favoritesAdded: playlistMerge.favoritesAdded,
+        dataDirNote: dataDirNote,
+      );
+    } catch (e) {
+      AppLog.warn('backup import failed, rolling back', e);
+      await rollback();
+      if (e is BackupException) rethrow;
+      throw const BackupException(ServiceErrorCode.backupImportFailed);
+    }
   }
 }

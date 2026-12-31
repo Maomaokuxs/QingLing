@@ -14,6 +14,7 @@ String serviceErrorText(ServiceError error) {
     ServiceErrorCode.backupMissingFormatVersion => '备份文件缺少格式版本号',
     ServiceErrorCode.backupVersionTooHigh => '备份文件版本过高，请先升级清聆',
     ServiceErrorCode.backupMalformed => '备份文件结构不正确',
+    ServiceErrorCode.backupImportFailed => '恢复失败，已还原到恢复前状态',
     ServiceErrorCode.updateCurrentVersionUnreadable => '无法读取当前版本',
     ServiceErrorCode.updateServerStatus => '服务器返回 ${error.statusCode}',
     ServiceErrorCode.updateMalformedData => '返回数据异常',

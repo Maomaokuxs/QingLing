@@ -566,6 +566,12 @@ class PlaylistService {
     return (playlistsAdded: playlistsAdded, favoritesAdded: favoritesAdded);
   }
 
+  /// 备份导入回滚：整表恢复歌单快照并落盘。
+  static Future<void> replaceAllForBackup(List<Playlist> snapshot) async {
+    playlists.value = normalizePlaylists([...snapshot]);
+    await _save();
+  }
+
   /// 歌单文件导入：我喜欢按路径并入（不丢本机收藏），
   /// 自建歌单一律新建（同名加「（导入）」后缀区分），
   /// 不覆盖已有歌单。返回新建歌单数与我喜欢并入首数。
