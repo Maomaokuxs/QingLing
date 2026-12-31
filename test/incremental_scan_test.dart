@@ -314,8 +314,8 @@ void main() {
           sizeBytes: 9000000,
           dateModified: 500);
       final cachedFiles = [
-        mk(path: '/a/A.flac', dateModified: 100, sizeBytes: 30000000),
-        mk(path: '/a/B.mp3', dateModified: 100, sizeBytes: 8000000),
+        mk(path: '/a/A.flac', title: '夜曲', artist: '周杰伦', durationMs: 210000, ext: 'flac', dateModified: 100, sizeBytes: 30000000),
+        mk(path: '/a/B.mp3', title: '夜曲', artist: '周杰伦', durationMs: 211000, ext: 'mp3', dateModified: 100, sizeBytes: 8000000),
         mk(path: '/a/C.mp3', dateModified: 100, sizeBytes: 5000000),
       ];
 

@@ -105,6 +105,7 @@ class ScanCache {
       final allFilesRaw = raw['allFiles'];
       if (allFilesRaw is! List) return null; // 旧格式，无文件清单
       final allFiles = <SongFile>[];
+      final seenPaths = <String>{};
       var converted = 0;
       for (final e in allFilesRaw) {
         // 对象转换分片让帧，避免一口气转 3000 首堵 UI。
@@ -116,7 +117,16 @@ class ScanCache {
         // 旧格式只有 path/mtime/size，没有 title 等字段 → 整体失效
         if (m['title'] is! String || m['durationMs'] is! num) return null;
         try {
-          allFiles.add(SongFile.fromJson(m));
+          final song = SongFile.fromJson(m);
+          // 语义校验+path 去重：坏条目整表失效走全局（清单
+          // 是盖章依据，宁可重扫不拿脏清单当完整章）。
+          if (song.path.isEmpty ||
+              song.durationMs < 0 ||
+              song.sizeBytes < 0 ||
+              !seenPaths.add(song.path)) {
+            return null;
+          }
+          allFiles.add(song);
         } catch (e) {
           AppLog.warn('scan_cache error', e);
           return null;
@@ -172,12 +182,25 @@ class ScanCache {
     final unchanged = <SongFile>[];
     for (final s in current) {
       final c = cachedByPath[s.path];
-      if (c == null ||
-          c.dateModified != s.dateModified ||
-          c.sizeBytes != s.sizeBytes) {
-        changed.add(s);
-      } else {
+      // 未变须 mtime/size 都有效且相等、元数据全等（M15）：
+      // mtime=0 永久相等会误判未变；同秒换标签 size 不变时
+      // 靠标题/歌手/时长等元数据兜底。任一对不上按变更重算。
+      final unchangedSong =
+          c != null &&
+          s.dateModified > 0 &&
+          c.dateModified == s.dateModified &&
+          s.sizeBytes > 0 &&
+          c.sizeBytes == s.sizeBytes &&
+          c.title == s.title &&
+          c.artist == s.artist &&
+          c.album == s.album &&
+          c.displayName == s.displayName &&
+          c.durationMs == s.durationMs &&
+          c.extension == s.extension;
+      if (unchangedSong) {
         unchanged.add(s);
+      } else {
+        changed.add(s);
       }
     }
     return (changed: changed, unchanged: unchanged);

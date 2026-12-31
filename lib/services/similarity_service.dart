@@ -225,11 +225,11 @@ class SimilarityService {
     var done = 0;
     var changed = false;
     for (final s in targets) {
-      var r = cache.lookup(s.path, s.dateModified);
+      var r = cache.lookup(s.path, s.dateModified, s.sizeBytes);
       if (r == null) {
         r = await SpectralAnalysisService.analyze(s.id, s.path);
         if (r != null) {
-          cache.store(s.path, s.dateModified, r);
+          cache.store(s.path, s.dateModified, s.sizeBytes, r);
           changed = true;
         }
       }
@@ -1690,7 +1690,7 @@ class SimilarityService {
     final fps = <String, List<double>>{};
     final toCompute = <SongFile>[];
     for (final s in targets) {
-      final hit = cache.lookup(s.path, s.dateModified);
+      final hit = cache.lookup(s.path, s.dateModified, s.sizeBytes);
       if (hit != null) {
         fps[s.path] = hit;
       } else {
@@ -1713,7 +1713,7 @@ class SimilarityService {
         fp = null;
       }
       if (fp != null) {
-        cache.store(s.path, s.dateModified, fp);
+        cache.store(s.path, s.dateModified, s.sizeBytes, fp);
         dirty = true;
         fps[s.path] = fp;
       }
