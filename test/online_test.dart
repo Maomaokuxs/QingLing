@@ -448,6 +448,7 @@ void main() {
             lastReceived = received;
             lastTotal = total;
           },
+          allowLoopbackForTest: true,
         );
         expect(bytes, payload.length);
         expect(await file.length(), payload.length);
@@ -476,6 +477,7 @@ void main() {
             Uri.parse('http://127.0.0.1:${server.port}/empty'),
             null,
             File('${dir.path}/e.mp3'),
+            allowLoopbackForTest: true,
           ),
           throwsA(isA<OnlineException>()),
         );
@@ -484,6 +486,7 @@ void main() {
             Uri.parse('http://127.0.0.1:${server.port}/no'),
             null,
             File('${dir.path}/n.mp3'),
+            allowLoopbackForTest: true,
           ),
           throwsA(isA<OnlineException>()),
         );

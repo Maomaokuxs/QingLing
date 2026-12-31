@@ -1190,11 +1190,13 @@ class OnlineService {
     HttpClient client,
     Uri uri,
     Map<String, String>? headers,
-    String kind,
-  ) async {
+    String kind, {
+    bool allowLoopbackForTest = false,
+  }) async {
     var current = uri;
     for (var hop = 0; ; hop++) {
-      if (PluginHost.validateDirectUrl(current.toString()) == null) {
+      if (!allowLoopbackForTest &&
+          PluginHost.validateDirectUrl(current.toString()) == null) {
         AppLog.warn('online direct blocked $kind host=${current.host}');
         throw const OnlineException('直链地址不正确或指向本地网络，已拦截');
       }
@@ -1225,10 +1227,19 @@ class OnlineService {
     Map<String, String>? headers,
     File file, {
     void Function(int received, int total)? onProgress,
+    // 仅测试夹具用：本地回环服务器模拟下载，生产调用不传、
+    // 直链校验照常拦截私网地址。
+    bool allowLoopbackForTest = false,
   }) async {
     final client = HttpClient();
     try {
-      final resp = await _openDirect(client, uri, headers, 'download');
+      final resp = await _openDirect(
+        client,
+        uri,
+        headers,
+        'download',
+        allowLoopbackForTest: allowLoopbackForTest,
+      );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
       }
