@@ -91,23 +91,58 @@ class PluginHost {
   /// zlib 封装）。inflate 宽容一点：zlib 解不了再试 gzip
   /// 与 raw deflate，脚本拿到哪种都能解；deflate 恒出
   /// zlib 格式。未知操作抛错，不假成功。
-  static Uint8List zlibTransform(String op, List<int> data) {
+  static const int zlibMaxBytes = 16 * 1024 * 1024;
+
+  static Uint8List zlibTransform(
+    String op,
+    List<int> data, {
+    int maxOutput = zlibMaxBytes,
+  }) {
     switch (op) {
       case 'deflate':
-        return Uint8List.fromList(ZLibCodec().encode(data));
+        return _codecChunked(ZLibCodec().encoder, data, maxOutput);
       case 'inflate':
+        // 流式解压逐块计数：超限当场中止，不把整包
+        // 膨胀结果先分配进内存再检查（解压炸弹）。
         try {
-          return Uint8List.fromList(ZLibCodec().decode(data));
+          return _codecChunked(ZLibCodec().decoder, data, maxOutput);
+        } on _ZlibTooLarge {
+          rethrow;
         } catch (_) {
           try {
-            return Uint8List.fromList(GZipCodec().decode(data));
+            return _codecChunked(GZipCodec().decoder, data, maxOutput);
+          } on _ZlibTooLarge {
+            rethrow;
           } catch (_) {
-            return Uint8List.fromList(ZLibCodec(raw: true).decode(data));
+            return _codecChunked(ZLibCodec(raw: true).decoder, data, maxOutput);
           }
         }
       default:
         throw OnlineException('不支持的 zlib 操作：$op');
     }
+  }
+
+  static Uint8List _codecChunked(
+    Converter<List<int>, List<int>> codec,
+    List<int> data,
+    int maxOutput,
+  ) {
+    final out = BytesBuilder(copy: false);
+    var total = 0;
+    final sink = codec.startChunkedConversion(
+      _CountingSink((chunk) {
+        total += chunk.length;
+        if (total > maxOutput) throw const _ZlibTooLarge();
+        out.add(chunk);
+      }),
+    );
+    const slice = 64 * 1024;
+    for (var i = 0; i < data.length; i += slice) {
+      final end = i + slice > data.length ? data.length : i + slice;
+      sink.add(data.sublist(i, end));
+    }
+    sink.close();
+    return out.takeBytes();
   }
 
   /// 重定向决策（纯逻辑可测）：返回下一跳
@@ -123,7 +158,10 @@ class PluginHost {
   }) {
     if (!const [301, 302, 303, 307, 308].contains(statusCode)) return null;
     if (location == null || location.trim().isEmpty) return null;
-    final next = uri.resolve(location.trim());
+    var next = uri.resolve(location.trim());
+    // 重定向目标自带的账号密码一律剥掉，不让 302 把
+    // 凭证带去下一跳主机。
+    if (next.userInfo.isNotEmpty) next = next.replace(userInfo: '');
     if (statusCode == 303 ||
         ((statusCode == 301 || statusCode == 302) && method == 'POST')) {
       return (method: 'GET', uri: next, sendBody: false);
@@ -145,12 +183,17 @@ class PluginHost {
     if (value == null) return null;
     final url = value.trim();
     if (url.isEmpty || url.length > 8192) return null;
-    if (url.contains(' ') || url.contains('\n') || url.contains('\r')) {
+    if (url.contains(' ') ||
+        url.contains('\\') ||
+        url.codeUnits.any((u) => u <= 0x20 || u == 0x7f)) {
       return null;
     }
     final uri = Uri.tryParse(url);
     if (uri == null) return null;
     if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    // 地址里嵌的账号密码不放行：播放/下载直连会把凭证
+    // 发给目标主机，插件给的直链不需要它。
+    if (uri.userInfo.isNotEmpty) return null;
     if (uri.host.isEmpty || isPrivateHost(uri.host)) return null;
     return url;
   }
@@ -193,11 +236,26 @@ class PluginHost {
     }
 
     var method = (req['method'] as String? ?? 'GET').toUpperCase();
+    if (!const {
+      'GET',
+      'POST',
+      'PUT',
+      'PATCH',
+      'DELETE',
+      'HEAD',
+      'OPTIONS',
+    }.contains(method)) {
+      throw const OnlineException('音源请求方法不正确');
+    }
     final url = req['url'] as String? ?? '';
-    var uri = Uri.tryParse(url);
-    if (uri == null) {
+    if (url.length > 8192) {
       throw const OnlineException('音源请求地址不正确');
     }
+    var uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) {
+      throw const OnlineException('音源请求地址不正确');
+    }
+    if (uri.userInfo.isNotEmpty) uri = uri.replace(userInfo: '');
     // 脚本自带 timeout 常按 10s 写，落雪源首次解析的
     // 单请求可能更慢：下限抬到 15s、上限 60s 防挂死。
     final timeoutMs = ((req['timeout'] as num?)?.toInt() ?? 15000).clamp(
@@ -215,22 +273,42 @@ class PluginHost {
     if (bodyBytes != null && bodyBytes.length > 4 * 1024 * 1024) {
       throw const OnlineException('音源请求体过大，已拒绝');
     }
+    // 请求头白名单校验：数量/单值/总量封顶，名字须是
+    // 合法 token，值不带控制字符；hop-by-hop 与伪造
+    // Host/Content-Length 类一律拒绝，不让插件借宿主
+    // 连接做请求走私或虚拟主机冒充。
+    final sanitizedHeaders = <(String, String)>[];
     final reqHeaders = req['headers'];
-    if (reqHeaders is Map) {
+    if (reqHeaders != null) {
+      if (reqHeaders is! Map) {
+        throw const OnlineException('音源请求头不正确');
+      }
+      if (reqHeaders.length > 64) {
+        throw const OnlineException('音源请求头过多，已拒绝');
+      }
       var headerBytes = 0;
-      reqHeaders.forEach((k, v) {
-        headerBytes += '$k'.length + '${v ?? ''}'.length + 4;
-      });
-      if (headerBytes > 64 * 1024) {
-        throw const OnlineException('音源请求头过大，已拒绝');
+      for (final e in reqHeaders.entries) {
+        final name = '${e.key}'.trim();
+        final lower = name.toLowerCase();
+        if (!RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").hasMatch(name) ||
+            _blockedRequestHeaders.contains(lower)) {
+          throw const OnlineException('音源请求头不正确');
+        }
+        if (e.value == null) continue;
+        final value = '${e.value}';
+        if (value.length > 8192 ||
+            value.codeUnits.any((u) => (u < 0x20 && u != 0x09) || u == 0x7f)) {
+          throw const OnlineException('音源请求头不正确');
+        }
+        headerBytes += name.length + value.length + 4;
+        if (headerBytes > 32 * 1024) {
+          throw const OnlineException('音源请求头过大，已拒绝');
+        }
+        sanitizedHeaders.add((name, value));
       }
     }
     var sendBody = bodyBytes != null;
-    String? prevHost;
-    // 共享连接池：落雪源后端 TLS 握手实测可达十余秒，
-    // 每请求新建连接等于每次解析都重付握手。复用连接后
-    // 同域名后续请求只剩服务端响应时间。空闲 60s 回收。
-    final client = _sharedClient;
+    Uri? prevUri;
     for (var hop = 0; ; hop++) {
       if (uri!.scheme != 'http' && uri.scheme != 'https') {
         throw const OnlineException('音源请求地址不正确');
@@ -248,27 +326,48 @@ class PluginHost {
         throw const OnlineException('音源请求超时');
       }
       checkCancelled();
-      final request = await client.openUrl(method, uri).timeout(remain);
+      // 解析预检 + 连接固定已校验地址：域名解析出私网
+      // 地址整组拒绝，连接只连校验过的 IP（TLS SNI 与
+      // 证书校验仍按原域名），堵 DNS 重绑定。走环境
+      // 代理时由代理再解析，只做预检（残余见 _clientFor）。
+      final client = await _clientFor(uri, remain);
+      checkCancelled();
+      final HttpClientRequest request;
+      try {
+        request = await client.openUrl(method, uri).timeout(remain);
+      } on SocketException {
+        _evictPinnedClient(uri.host);
+        rethrow;
+      }
       inFlight = request;
       checkCancelled();
       request.followRedirects = false;
-      final headers = req['headers'];
-      if (headers is Map) {
-        headers.forEach((k, v) {
-          if (v == null) return;
-          // 跨域重定向不带 Authorization，防凭证被 302 带走。
-          if (prevHost != null &&
-              prevHost != uri!.host &&
-              '$k'.toLowerCase() == 'authorization') {
-            return;
-          }
-          request.headers.set('$k', '$v');
-        });
+      final downgrade =
+          prevUri != null && prevUri.scheme == 'https' && uri.scheme == 'http';
+      final crossOrigin =
+          prevUri != null &&
+          (prevUri.host != uri.host || prevUri.port != uri.port);
+      for (final (name, value) in sanitizedHeaders) {
+        final lower = name.toLowerCase();
+        // 跨主机/跨端口或 https 降级 http：凭证头不带
+        // 去下一跳，防 302 把 Cookie/令牌带走；Referer
+        // 跨主机同样剥（路径里可能带签名）。
+        if ((crossOrigin || downgrade) && _credentialHeaders.contains(lower)) {
+          continue;
+        }
+        if (crossOrigin && lower == 'referer') continue;
+        request.headers.set(name, value);
       }
       if (sendBody && bodyBytes != null) request.add(bodyBytes);
-      final response = await request.close().timeout(
-        deadline.difference(DateTime.now()),
-      );
+      final HttpClientResponse response;
+      try {
+        response = await request.close().timeout(
+          deadline.difference(DateTime.now()),
+        );
+      } on SocketException {
+        _evictPinnedClient(uri.host);
+        rethrow;
+      }
       checkCancelled();
       final redirect = nextRedirect(
         method: method,
@@ -280,9 +379,13 @@ class PluginHost {
         // 排空响应体再走下一跳，连接才能回池复用；排空
         // 本身也受总截止约束，超限直接放弃这条连接。
         try {
-          await response
-              .fold<int>(0, (n, chunk) => n + chunk.length)
-              .timeout(deadline.difference(DateTime.now()));
+          var drained = 0;
+          await for (final chunk in response.timeout(
+            deadline.difference(DateTime.now()),
+          )) {
+            drained += chunk.length;
+            if (drained > 1024 * 1024) break;
+          }
         } catch (_) {
           // 排空失败不掩盖重定向本身，下一跳新建连接。
         }
@@ -293,7 +396,7 @@ class PluginHost {
           'online http redirect plugin=$pluginLabel host=${uri.host} '
           'status=${response.statusCode} hop=$hop',
         );
-        prevHost = uri.host;
+        prevUri = uri;
         method = redirect.method;
         uri = redirect.uri;
         sendBody = redirect.sendBody && bodyBytes != null;
@@ -340,8 +443,13 @@ class PluginHost {
         bodyTimer.cancel();
       }
       final responseHeaders = <String, String>{};
+      var responseHeaderBytes = 0;
       response.headers.forEach((name, values) {
-        responseHeaders[name] = values.join(', ');
+        if (responseHeaders.length >= 128) return;
+        final value = values.join(', ');
+        responseHeaderBytes += name.length + value.length;
+        if (responseHeaderBytes > 64 * 1024) return;
+        responseHeaders[name] = value;
       });
       final text = utf8.decode(bytes, allowMalformed: true);
       Object? data = text;
@@ -365,6 +473,149 @@ class PluginHost {
     }
   }
 
+  static const _credentialHeaders = {
+    'authorization',
+    'cookie',
+    'proxy-authorization',
+    'x-api-key',
+    'api-key',
+  };
+
+  static const _blockedRequestHeaders = {
+    'host',
+    'content-length',
+    'transfer-encoding',
+    'connection',
+    'keep-alive',
+    'proxy-connection',
+    'proxy-authorization',
+    'te',
+    'trailer',
+    'trailers',
+    'upgrade',
+    'expect',
+    'via',
+    'forwarded',
+    'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+  };
+
+  /// 按域名缓存的固定地址连接池：校验过的地址在
+  /// TTL 内复用连接（TLS 握手实测可达十余秒，不
+  /// 每请求重付），过期关闭重解析重校验。
+  static final _pinnedClients =
+      <String, ({HttpClient client, DateTime expires})>{};
+  static final _pinnedPending = <String, Future<HttpClient>>{};
+
+  static void _evictPinnedClient(String host) {
+    final entry = _pinnedClients.remove(host.toLowerCase());
+    entry?.client.close(force: true);
+  }
+
+  /// 选连接：IP 字面量已在字面校验过，用共享池；
+  /// 域名先解析预检（任一私网整组拒绝），再用只连
+  /// 已校验地址的固定池。环境代理非直连时连接由
+  /// 代理建立、目标由代理再解析，固定不了，只保留
+  /// 预检——这是已知残余，代理本身是用户配置。
+  static Future<HttpClient> _clientFor(Uri uri, Duration remain) async {
+    final host = uri.host.toLowerCase();
+    if (InternetAddress.tryParse(host) != null) return _sharedClient;
+    final proxy = HttpClient.findProxyFromEnvironment(uri);
+    if (proxy != 'DIRECT') {
+      final addrs = await InternetAddress.lookup(host).timeout(remain);
+      if (!addressesAllPublic(addrs)) {
+        throw const OnlineException('音源请求被拦截：不允许访问本地网络');
+      }
+      return _sharedClient;
+    }
+    final cached = _pinnedClients[host];
+    if (cached != null && cached.expires.isAfter(DateTime.now())) {
+      return cached.client;
+    }
+    if (cached != null) {
+      _pinnedClients.remove(host);
+      cached.client.close();
+    }
+    final pending = _pinnedPending[host];
+    if (pending != null) return pending;
+    final future = () async {
+      final addrs = await InternetAddress.lookup(host).timeout(remain);
+      if (!addressesAllPublic(addrs)) {
+        AppLog.warn('online http blocked dns host=$host');
+        throw const OnlineException('音源请求被拦截：不允许访问本地网络');
+      }
+      final client = _pinnedClient(host, addrs);
+      _pinnedClients[host] = (
+        client: client,
+        expires: DateTime.now().add(const Duration(seconds: 120)),
+      );
+      return client;
+    }();
+    _pinnedPending[host] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_pinnedPending[host], future)) {
+        _pinnedPending.remove(host);
+      }
+    }
+  }
+
+  static HttpClient _pinnedClient(String host, List<InternetAddress> addrs) {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 60)
+      ..userAgent = _sharedClient.userAgent;
+    client.connectionFactory = (url, proxyHost, proxyPort) {
+      var cancelled = false;
+      Socket? live;
+      final future = () async {
+        Object? lastError;
+        for (final addr in addrs) {
+          try {
+            var socket = await Socket.connect(
+              addr,
+              url.port,
+              timeout: const Duration(seconds: 15),
+            );
+            live = socket;
+            if (cancelled) {
+              socket.destroy();
+              throw const SocketException('cancelled');
+            }
+            if (url.scheme == 'https') {
+              // SNI 与证书校验按原域名，不按固定 IP。
+              socket = await SecureSocket.secure(socket, host: url.host);
+              live = socket;
+            }
+            return socket;
+          } catch (e) {
+            lastError = e;
+            live?.destroy();
+            live = null;
+            if (cancelled) rethrow;
+          }
+        }
+        throw lastError ?? const SocketException('connect failed');
+      }();
+      return Future.value(
+        ConnectionTask.fromSocket(future, () {
+          cancelled = true;
+          live?.destroy();
+        }),
+      );
+    };
+    return client;
+  }
+
+  /// 测试用：把 [host] 的连接固定到 [addrs]，验证
+  /// Host 头与连接目标分离。
+  static HttpClient pinnedClientForTest(
+    String host,
+    List<InternetAddress> addrs,
+  ) => _pinnedClient(host, addrs);
+
   static final HttpClient _sharedClient = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15)
     ..idleTimeout = const Duration(seconds: 60)
@@ -383,25 +634,77 @@ class PluginHost {
     if (h.startsWith('[') && h.endsWith(']')) {
       h = h.substring(1, h.length - 1);
     }
-    if (h.endsWith('.')) h = h.substring(0, h.length - 1);
+    // 百分号编码形态（%31%32%37...）先解码再判；
+    // 解完仍带 % 的是 zone id（fe80::1%eth0）等
+    // 非常规形态，一律 fail-closed 拦截。
+    if (h.contains('%')) {
+      var decoded = h;
+      for (var i = 0; i < 3 && decoded.contains('%'); i++) {
+        try {
+          decoded = Uri.decodeComponent(decoded);
+        } catch (_) {
+          return true;
+        }
+      }
+      if (decoded.contains('%') || decoded.contains('/')) return true;
+      return isPrivateHost(decoded);
+    }
+    // 尾点全剥（localhost.. 多尾点同样是本机）。
+    while (h.endsWith('.')) {
+      h = h.substring(0, h.length - 1);
+    }
     if (h.isEmpty) return true;
+    // 控制字符/空白/非 ASCII（同形字冒充）/空标签
+    // 都是非常规主机形态，fail-closed；合法域名在
+    // Uri.host 里已是 punycode ASCII。
+    if (h.codeUnits.any((u) => u <= 0x20 || u == 0x7f || u > 0x7e)) {
+      return true;
+    }
+    if (h.startsWith('.') || h.contains('..')) return true;
     if (h == 'localhost' ||
         h.endsWith('.localhost') ||
         h.endsWith('.local') ||
+        h.endsWith('.localdomain') ||
         h.endsWith('.home.arpa') ||
-        h.endsWith('.internal')) {
+        h.endsWith('.internal') ||
+        h.endsWith('.intranet') ||
+        h.endsWith('.lan') ||
+        h.endsWith('.home') ||
+        h.endsWith('.corp') ||
+        h.endsWith('.private') ||
+        h.endsWith('.invalid') ||
+        h.endsWith('.test') ||
+        h.endsWith('.example') ||
+        h.endsWith('.onion')) {
       return true;
     }
     final addr = InternetAddress.tryParse(h);
     if (addr != null) return _isPrivateAddress(addr.rawAddress);
+    // 冒号形态却解析不了的 IPv6 字面量 fail-closed。
+    if (h.contains(':')) return true;
     // inet_aton 缩写形态 InternetAddress 不认，手动解。
     final v4 = _parseAtonV4(h);
     if (v4 != null) return _isPrivateV4(v4);
     if (_looksNumericHost(h)) return true;
     // 单标签主机名只可能靠内网 DNS/搜索域解析，按私网拦。
-    if (!h.contains('.') && !h.contains(':')) return true;
+    if (!h.contains('.')) return true;
+    // 标签形态校验：字母数字与连字符/下划线，
+    // 不以连字符开头结尾；其余 fail-closed。
+    for (final label in h.split('.')) {
+      if (label.isEmpty ||
+          label.length > 63 ||
+          !RegExp(r'^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$').hasMatch(label)) {
+        return true;
+      }
+    }
+    if (h.length > 253) return true;
     return false;
   }
+
+  /// 解析结果校验：任一地址是私网就整组拒绝，
+  /// 防公开域名混排私网地址做重绑定。
+  static bool addressesAllPublic(List<InternetAddress> addrs) =>
+      addrs.isNotEmpty && addrs.every((a) => !_isPrivateAddress(a.rawAddress));
 
   static bool _looksNumericHost(String h) =>
       RegExp(r'^[0-9a-fx.]+$').hasMatch(h) &&
@@ -450,21 +753,63 @@ class PluginHost {
   static bool _isPrivateAddress(List<int> raw) {
     if (raw.length == 4) return _isPrivateV4(raw);
     if (raw.length != 16) return true;
-    // ::ffff:a.b.c.d 映射与 64:ff9b::/96 内嵌 v4 按 v4 判。
-    final mapped =
-        raw.take(10).every((b) => b == 0) && raw[10] == 0xff && raw[11] == 0xff;
+    bool headZeros(int n) => raw.take(n).every((b) => b == 0);
+    // ::a.b.c.d 兼容形态、::ffff:a.b.c.d 映射形态、
+    // ::ffff:0:a.b.c.d 翻译形态、64:ff9b::/96 内嵌
+    // v4 都按内嵌 v4 判。
+    final compat = headZeros(12);
+    final mapped = headZeros(10) && raw[10] == 0xff && raw[11] == 0xff;
+    final translated =
+        headZeros(8) &&
+        raw[8] == 0xff &&
+        raw[9] == 0xff &&
+        raw[10] == 0 &&
+        raw[11] == 0;
     final nat64 =
         raw[0] == 0x00 &&
         raw[1] == 0x64 &&
         raw[2] == 0xff &&
         raw[3] == 0x9b &&
         raw.sublist(4, 12).every((b) => b == 0);
-    if (mapped || nat64) return _isPrivateV4(raw.sublist(12));
+    if (compat) return true; // 兼容形态已弃用，整段拦
+    if (mapped || translated || nat64) {
+      return _isPrivateV4(raw.sublist(12));
+    }
+    // 本地 NAT64 64:ff9b:1::/48 整段拦（翻译目标
+    // 不可控）；6to4 2002::/16 内嵌 v4 按 v4 判。
+    if (raw[0] == 0x00 &&
+        raw[1] == 0x64 &&
+        raw[2] == 0xff &&
+        raw[3] == 0x9b &&
+        raw[4] == 0x00 &&
+        raw[5] == 0x01) {
+      return true;
+    }
+    if (raw[0] == 0x20 && raw[1] == 0x02) {
+      return _isPrivateV4(raw.sublist(2, 6));
+    }
     if (raw.every((b) => b == 0)) return true; // ::
     if (raw.take(15).every((b) => b == 0) && raw[15] == 1) return true;
     if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return true; // fe80::/10
+    if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0xc0) return true; // fec0::/10
     if ((raw[0] & 0xfe) == 0xfc) return true; // fc00::/7
     if (raw[0] == 0xff) return true; // ff00::/8 组播
+    // 100::/64 丢弃段。
+    if (raw[0] == 0x01 &&
+        raw[1] == 0x00 &&
+        raw.sublist(2, 8).every((b) => b == 0)) {
+      return true;
+    }
+    // 2001::/32 Teredo、2001:2::/48 基准、2001:db8::/32
+    // 文档、2001:10::/28 与 2001:20::/28 ORCHID、
+    // 5f00::/16 SRv6 段标识：都不是正常公网服务地址。
+    if (raw[0] == 0x20 && raw[1] == 0x01) {
+      if (raw[2] == 0x00 && raw[3] == 0x00) return true;
+      if (raw[2] == 0x00 && raw[3] == 0x02) return true;
+      if (raw[2] == 0x0d && raw[3] == 0xb8) return true;
+      if ((raw[2] & 0xf0) == 0x10 || (raw[2] & 0xf0) == 0x20) return true;
+    }
+    if (raw[0] == 0x5f && raw[1] == 0x00) return true;
     return false;
   }
 
@@ -478,7 +823,23 @@ class PluginHost {
         (a == 172 && c >= 16 && c <= 31) ||
         (a == 192 && c == 0) || // 192.0.0.0/24 特殊用途
         (a == 192 && c == 168) ||
+        (a == 192 && c == 88 && b[2] == 99) || // 192.88.99.0/24 已弃用中继
+        (a == 198 && c == 51 && b[2] == 100) || // 文档段
+        (a == 203 && c == 0 && b[2] == 113) || // 文档段
         (a == 198 && (c == 18 || c == 19)) || // 基准测试 198.18/15
         a >= 224; // 组播 + 保留
   }
+}
+
+class _ZlibTooLarge extends OnlineException {
+  const _ZlibTooLarge() : super('zlib 结果过大，已拒绝');
+}
+
+class _CountingSink implements Sink<List<int>> {
+  _CountingSink(this._onChunk);
+  final void Function(List<int>) _onChunk;
+  @override
+  void add(List<int> chunk) => _onChunk(chunk);
+  @override
+  void close() {}
 }
