@@ -791,7 +791,13 @@ class ScanCoordinator extends ChangeNotifier {
       var changed = false;
       for (final song in allSongs) {
         if (hasCoverMap.containsKey(song.path)) continue;
-        final r = cache.get(song.path, song.sizeBytes);
+        final lrcSig = await MediaTagsCache.lrcSignature(song.path);
+        final r = cache.get(
+          song.path,
+          song.sizeBytes,
+          mtime: song.dateModified,
+          lrcSig: lrcSig,
+        );
         if (r == null) continue;
         hasCoverMap[song.path] = r['hasCover']!;
         hasLyricsMap[song.path] = r['hasLyrics']!;
@@ -839,8 +845,15 @@ class ScanCoordinator extends ChangeNotifier {
             hasLyricsMap.containsKey(song.path)) {
           continue;
         }
-        var r = cache.get(song.path, song.sizeBytes);
+        final lrcSig = await MediaTagsCache.lrcSignature(song.path);
+        var r = cache.get(
+          song.path,
+          song.sizeBytes,
+          mtime: song.dateModified,
+          lrcSig: lrcSig,
+        );
         final fromCache = r != null;
+        final generation = cache.generation;
         r ??= await MediaTagsService.checkTags(song.id, song.path);
         if (r != null) {
           cache.putMemory(
@@ -848,6 +861,9 @@ class ScanCoordinator extends ChangeNotifier {
             song.sizeBytes,
             r['hasCover']!,
             r['hasLyrics']!,
+            mtime: song.dateModified,
+            lrcSig: lrcSig,
+            generation: generation,
           );
           hasCoverMap[song.path] = r['hasCover']!;
           hasLyricsMap[song.path] = r['hasLyrics']!;
@@ -884,9 +900,10 @@ class ScanCoordinator extends ChangeNotifier {
     hasCoverMap.remove(path);
     hasLyricsMap.remove(path);
     _tagsVersion++;
+    CoverArtService.invalidatePath(path);
     try {
       final cache = await _loadTagsCache();
-      cache.removeMemory(path);
+      cache.invalidate(path);
       await cache.flush();
     } catch (e) {
       AppLog.warn('scan_coordinator ignored error', e);

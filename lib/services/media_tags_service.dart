@@ -30,69 +30,177 @@ class MediaTagsService {
   }
 }
 
-/// 封面/歌词检测结果缓存：key=path，value={size, mtime, hasCover, hasLyrics}
+/// 封面/歌词检测结果缓存：key=path，
+/// value={size, mtime, lrcSig, hasCover, hasLyrics}。
+/// 命中必须 size+mtime+lrcSig 全对（M27）：外部改封面
+/// （mtime 变）或同名 .lrc 新增/变化（lrcSig 变）不再
+/// 命中旧结果；mtime 未知（<=0）不查不用。单例共享 +
+/// 写入串行队列 + 代次：失效后旧代次在途结果不写回。
 class MediaTagsCache {
   static const _fileName = 'media_tags_cache.json';
   final Map<String, Map<String, dynamic>> _map;
+  int _generation = 0;
+  Future<void> _writeQueue = Future.value();
 
   MediaTagsCache(this._map);
 
-  static Future<MediaTagsCache> load() async {
+  static MediaTagsCache? _instance;
+  static Future<MediaTagsCache>? _loading;
+
+  int get generation => _generation;
+
+  static void debugResetSingleton() {
+    _instance = null;
+    _loading = null;
+  }
+
+  static Future<MediaTagsCache> load() {
+    if (_instance != null) return Future.value(_instance);
+    return _loading ??= _loadFromDisk().then((c) {
+      _instance = c;
+      _loading = null;
+      return c;
+    });
+  }
+
+  static Future<MediaTagsCache> _loadFromDisk() async {
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
       if (!await f.exists()) return MediaTagsCache({});
       final m = Map<String, dynamic>.from(json.decode(await f.readAsString()));
-      return MediaTagsCache(
-        m.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map))),
-      );
+      final map = <String, Map<String, dynamic>>{};
+      for (final e in m.entries) {
+        // 坏条目逐条隔离，不拖垮整表
+        if (e.value is Map) {
+          map[e.key] = Map<String, dynamic>.from(e.value as Map);
+        }
+      }
+      return MediaTagsCache(map);
     } catch (e) {
       AppLog.warn('media_tags_service error', e);
       return MediaTagsCache({});
     }
   }
 
-  /// 命中返回 {'hasCover':bool,'hasLyrics':bool}，未命中返回 null
-  Map<String, bool>? get(String path, int size) {
+  /// 同名 .lrc 状态签名：两个候选名（换扩展名/追加扩展名）
+  /// 的存在性+大小+mtime。异步 stat，不卡界面。
+  static Future<String> lrcSignature(String path) async {
+    final dot = path.lastIndexOf('.');
+    final slash = path.lastIndexOf('/');
+    final stem = dot > slash ? path.substring(0, dot) : path;
+    final parts = <String>[];
+    for (final candidate in ['$stem.lrc', '$path.lrc']) {
+      try {
+        final st = await File(candidate).stat();
+        if (st.type == FileSystemEntityType.notFound) {
+          parts.add('0');
+        } else {
+          parts.add(
+            '1:${st.size}:${st.modified.millisecondsSinceEpoch}',
+          );
+        }
+      } catch (_) {
+        parts.add('?');
+      }
+    }
+    return parts.join('|');
+  }
+
+  /// 命中返回 {'hasCover':bool,'hasLyrics':bool}，未命中返回 null。
+  /// mtime<=0 或 lrcSig 缺失视为未知，不命中（M27）。
+  Map<String, bool>? get(
+    String path,
+    int size, {
+    int mtime = 0,
+    String? lrcSig,
+  }) {
+    if (size <= 0 || mtime <= 0 || lrcSig == null) return null;
     final e = _map[path];
     if (e == null) return null;
-    if (e['size'] != size) return null;
+    if (e['size'] != size || e['mtime'] != mtime || e['lrcSig'] != lrcSig) {
+      return null;
+    }
     return {
       'hasCover': e['hasCover'] == true,
       'hasLyrics': e['hasLyrics'] == true,
     };
   }
 
-  Future<void> put(String path, int size, bool hasCover, bool hasLyrics) async {
-    putMemory(path, size, hasCover, hasLyrics);
+  Future<void> put(
+    String path,
+    int size,
+    bool hasCover,
+    bool hasLyrics, {
+    int mtime = 0,
+    String? lrcSig,
+    int? generation,
+  }) async {
+    putMemory(
+      path,
+      size,
+      hasCover,
+      hasLyrics,
+      mtime: mtime,
+      lrcSig: lrcSig,
+      generation: generation,
+    );
     await _save();
   }
 
-  /// 只写内存不落盘，攒批后 [flush]：批量检测时避免每首全文件写一遍。
-  void putMemory(String path, int size, bool hasCover, bool hasLyrics) {
-    _map[path] = {'size': size, 'hasCover': hasCover, 'hasLyrics': hasLyrics};
+  /// 只写内存不落盘，攒批后 [flush]。代次不符（期间已
+  /// 失效）或键不完整时拒绝写入返回 false。
+  bool putMemory(
+    String path,
+    int size,
+    bool hasCover,
+    bool hasLyrics, {
+    int mtime = 0,
+    String? lrcSig,
+    int? generation,
+  }) {
+    if (generation != null && generation != _generation) return false;
+    if (size <= 0 || mtime <= 0 || lrcSig == null) return false;
+    _map[path] = {
+      'size': size,
+      'mtime': mtime,
+      'lrcSig': lrcSig,
+      'hasCover': hasCover,
+      'hasLyrics': hasLyrics,
+    };
+    return true;
   }
 
-  /// 只删内存条目，配合 [flush] 落盘：外部编辑（Lyrico）保存后
-  /// 失效旧结果，同名 .lrc 刚生成时音频 size 没变，不删会命中旧值。
-  void removeMemory(String path) => _map.remove(path);
+  /// 失效一条并递增代次：旧代次在途检测结果不再写回。
+  void invalidate(String path) {
+    _map.remove(path);
+    _generation++;
+  }
+
+  void removeMemory(String path) => invalidate(path);
 
   Future<void> flush() => _save();
 
-  Future<void> _save() async {
-    final trimmed = CacheService.trimMap(_map);
-    if (trimmed.length != _map.length) {
-      _map
-        ..clear()
-        ..addAll(trimmed);
-    }
-    try {
-      final dir = await CacheService.cacheDir();
-      final f = File('${dir.path}/$_fileName');
-      await f.writeAsString(json.encode(_map));
-    } catch (e) {
-      AppLog.warn('media_tags_service ignored error', e);
-    }
+  Future<void> _save() {
+    // 写入串行队列：并发 flush 不互相覆盖半截文件
+    _writeQueue = _writeQueue.then((_) async {
+      final trimmed = CacheService.trimMap(_map);
+      if (trimmed.length != _map.length) {
+        _map
+          ..clear()
+          ..addAll(trimmed);
+      }
+      try {
+        final dir = await CacheService.cacheDir();
+        final f = File('${dir.path}/$_fileName');
+        final tmp = File('${f.path}.tmp');
+        await tmp.writeAsString(json.encode(_map), flush: true);
+        await tmp.rename(f.path);
+      } catch (e) {
+        AppLog.warn('media_tags_service ignored error', e);
+      }
+    });
+    return _writeQueue;
   }
 }
 
@@ -127,6 +235,39 @@ class CoverArtService {
   static var _writesSincePrune = 0;
   static var _prebuildGen = 0;
 
+  // 负缓存/失败区分（M28）：原生 coverArt 对无封面、异常、
+  // OOM、缩略图失败一律返回 null，Dart 侧无法区分 noCover
+  // 与 error。口径：超时/平台异常/非字节返回 = error，不写
+  // .none 负缓存、不记内存负结果，只记失败时间短时后重试；
+  // 原生正常返回 null = noCover，写负缓存但 7 天过期，
+  // 避免瞬时失败永久无图。
+  static const negativeCacheTtl = Duration(days: 7);
+  static const coverFailRetryDelay = Duration(seconds: 60);
+  static final _negativeAt = <String, DateTime>{};
+  static final _failAt = <String, DateTime>{};
+  // per-path 代次（M27）：失效后旧在途结果不写回缓存
+  static final _pathGenerations = <String, int>{};
+
+  static bool isNegativeExpired(DateTime modified, DateTime now) =>
+      now.difference(modified) >= negativeCacheTtl;
+
+  static bool shouldRetryCoverFail(DateTime? lastFailAt, DateTime now) =>
+      lastFailAt == null ||
+      now.difference(lastFailAt) >= coverFailRetryDelay;
+
+  /// 失效某路径全部档位封面（外部编辑后调用）。
+  static void invalidatePath(String path) {
+    _pathGenerations[path] = (_pathGenerations[path] ?? 0) + 1;
+    final prefix = '$path|';
+    for (final key in _cache.keys.where((k) => k.startsWith(prefix)).toList()) {
+      final removed = _cache.remove(key);
+      _cacheBytes -= removed?.length ?? 0;
+      _negativeAt.remove(key);
+      _failAt.remove(key);
+    }
+    _inflight.removeWhere((k, _) => k.startsWith(prefix));
+  }
+
   /// 测试观测：历史最大并发。
   static var debugMaxConcurrent = 0;
 
@@ -139,6 +280,9 @@ class CoverArtService {
   static void debugReset() {
     _cache.clear();
     _inflight.clear();
+    _negativeAt.clear();
+    _failAt.clear();
+    _pathGenerations.clear();
     _cacheBytes = 0;
     _resolvedDir = null;
     debugMaxConcurrent = 0;
@@ -195,7 +339,14 @@ class CoverArtService {
     final name = _diskName(key);
     try {
       final none = File('${dir.path}/$name.none');
-      if (await none.exists()) return (null, true);
+      if (await none.exists()) {
+        final modified = await none.lastModified();
+        if (!isNegativeExpired(modified, DateTime.now())) {
+          return (null, true);
+        }
+        await none.delete().catchError((_) => none);
+        return (null, false);
+      }
       final f = File('${dir.path}/$name.jpg');
       if (await f.exists()) {
         final bytes = await f.readAsBytes();
@@ -268,6 +419,12 @@ class CoverArtService {
     final old = _cache.remove(key);
     if (old != null) _cacheBytes -= old.length;
     _cache[key] = bytes;
+    if (bytes == null) {
+      _negativeAt[key] = DateTime.now();
+    } else {
+      _negativeAt.remove(key);
+      _failAt.remove(key);
+    }
     _cacheBytes += bytes?.length ?? 0;
     while (_cache.length > _maxEntries || _cacheBytes > _maxCacheBytes) {
       final oldest = _cache.remove(_cache.keys.first);
@@ -283,16 +440,33 @@ class CoverArtService {
   static (bool, Uint8List?) _peekSync(String key) {
     if (_cache.containsKey(key)) {
       final hit = _cache.remove(key);
+      if (hit == null) {
+        final at = _negativeAt[key];
+        if (at != null && isNegativeExpired(at, DateTime.now())) {
+          _negativeAt.remove(key);
+          return (false, null);
+        }
+      }
       _cache[key] = hit; // LRU 触碰
       return (true, hit);
+    }
+    if (!shouldRetryCoverFail(_failAt[key], DateTime.now())) {
+      return (true, null);
     }
     final dir = debugDiskDir ?? _resolvedDir;
     if (dir == null) return (false, null);
     try {
       final name = _diskName(key);
-      if (File('${dir.path}/$name.none').existsSync()) {
-        _remember(key, null);
-        return (true, null);
+      final none = File('${dir.path}/$name.none');
+      if (none.existsSync()) {
+        if (!isNegativeExpired(none.lastModifiedSync(), DateTime.now())) {
+          _remember(key, null);
+          return (true, null);
+        }
+        try {
+          none.deleteSync();
+        } catch (_) {}
+        return (false, null);
       }
       final f = File('${dir.path}/$name.jpg');
       if (f.existsSync()) {
@@ -330,20 +504,34 @@ class CoverArtService {
 
   static Future<Uint8List?> _load(
     String key,
+    String pathKey,
     Future<Uint8List?> Function(int bucket) fetchNative,
     int bucket, {
     bool lowPriority = false,
   }) {
     if (_cache.containsKey(key)) {
-      final hit = _cache.remove(key);
-      _cache[key] = hit; // LRU 触碰
-      return Future.value(hit);
+      final hit = _cache[key];
+      if (hit != null ||
+          !isNegativeExpired(
+            _negativeAt[key] ?? DateTime.now(),
+            DateTime.now(),
+          )) {
+        _cache.remove(key);
+        _cache[key] = hit;
+        return Future.value(hit);
+      }
+      _cache.remove(key);
+      _negativeAt.remove(key);
     }
-    return _inflight.putIfAbsent(key, () async {
+    if (!shouldRetryCoverFail(_failAt[key], DateTime.now())) {
+      return Future.value(null);
+    }
+    final generation = _pathGenerations[pathKey] ?? 0;
+    late final Future<Uint8List?> future;
+    future = _inflight.putIfAbsent(key, () async {
       Uint8List? bytes;
+      var isError = false;
       try {
-        // 磁盘命中不占原生限流名额：旧写法读盘也排队，
-        // 可见行要等前面几行读完才出图，逐行闪占位。
         final (disk, hit) = await _diskRead(key);
         if (hit) {
           bytes = disk;
@@ -354,15 +542,27 @@ class CoverArtService {
           } finally {
             _release();
           }
-          await _diskWrite(key, bytes);
+          // 代次已变（期间失效）：结果照常返回但不写回
+          if ((_pathGenerations[pathKey] ?? 0) == generation) {
+            await _diskWrite(key, bytes);
+          }
         }
       } catch (e) {
+        // error（超时/平台异常/非字节）：不写负缓存（M28）
+        isError = true;
         AppLog.warn('cover art load failed', e);
       }
-      _remember(key, bytes);
-      _inflight.remove(key);
-      return bytes;
+      if ((_pathGenerations[pathKey] ?? 0) == generation) {
+        if (isError) {
+          _failAt[key] = DateTime.now();
+        } else {
+          _remember(key, bytes);
+        }
+      }
+      if (identical(_inflight[key], future)) _inflight.remove(key);
+      return isError ? null : bytes;
     });
+    return future;
   }
 
   static Future<Uint8List?> load(
@@ -377,11 +577,14 @@ class CoverArtService {
     final key = '$path|$mtime|$sizeBytes|$bucket';
     return _load(
       key,
+      path,
       (b) async {
         final r = await ScanChannel.channel
             .invokeMethod('coverArt', {'id': id, 'path': path, 'maxSize': b})
             .timeout(const Duration(seconds: 15));
-        return (r is Uint8List && r.isNotEmpty) ? r : null;
+        if (r == null) return null;
+        if (r is Uint8List && r.isNotEmpty) return r;
+        throw const FormatException('coverArt returned non-bytes');
       },
       bucket,
       lowPriority: lowPriority,
@@ -397,11 +600,13 @@ class CoverArtService {
     int maxSize = 160,
   }) {
     final bucket = bucketOf(maxSize.clamp(64, 512));
-    return _load('trash|$cacheKey|$bucket', (b) async {
+    return _load('trash|$cacheKey|$bucket', 'trash|$cacheKey', (b) async {
       final r = await ScanChannel.channel
           .invokeMethod('trashCoverArt', {...source, 'maxSize': b})
           .timeout(const Duration(seconds: 15));
-      return (r is Uint8List && r.isNotEmpty) ? r : null;
+      if (r == null) return null;
+      if (r is Uint8List && r.isNotEmpty) return r;
+      throw const FormatException('trashCoverArt returned non-bytes');
     }, bucket);
   }
 
