@@ -53,6 +53,7 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
   /// 歌 -> 状态（恢复后重新计算）。
   Map<String, ExportSongStatus> statuses = {};
   bool loading = true;
+  bool _restoring = false;
 
   @override
   void initState() {
@@ -61,7 +62,17 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => loading = true);
+    if (mounted) setState(() => loading = true);
+    try {
+      await _loadInner();
+    } catch (_) {
+      if (mounted) qSnack(context, '清单状态读取失败');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _loadInner() async {
     final trash = await TrashService.loadLog();
     // 同一原路径多条记录时取最新一条
     final trashByPath = <String, TrashRecord>{};
@@ -81,13 +92,24 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     if (mounted) {
       setState(() {
         statuses = m;
-        loading = false;
       });
     }
   }
 
   /// 恢复一首在回收站的歌。
   Future<void> _restore(SongFile s) async {
+    if (_restoring) return;
+    _restoring = true;
+    try {
+      await _restoreInner(s);
+    } catch (_) {
+      if (mounted) qSnack(context, '恢复失败');
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  Future<void> _restoreInner(SongFile s) async {
     final trash = await TrashService.loadLog();
     TrashRecord? record;
     for (final r in trash) {
@@ -104,8 +126,8 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
       context,
       result.ok
           ? result.renamed
-              ? '原位置已有文件，已恢复为 ${result.restoredPath}'
-              : '已恢复 ${s.displayName}'
+                ? '原位置已有文件，已恢复为 ${result.restoredPath}'
+                : '已恢复 ${s.displayName}'
           : '恢复失败',
     );
     if (result.ok) _load();

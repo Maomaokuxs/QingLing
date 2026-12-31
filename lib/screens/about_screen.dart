@@ -50,18 +50,27 @@ class _AboutScreenState extends State<AboutScreen> {
   @override
   void initState() {
     super.initState();
-    AppVersion.display().then((v) {
-      if (mounted) setState(() => _version = v);
-    });
+    AppVersion.display()
+        .then((v) {
+          if (mounted) setState(() => _version = v);
+        })
+        .catchError((_) {});
   }
 
   /// 检查更新：查 GitHub 最新 release，与当前版本比对。
   Future<void> _checkUpdate() async {
     if (_busy) return;
     setState(() => _checking = true);
-    final result = await (widget.checkUpdate ?? UpdateService.checkForUpdate)();
+    final UpdateCheckResult result;
+    try {
+      result = await (widget.checkUpdate ?? UpdateService.checkForUpdate)();
+    } catch (_) {
+      if (mounted) qSnack(context, '检查失败，请稍后再试');
+      return;
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
     if (!mounted) return;
-    setState(() => _checking = false);
     switch (result.status) {
       case UpdateStatus.upToDate:
         qSnack(context, '已是最新版本');
@@ -80,9 +89,16 @@ class _AboutScreenState extends State<AboutScreen> {
   Future<void> _redownload() async {
     if (_busy) return;
     setState(() => _redownloading = true);
-    final result = await (widget.latestInfo ?? UpdateService.latestInfo)();
+    final LatestInfoResult result;
+    try {
+      result = await (widget.latestInfo ?? UpdateService.latestInfo)();
+    } catch (_) {
+      if (mounted) qSnack(context, '获取最新版本失败，请检查网络');
+      return;
+    } finally {
+      if (mounted) setState(() => _redownloading = false);
+    }
     if (!mounted) return;
-    setState(() => _redownloading = false);
     if (result.info == null) {
       qSnack(
         context,

@@ -447,6 +447,7 @@ class _CacheTile extends StatefulWidget {
 
 class _CacheTileState extends State<_CacheTile> {
   int? _bytes;
+  bool _clearing = false;
 
   @override
   void initState() {
@@ -455,8 +456,12 @@ class _CacheTileState extends State<_CacheTile> {
   }
 
   Future<void> _reload() async {
-    final b = await CacheService.sizeBytes();
-    if (mounted) setState(() => _bytes = b);
+    try {
+      final b = await CacheService.sizeBytes();
+      if (mounted) setState(() => _bytes = b);
+    } catch (_) {
+      if (mounted) setState(() => _bytes = 0);
+    }
   }
 
   String _fmt(int b) {
@@ -466,6 +471,18 @@ class _CacheTileState extends State<_CacheTile> {
   }
 
   Future<void> _confirmClear() async {
+    if (_clearing) return;
+    _clearing = true;
+    try {
+      await _confirmClearInner();
+    } catch (_) {
+      if (mounted) qSnack(context, '清除缓存失败');
+    } finally {
+      _clearing = false;
+    }
+  }
+
+  Future<void> _confirmClearInner() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => QDialog(
@@ -751,7 +768,9 @@ class _DataDirTileState extends State<DataDirTile> {
   }
 
   Future<void> _reload() async {
-    await DataDir.load();
+    try {
+      await DataDir.load();
+    } catch (_) {}
     if (mounted) setState(() => _path = DataDir.displayPath);
   }
 
@@ -831,7 +850,7 @@ class _DataDirTileState extends State<DataDirTile> {
     if (action == 'default') {
       await _doSwitch();
     } else if (action == 'pick') {
-      final picked = await DataDir.pickDirectory();
+      final picked = await DataDir.pickDirectory().catchError((_) => null);
       if (picked == null || !mounted) return;
       if (DataDir.isInMusicDir(picked.path)) {
         _snack('不能选 Music 目录，回收站的歌会被重新扫进曲库');
@@ -870,6 +889,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _export() async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       final path = await BackupService.exportBackup();
@@ -936,7 +956,14 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _importFromList() async {
-    final names = await BackupService.listBackups();
+    if (_busy) return;
+    final List<String> names;
+    try {
+      names = await BackupService.listBackups();
+    } catch (_) {
+      _snack('备份列表读取失败');
+      return;
+    }
     if (!mounted) return;
     if (names.isEmpty) {
       _snack('备份目录里还没有备份文件');
@@ -970,10 +997,13 @@ class _DataTileState extends State<DataTile> {
       await _confirmImport(raw, picked);
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
+    } catch (_) {
+      _snack('读取备份失败');
     }
   }
 
   Future<void> _importFromFile() async {
+    if (_busy) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -985,6 +1015,8 @@ class _DataTileState extends State<DataTile> {
       await _confirmImport(raw, path.split('/').last);
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
+    } catch (_) {
+      _snack('读取备份失败');
     }
   }
 
@@ -1007,6 +1039,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _exportAllPlaylists() async {
+    if (_busy) return;
     try {
       await _saveTextFile(
         '清聆歌单.json',
@@ -1019,6 +1052,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _exportOnePlaylist() async {
+    if (_busy) return;
     final playlists = PlaylistService.playlists.value;
     final picked = await showDialog<Playlist>(
       context: context,
@@ -1052,9 +1086,7 @@ class _DataTileState extends State<DataTile> {
       await _saveTextFile(
         '${_safeFileName(picked.name)}.m3u8',
         result.content,
-        note: result.skipped > 0
-            ? '${result.skipped} 首无法写入 M3U8 已跳过'
-            : null,
+        note: result.skipped > 0 ? '${result.skipped} 首无法写入 M3U8 已跳过' : null,
       );
     } catch (e) {
       AppLog.warn('playlist export one failed', e);
@@ -1063,6 +1095,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _importPlaylist() async {
+    if (_busy) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['m3u8', 'm3u', 'json', 'txt'],

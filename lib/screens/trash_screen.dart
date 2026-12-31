@@ -25,6 +25,7 @@ class _TrashScreenState extends State<TrashScreen> {
   List<TrashRecord> records = [];
   List<ExportList> lists = [];
   bool loading = true;
+  bool _acting = false;
 
   @override
   void initState() {
@@ -33,28 +34,50 @@ class _TrashScreenState extends State<TrashScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => loading = true);
-    records = await TrashService.loadLog();
-    records.sort((a, b) => b.time.compareTo(a.time));
-    lists = await ExportListService.loadAll();
-    if (mounted) setState(() => loading = false);
+    if (mounted) setState(() => loading = true);
+    try {
+      records = await TrashService.loadLog();
+      records.sort((a, b) => b.time.compareTo(a.time));
+      lists = await ExportListService.loadAll();
+    } catch (_) {
+      if (mounted) qSnack(context, '回收站记录读取失败');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
   }
 
-  Future<void> _restore(TrashRecord r) async {
+  Future<void> _guarded(Future<void> Function() action) async {
+    if (_acting) return;
+    _acting = true;
+    try {
+      await action();
+    } catch (_) {
+      if (mounted) qSnack(context, '操作失败，请重试');
+    } finally {
+      _acting = false;
+    }
+  }
+
+  Future<void> _restore(TrashRecord r) => _guarded(() => _restoreInner(r));
+
+  Future<void> _restoreInner(TrashRecord r) async {
     final result = await TrashService.restoreOneDetailed(r);
     if (!mounted) return;
     qSnack(
       context,
       result.ok
           ? result.renamed
-              ? '原位置已有文件，已恢复为 ${result.restoredPath}'
-              : '已恢复 ${r.name}'
+                ? '原位置已有文件，已恢复为 ${result.restoredPath}'
+                : '已恢复 ${r.name}'
           : '恢复失败',
     );
     if (result.ok) _load();
   }
 
-  Future<void> _deletePermanent(TrashRecord r) async {
+  Future<void> _deletePermanent(TrashRecord r) =>
+      _guarded(() => _deletePermanentInner(r));
+
+  Future<void> _deletePermanentInner(TrashRecord r) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => QDialog(
@@ -88,7 +111,9 @@ class _TrashScreenState extends State<TrashScreen> {
     if (res.fileGone) _load();
   }
 
-  Future<void> _clearAll() async {
+  Future<void> _clearAll() => _guarded(() => _clearAllInner());
+
+  Future<void> _clearAllInner() async {
     if (records.isEmpty) return;
     final ok = await showDialog<bool>(
       context: context,
@@ -122,7 +147,9 @@ class _TrashScreenState extends State<TrashScreen> {
   }
 
   /// 导出当前清单：选格式分享，同时存一条删除记录快照。
-  Future<void> _exportCurrent() async {
+  Future<void> _exportCurrent() => _guarded(() => _exportCurrentInner());
+
+  Future<void> _exportCurrentInner() async {
     if (widget.groups.isEmpty) {
       qSnack(context, '暂无重复清单，请先扫描');
       return;
@@ -157,7 +184,10 @@ class _TrashScreenState extends State<TrashScreen> {
     if (mounted) _load();
   }
 
-  Future<void> _deleteList(ExportList list) async {
+  Future<void> _deleteList(ExportList list) =>
+      _guarded(() => _deleteListInner(list));
+
+  Future<void> _deleteListInner(ExportList list) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => QDialog(
@@ -292,7 +322,11 @@ class _TrashScreenState extends State<TrashScreen> {
                             leading: const QIconTile(QIcons.list),
                             title: _fmtTime(list.savedAt),
                             subtitle:
-                                '${list.source == 'delete' ? '删除备份 · ' : list.source == 'delete-pending' ? '删除待确认 · ' : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
+                                '${list.source == 'delete'
+                                    ? '删除备份 · '
+                                    : list.source == 'delete-pending'
+                                    ? '删除待确认 · '
+                                    : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
                             trailing: QIconButton(
                               icon: QIcons.delete,
                               tooltip: '删除记录',
