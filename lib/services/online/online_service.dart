@@ -34,11 +34,23 @@ class PluginImportOutcome {
     required this.fileName,
     this.importedName,
     this.error,
+    this.replacedFromVersion,
+    this.importedVersion,
   });
   final String fileName;
   final String? importedName;
   final String? error;
+
+  /// 同名替换时旧/新版本号（无版本为空串），给用户
+  /// 「已更新 vA → vB」反馈；非替换为 null。
+  final String? replacedFromVersion;
+  final String? importedVersion;
   bool get ok => error == null;
+  bool get replaced => replacedFromVersion != null;
+
+  String get replacedText =>
+      '已更新 ${replacedFromVersion!.isEmpty ? '旧版' : 'v$replacedFromVersion'}'
+      ' → ${importedVersion == null || importedVersion!.isEmpty ? '新版' : 'v$importedVersion'}';
 }
 
 /// 批量导入汇总文案：成功几个、失败哪几个及原因。
@@ -47,7 +59,10 @@ String summarizePluginImports(List<PluginImportOutcome> outcomes) {
   final bad = outcomes.where((e) => !e.ok).toList();
   final buf = StringBuffer('成功导入 ${ok.length} 个');
   if (ok.isNotEmpty) {
-    buf.write('：${ok.map((e) => e.importedName ?? e.fileName).join('、')}');
+    buf.write(
+      '：${ok.map((e) => '${e.importedName ?? e.fileName}'
+          '${e.replaced ? '（${e.replacedText}）' : ''}').join('、')}',
+    );
   }
   if (bad.isNotEmpty) {
     buf.write('\n失败 ${bad.length} 个：');
@@ -226,7 +241,8 @@ class OnlineService {
   /// 导入音源插件文件：自动识别 MusicFree / 落雪源，
   /// 探针验证后落盘进索引。失败抛 [OnlineException]，
   /// 不留半成品。本体不内置、不推荐任何具体音源。
-  static Future<OnlineSourceMeta> importPluginFile(String path) async {
+  static Future<({OnlineSourceMeta saved, OnlineSourceMeta? replaced})>
+  importPluginFile(String path) async {
     final file = File(path);
     if (!await file.exists()) {
       throw const OnlineException('插件文件不存在');
@@ -280,9 +296,20 @@ class OnlineService {
         probe: probe,
       );
     }
-    final saved = await _store.save(meta, code);
+    final result = await _store.save(meta, code);
+    final saved = result.saved;
     _pool.invalidate(saved.id);
     _lxPool.invalidate(saved.id);
+    if (result.replaced != null) {
+      // 同名替换：旧源健康记录与更新提示清掉，不留孤儿。
+      _recordHealth(() => _health.removeSource(result.replaced!.id));
+      if (updateAlerts.value.containsKey(result.replaced!.id)) {
+        updateAlerts.value = {...updateAlerts.value}
+          ..remove(result.replaced!.id);
+      }
+      _pool.invalidate(result.replaced!.id);
+      _lxPool.invalidate(result.replaced!.id);
+    }
     if (probeUpdateLog != null) {
       recordUpdateAlert(saved.id, probeUpdateLog);
     }
@@ -291,7 +318,7 @@ class OnlineService {
       'platform=${saved.platform} caps=${saved.capabilities.length}'
       '${saved.isLx ? ' lxPlatforms=${saved.lxSources.keys.join(',')}' : ''}',
     );
-    return saved;
+    return result;
   }
 
   /// 批量导入：逐个识别/校验/导入，单个失败不影响其余；
@@ -303,9 +330,14 @@ class OnlineService {
     for (final path in paths) {
       final fileName = path.split('/').last;
       try {
-        final meta = await importPluginFile(path);
+        final result = await importPluginFile(path);
         outcomes.add(
-          PluginImportOutcome(fileName: fileName, importedName: meta.platform),
+          PluginImportOutcome(
+            fileName: fileName,
+            importedName: result.saved.platform,
+            replacedFromVersion: result.replaced?.version,
+            importedVersion: result.saved.version,
+          ),
         );
       } catch (e) {
         outcomes.add(

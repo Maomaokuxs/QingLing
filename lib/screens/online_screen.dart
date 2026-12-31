@@ -1771,12 +1771,19 @@ class SourceSettingsPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const QSection('导入'),
-                QRow(
-                  leading: const QIconTile(QIcons.download),
-                  title: '导入音源插件',
-                  subtitle: '选择插件文件（.js），导入后边栏出现「在线」，管理在在线页「音源」标签',
-                  trailing: const QChevron(),
-                  onTap: () => importSourcePlugin(context),
+                ValueListenableBuilder<List<OnlineSourceMeta>>(
+                  valueListenable: OnlineService.sourcesNotifier,
+                  builder: (context, sources, _) => QRow(
+                    leading: const QIconTile(QIcons.download),
+                    title: '导入音源插件',
+                    subtitle: sources.isEmpty
+                        ? '选择插件文件（.js），导入后边栏出现「在线」，管理在在线页「音源」标签'
+                        : '已导入 ${sources.length} 个（启用 '
+                              '${sources.where((m) => m.enabled).length} 个），'
+                              '管理在在线页「音源」标签',
+                    trailing: const QChevron(),
+                    onTap: () => importSourcePlugin(context),
+                  ),
                 ),
               ],
             ),
@@ -1889,11 +1896,27 @@ class SourceManageBody extends StatelessWidget {
                         style: QTokens.of(context).caption,
                       ),
                     ),
-                  if (sources.isEmpty)
+                  if (sources.isEmpty) ...[
                     const QEmpty(
                       '还没有导入音源插件\n导入后曲库边栏会出现「在线」入口',
                       icon: QIcons.sourcePlugin,
                       compact: true,
+                    ),
+                    QRow(
+                      leading: const QIconTile(QIcons.download),
+                      title: '导入音源插件',
+                      subtitle: '选择插件文件（.js），可多选批量导入',
+                      trailing: const QChevron(),
+                      onTap: () => _import(context),
+                    ),
+                  ] else if (sources.every((m) => !m.enabled))
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      child: Text(
+                        '已导入 ${sources.length} 个音源插件，但全部停用，'
+                        '在线搜索与播放解析都不会走它们。打开行尾开关即可启用。',
+                        style: QTokens.of(context).caption,
+                      ),
                     )
                   else
                     ValueListenableBuilder<int>(
@@ -2173,7 +2196,13 @@ Future<void> importSourcePlugin(BuildContext context) async {
   if (!context.mounted) return;
   final summary = summarizePluginImports(outcomes);
   if (outcomes.length == 1 && outcomes.single.ok) {
-    qSnack(context, '已导入音源插件「${outcomes.single.importedName}」');
+    final o = outcomes.single;
+    qSnack(
+      context,
+      o.replaced
+          ? '音源插件「${o.importedName}」${o.replacedText}'
+          : '已导入音源插件「${o.importedName}」',
+    );
   } else {
     await qConfirm(context, title: '导入结果', content: summary, confirm: '知道了');
   }

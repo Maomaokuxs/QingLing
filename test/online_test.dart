@@ -327,8 +327,10 @@ void main() {
           'methods': ['search'],
         },
       );
-      await PluginStore.instance.save(meta('src_1'), 'code1');
-      await PluginStore.instance.save(meta('src_2'), 'code2');
+      final first = await PluginStore.instance.save(meta('src_1'), 'code1');
+      expect(first.replaced, isNull);
+      final second = await PluginStore.instance.save(meta('src_2'), 'code2');
+      expect(second.replaced?.id, 'src_1');
       expect(PluginStore.instance.sources.value.length, 1);
       expect(PluginStore.instance.sources.value.single.id, 'src_2');
     });

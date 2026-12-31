@@ -137,7 +137,10 @@ class PluginStore {
   /// 同类型同 platform 已有旧的视为更新替换（保留启用状态与
   /// 用户变量值），不堆重复音源；落雪源与 MusicFree 同名
   /// 互不影响（按 kind + platform 区分）。
-  Future<OnlineSourceMeta> save(OnlineSourceMeta meta, String code) async {
+  Future<({OnlineSourceMeta saved, OnlineSourceMeta? replaced})> save(
+    OnlineSourceMeta meta,
+    String code,
+  ) async {
     final dir = await _dir();
     await File('${dir.path}/${meta.fileName}').writeAsString(code, flush: true);
     bool sameSource(OnlineSourceMeta s) =>
@@ -176,7 +179,7 @@ class PluginStore {
         await File('${dir.path}/${existing.fileName}').delete();
       } catch (_) {}
     }
-    return saved;
+    return (saved: saved, replaced: existing);
   }
 
   Future<String?> readCode(String id) async {
