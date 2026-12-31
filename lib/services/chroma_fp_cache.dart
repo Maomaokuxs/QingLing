@@ -4,11 +4,12 @@ import 'dart:io';
 import 'cache_service.dart';
 import 'app_log.dart';
 
-/// Chroma 指纹缓存：path -> {mtime, chroma[36]}。
+/// Chroma 指纹缓存：path -> {mtime, size, chroma[36]}。
+/// 失效绑定 mtime+size（M15）；mtime/size 未知不用持久缓存。
 /// mtime 取 MediaStore DATE_MODIFIED（秒），scoped storage 下直接 stat 不可靠。
 class ChromaFpCache {
   static const _fileName = 'chroma_fp_cache.json';
-  static const _version = 1;
+  static const _version = 2; // v2 加 size 绑定，旧条目失效重算
 
   final Map<String, _Entry> _map;
 
@@ -32,6 +33,7 @@ class ChromaFpCache {
           if (chroma.length != 36) continue;
           map[e.key] = _Entry(
             mtime: (m['mtime'] as num).toInt(),
+            size: (m['size'] as num?)?.toInt() ?? 0,
             chroma: chroma,
           );
         } catch (e) { AppLog.warn('chroma_fp_cache ignored error', e); }
@@ -43,15 +45,16 @@ class ChromaFpCache {
   }
 
   /// 命中返回 36 个 double（3 段 × 12 维），否则 null。
-  List<double>? lookup(String path, int mtime) {
+  List<double>? lookup(String path, int mtime, int size) {
+    if (mtime <= 0 || size <= 0) return null;
     final e = _map[path];
-    if (e == null || e.mtime != mtime) return null;
+    if (e == null || e.mtime != mtime || e.size != size) return null;
     return e.chroma;
   }
 
-  void store(String path, int mtime, List<double> chroma) {
-    if (chroma.length != 36) return;
-    _map[path] = _Entry(mtime: mtime, chroma: chroma);
+  void store(String path, int mtime, int size, List<double> chroma) {
+    if (chroma.length != 36 || mtime <= 0 || size <= 0) return;
+    _map[path] = _Entry(mtime: mtime, size: size, chroma: chroma);
   }
 
   Future<void> save() async {
@@ -62,7 +65,11 @@ class ChromaFpCache {
       final f = File('${dir.path}/$_fileName');
       final entries = <String, dynamic>{};
       for (final e in _map.entries) {
-        entries[e.key] = {'mtime': e.value.mtime, 'chroma': e.value.chroma};
+        entries[e.key] = {
+          'mtime': e.value.mtime,
+          'size': e.value.size,
+          'chroma': e.value.chroma,
+        };
       }
       await f.writeAsString(jsonEncode({'version': _version, 'entries': entries}));
     } catch (e) { AppLog.warn('chroma_fp_cache ignored error', e); }
@@ -71,6 +78,7 @@ class ChromaFpCache {
 
 class _Entry {
   final int mtime;
+  final int size;
   final List<double> chroma;
-  _Entry({required this.mtime, required this.chroma});
+  _Entry({required this.mtime, required this.size, required this.chroma});
 }

@@ -117,6 +117,32 @@ class SettingsService {
 
   static bool _listenersAttached = false;
 
+  // 逐键安全读（M22）：落盘类型损坏时 prefs.getBool 等会抛
+  // TypeError 导致启动白屏无法自愈；一律走 prefs.get 原始值
+  // 做类型检查，类型不对回退默认值，单键损坏不拖垮其余键。
+  static bool? _bool(SharedPreferences prefs, String key) {
+    final v = prefs.get(key);
+    return v is bool ? v : null;
+  }
+
+  static int? _int(SharedPreferences prefs, String key) {
+    final v = prefs.get(key);
+    return v is int ? v : null;
+  }
+
+  static String? _string(SharedPreferences prefs, String key) {
+    final v = prefs.get(key);
+    return v is String ? v : null;
+  }
+
+  static List<String>? _stringList(SharedPreferences prefs, String key) {
+    final v = prefs.get(key);
+    if (v is List && v.every((e) => e is String)) {
+      return v.cast<String>().toList();
+    }
+    return null;
+  }
+
   /// 备份用的设置键表（与落盘 key 一一对应）。
   static const boolKeys = [
     'fingerprint_enabled',
@@ -182,16 +208,16 @@ class SettingsService {
     final prefs = await SharedPreferences.getInstance();
     final settings = <String, dynamic>{};
     for (final k in boolKeys) {
-      settings[k] = prefs.getBool(k) ?? defaultSettings[k];
+      settings[k] = _bool(prefs, k) ?? defaultSettings[k];
     }
     for (final k in intKeys) {
-      settings[k] = prefs.getInt(k) ?? defaultSettings[k];
+      settings[k] = _int(prefs, k) ?? defaultSettings[k];
     }
     for (final k in stringKeys) {
-      settings[k] = prefs.getString(k) ?? defaultSettings[k];
+      settings[k] = _string(prefs, k) ?? defaultSettings[k];
     }
     for (final k in stringListKeys) {
-      settings[k] = prefs.getStringList(k) ?? defaultSettings[k];
+      settings[k] = _stringList(prefs, k) ?? defaultSettings[k];
     }
     return settings;
   }
@@ -214,6 +240,28 @@ class SettingsService {
         return false;
       }
     }
+    // 范围/枚举校验（M19/M22）：类型对但值离谱同样拒绝整份，
+    // 不把 keep_best=999 之类写进落盘再靠读回兜底。
+    final keepBest = settings['keep_best'];
+    if (keepBest is int && (keepBest < 1 || keepBest > 3)) return false;
+    final autoDays = settings['auto_scan_days'];
+    if (autoDays is int &&
+        ![1, 3, 7, 14, 30, 60, 90].contains(autoDays)) {
+      return false;
+    }
+    final retention = settings['trash_retention_days'];
+    if (retention is int && retention < 0) return false;
+    const enums = <String, Set<String>>{
+      'theme_mode': {'system', 'light', 'dark'},
+      'keep_rule': {'quality', 'lossless', 'dir'},
+      'font_family': {'MiSans', 'system'},
+      'dashboard_style': {'geometry', 'night', 'vinyl'},
+      'cover_light': {'mirror', 'soft'},
+    };
+    for (final e in enums.entries) {
+      final v = settings[e.key];
+      if (v is String && !e.value.contains(v)) return false;
+    }
     return true;
   }
 
@@ -224,33 +272,36 @@ class SettingsService {
     var applied = 0;
     // 全覆盖恢复：备份里缺失的键按默认值写回，
     // 旧版导出的空 settings 导入后也能把开关恢复为默认。
+    // 写失败透传抛错（备份导入据此整体回滚），不虚报 applied。
+    Future<void> write(Future<bool> f, String key) async {
+      if (!await f) throw StateError('settings write failed: $key');
+      applied++;
+    }
+
     for (final k in boolKeys) {
       final v = settings[k] is bool
           ? settings[k] as bool
           : defaultSettings[k] as bool;
-      await prefs.setBool(k, v);
-      applied++;
+      await write(prefs.setBool(k, v), k);
     }
     for (final k in intKeys) {
       final v = settings[k] is int
           ? settings[k] as int
           : defaultSettings[k] as int;
-      await prefs.setInt(k, v);
-      applied++;
+      await write(prefs.setInt(k, v), k);
     }
     for (final k in stringKeys) {
       final v = settings[k] is String
           ? settings[k] as String
           : defaultSettings[k] as String;
-      await prefs.setString(k, v);
-      applied++;
+      await write(prefs.setString(k, v), k);
     }
     for (final k in stringListKeys) {
-      final v = settings[k] is List
-          ? (settings[k] as List).cast<String>()
+      final raw = settings[k];
+      final v = raw is List && raw.every((e) => e is String)
+          ? raw.cast<String>().toList()
           : (defaultSettings[k] as List).cast<String>();
-      await prefs.setStringList(k, v);
-      applied++;
+      await write(prefs.setStringList(k, v), k);
     }
     return applied;
   }
@@ -262,34 +313,34 @@ class SettingsService {
   static Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     fingerprintEnabledNotifier.value =
-        prefs.getBool('fingerprint_enabled') ?? true;
+        _bool(prefs, 'fingerprint_enabled') ?? true;
     crossLingualEnabledNotifier.value =
-        prefs.getBool('crosslingual_enabled') ?? true;
+        _bool(prefs, 'crosslingual_enabled') ?? true;
     includeShortSongsNotifier.value =
-        prefs.getBool('include_short_songs') ?? false;
-    spectralEnabledNotifier.value = prefs.getBool('spectral_enabled') ?? false;
-    themeModeNotifier.value = switch (prefs.getString('theme_mode')) {
+        _bool(prefs, 'include_short_songs') ?? false;
+    spectralEnabledNotifier.value = _bool(prefs, 'spectral_enabled') ?? false;
+    themeModeNotifier.value = switch (_string(prefs, 'theme_mode')) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
     };
     // 新 key 优先；没有则从老版本 key 迁移
     if (prefs.containsKey('scan_all_dirs')) {
-      scanAllDirsNotifier.value = prefs.getBool('scan_all_dirs') ?? true;
-      scanDirsNotifier.value = prefs.getStringList('scan_dirs') ?? [];
+      scanAllDirsNotifier.value = _bool(prefs, 'scan_all_dirs') ?? true;
+      scanDirsNotifier.value = _stringList(prefs, 'scan_dirs') ?? [];
     } else if (prefs.containsKey('scan_scope_mode')) {
       // 三段式版本的迁移：exclude 无法表示，回退为全部（超集，最安全）
-      final m = prefs.getString('scan_scope_mode');
+      final m = _string(prefs, 'scan_scope_mode');
       if (m == 'include') {
         scanAllDirsNotifier.value = false;
-        scanDirsNotifier.value = prefs.getStringList('scan_scope_dirs') ?? [];
+        scanDirsNotifier.value = _stringList(prefs, 'scan_scope_dirs') ?? [];
       } else {
         scanAllDirsNotifier.value = true;
       }
       await prefs.remove('scan_scope_mode');
       await prefs.remove('scan_scope_dirs');
     } else {
-      final oldDirs = prefs.getStringList('scan_dirs') ?? [];
+      final oldDirs = _stringList(prefs, 'scan_dirs') ?? [];
       if (oldDirs.isNotEmpty) {
         scanAllDirsNotifier.value = false;
         scanDirsNotifier.value = oldDirs;
@@ -300,43 +351,43 @@ class SettingsService {
       await prefs.remove('scan_dirs');
       await prefs.remove('excluded_dirs');
     }
-    final kb = prefs.getInt('keep_best');
+    final kb = _int(prefs, 'keep_best');
     keepBestNotifier.value = (kb != null && kb >= 1 && kb <= 3) ? kb : 1;
-    final kr = prefs.getString('keep_rule');
+    final kr = _string(prefs, 'keep_rule');
     keepRuleNotifier.value = (kr == 'lossless' || kr == 'dir')
         ? kr!
         : 'quality';
-    keepDirNotifier.value = prefs.getString('keep_dir') ?? '';
-    autoScanNotifier.value = prefs.getBool('auto_scan') ?? false;
-    final asd = prefs.getInt('auto_scan_days');
+    keepDirNotifier.value = _string(prefs, 'keep_dir') ?? '';
+    autoScanNotifier.value = _bool(prefs, 'auto_scan') ?? false;
+    final asd = _int(prefs, 'auto_scan_days');
     autoScanDaysNotifier.value =
         (asd == 1 || asd == 3 || asd == 7 || asd == 14 || asd == 30 || asd == 60 || asd == 90)
         ? asd!
         : 7;
-    final tr = prefs.getInt('trash_retention_days');
+    final tr = _int(prefs, 'trash_retention_days');
     trashRetentionDaysNotifier.value = (tr != null && tr >= 0) ? tr : 30;
     updateCheckOnStartupNotifier.value =
-        prefs.getBool('update_check_on_startup') ?? true;
+        _bool(prefs, 'update_check_on_startup') ?? true;
     accentColorNotifier.value =
-        parseAccentColor(prefs.getString('accent_color')) ??
+        parseAccentColor(_string(prefs, 'accent_color')) ??
         const Color(0xFF1687FF);
-    fontFamilyNotifier.value = prefs.getString('font_family') == 'system'
+    fontFamilyNotifier.value = _string(prefs, 'font_family') == 'system'
         ? 'system'
         : 'MiSans';
-    final ds = prefs.getString('dashboard_style');
+    final ds = _string(prefs, 'dashboard_style');
     dashboardStyleNotifier.value = (ds == 'night' || ds == 'vinyl')
         ? ds!
         : 'geometry';
-    predictiveBackNotifier.value = prefs.getBool('predictive_back') ?? false;
-    coverLyricsNotifier.value = prefs.getBool('cover_lyrics') ?? true;
-    coverLightNotifier.value = prefs.getString('cover_light') == 'soft'
+    predictiveBackNotifier.value = _bool(prefs, 'predictive_back') ?? false;
+    coverLyricsNotifier.value = _bool(prefs, 'cover_lyrics') ?? true;
+    coverLightNotifier.value = _string(prefs, 'cover_light') == 'soft'
         ? 'soft'
         : 'mirror';
-    fluidBackgroundNotifier.value = prefs.getBool('fluid_background') ?? false;
+    fluidBackgroundNotifier.value = _bool(prefs, 'fluid_background') ?? false;
     loudnessNormalizationNotifier.value =
-        prefs.getBool('loudness_normalization') ?? false;
+        _bool(prefs, 'loudness_normalization') ?? false;
     uninterruptedNotifier.value =
-        prefs.getBool('uninterrupted_playback') ?? false;
+        _bool(prefs, 'uninterrupted_playback') ?? false;
     if (_listenersAttached) return;
     _listenersAttached = true;
     fingerprintEnabledNotifier.addListener(() {

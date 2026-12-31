@@ -551,67 +551,109 @@ class QSlidePageRoute<T> extends PageRouteBuilder<T> {
             builder(context),
         transitionDuration: const Duration(milliseconds: 340),
         reverseTransitionDuration: const Duration(milliseconds: 300),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final enter = CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
-          );
-          final stack = CurvedAnimation(
-            parent: secondaryAnimation,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
-          );
-          return AnimatedBuilder(
-            animation: Listenable.merge([enter, stack]),
-            builder: (context, child) {
-              final dx = (1 - enter.value) - 0.28 * stack.value;
-              return FractionalTranslation(
-                translation: Offset(dx, 0),
-                child: Stack(
-                  fit: StackFit.expand,
-                  // 投影落在页外左侧的旧页上，不能被本页裁掉。
-                  clipBehavior: Clip.none,
-                  children: [
-                    child!,
-                    // 被新页盖住时变暗，堆叠层次分明。
-                    if (stack.value > 0)
-                      ColoredBox(
-                        color: Colors.black.withValues(
-                          alpha: 0.18 * stack.value,
-                        ),
-                      ),
-                    // 滑入页左缘投影：投在页外左侧旧页上，
-                    // 靠页缘最深、向左淡出；旧实现画在页内左缘，
-                    // 成了一条压在新页上的深带，底部尤其明显。
-                    // 透明度随滑入进度长，页未进屏时不在右缘留痕。
-                    if (enter.value > 0 && enter.value < 1)
-                      Positioned(
-                        left: -24,
-                        top: 0,
-                        bottom: 0,
-                        width: 24,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [
-                                Colors.transparent,
-                                Colors.black.withValues(
-                                  alpha: 0.22 * enter.value,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-            child: child,
-          );
-        },
+        transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+            _QSlideTransition(
+              animation: animation,
+              secondaryAnimation: secondaryAnimation,
+              child: child,
+            ),
       );
+}
+
+/// 滑入过渡：CurvedAnimation 由本组件持有并释放，
+/// 不在每次构建时新建泄漏。
+class _QSlideTransition extends StatefulWidget {
+  const _QSlideTransition({
+    required this.animation,
+    required this.secondaryAnimation,
+    required this.child,
+  });
+  final Animation<double> animation;
+  final Animation<double> secondaryAnimation;
+  final Widget child;
+
+  @override
+  State<_QSlideTransition> createState() => _QSlideTransitionState();
+}
+
+class _QSlideTransitionState extends State<_QSlideTransition> {
+  late CurvedAnimation _enter;
+  late CurvedAnimation _stack;
+
+  CurvedAnimation _make(Animation<double> parent) => CurvedAnimation(
+    parent: parent,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = _make(widget.animation);
+    _stack = _make(widget.secondaryAnimation);
+  }
+
+  @override
+  void didUpdateWidget(_QSlideTransition old) {
+    super.didUpdateWidget(old);
+    if (old.animation != widget.animation) {
+      _enter.dispose();
+      _enter = _make(widget.animation);
+    }
+    if (old.secondaryAnimation != widget.secondaryAnimation) {
+      _stack.dispose();
+      _stack = _make(widget.secondaryAnimation);
+    }
+  }
+
+  @override
+  void dispose() {
+    _enter.dispose();
+    _stack.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([_enter, _stack]),
+      builder: (context, child) {
+        final dx = (1 - _enter.value) - 0.28 * _stack.value;
+        return FractionalTranslation(
+          translation: Offset(dx, 0),
+          child: Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.none,
+            children: [
+              child!,
+              if (_stack.value > 0)
+                ColoredBox(
+                  color: Colors.black.withValues(alpha: 0.18 * _stack.value),
+                ),
+              if (_enter.value > 0 && _enter.value < 1)
+                Positioned(
+                  left: -24,
+                  top: 0,
+                  bottom: 0,
+                  width: 24,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.22 * _enter.value),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
 }
 
 class QPage extends StatelessWidget {
@@ -725,7 +767,15 @@ class QPageTitle extends StatelessWidget {
         height: 44,
         child: Row(
           children: [
-            Text(title, style: t.pageTitle),
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: t.pageTitle,
+              ),
+            ),
+            const SizedBox(width: 12),
             const Spacer(),
             if (trailing != null) trailing!,
           ],
@@ -759,18 +809,41 @@ class QSearch extends StatefulWidget {
 }
 
 class _QSearchState extends State<QSearch> {
-  late final _focus = widget.focusNode ?? FocusNode();
+  late FocusNode _focus;
+  bool _ownFocus = false;
   bool _focused = false;
+
+  void _onFocusChanged() {
+    if (mounted) setState(() => _focused = _focus.hasFocus);
+  }
 
   @override
   void initState() {
     super.initState();
-    _focus.addListener(() => setState(() => _focused = _focus.hasFocus));
+    _ownFocus = widget.focusNode == null;
+    _focus = widget.focusNode ?? FocusNode();
+    _focus.addListener(_onFocusChanged);
+    _focused = _focus.hasFocus;
+  }
+
+  @override
+  void didUpdateWidget(QSearch old) {
+    super.didUpdateWidget(old);
+    if (old.focusNode == widget.focusNode) return;
+    // 换绑：摘旧监听（自有节点释放），绑新节点，
+    // 外部节点释放后不再回调本组件。
+    _focus.removeListener(_onFocusChanged);
+    if (_ownFocus) _focus.dispose();
+    _ownFocus = widget.focusNode == null;
+    _focus = widget.focusNode ?? FocusNode();
+    _focus.addListener(_onFocusChanged);
+    _focused = _focus.hasFocus;
   }
 
   @override
   void dispose() {
-    if (widget.focusNode == null) _focus.dispose();
+    _focus.removeListener(_onFocusChanged);
+    if (_ownFocus) _focus.dispose();
     super.dispose();
   }
 
@@ -1075,20 +1148,23 @@ class QCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    final r = radius ?? size * 0.35;
+    final effectiveSize = size.isFinite ? size.clamp(0.0, 1024.0) : 0.0;
+    final r = (radius ?? effectiveSize * 0.35).clamp(0.0, 512.0);
     if (bytes != null) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(r),
         child: Image.memory(
           bytes!,
-          width: size,
-          height: size,
+          width: effectiveSize,
+          height: effectiveSize,
           // 按显示尺寸解码：原图全尺寸解码在列表滚动/切页时堵帧耗内存。
-          cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
+          cacheWidth: (effectiveSize * MediaQuery.devicePixelRatioOf(context))
+              .round()
+              .clamp(1, 2048),
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) =>
-              QCover(seed: seed, size: size, radius: radius),
+              QCover(seed: seed, size: effectiveSize, radius: radius),
         ),
       );
     }
@@ -1097,14 +1173,14 @@ class QCover extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(r),
       child: Container(
-        width: size,
-        height: size,
+        width: effectiveSize,
+        height: effectiveSize,
         color: t.neutralBadgeBg,
         child: Center(
           child: Icon(
             QIcons.music,
             color: t.neutralBadgeText,
-            size: size * 0.42,
+            size: effectiveSize * 0.42,
           ),
         ),
       ),
@@ -1130,11 +1206,13 @@ class QSongCover extends StatefulWidget {
 class _QSongCoverState extends State<QSongCover> {
   Uint8List? _bytes;
   bool _resolved = false;
+  int _generation = 0;
 
   // 只按显示尺寸请求：列表行 52dp 只读 ~156px 图，不再全库读 512px。
   int get _maxSize => (widget.size * 3).ceil().clamp(128, 512);
 
   void _resolve() {
+    final generation = ++_generation;
     // 在线歌封面走 artworkUrl 下载缓存，口径同本地：
     // 同步命中首帧出图，未下载先透明占位不闪灰音符。
     if (widget.song.isOnline) {
@@ -1146,14 +1224,19 @@ class _QSongCoverState extends State<QSongCover> {
       }
       _bytes = null;
       _resolved = false;
-      final path = widget.song.path;
-      OnlineService.coverBytes(widget.song.artworkUrl).then((bytes) {
-        if (!mounted || widget.song.path != path) return;
-        setState(() {
-          _bytes = bytes;
-          _resolved = true;
-        });
-      });
+      OnlineService.coverBytes(widget.song.artworkUrl)
+          .then((bytes) {
+            if (!mounted || generation != _generation) return;
+            setState(() {
+              _bytes = bytes;
+              _resolved = true;
+            });
+          })
+          .catchError((_) {
+            if (mounted && generation == _generation) {
+              setState(() => _resolved = true);
+            }
+          });
       return;
     }
     // 同步命中优先：预建/缓存已建好时首帧就是真图（或确认无封面
@@ -1179,7 +1262,7 @@ class _QSongCoverState extends State<QSongCover> {
       maxSize: _maxSize,
       mtime: widget.song.dateModified,
     ).then((bytes) {
-      if (!mounted || widget.song.path != path) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _bytes = bytes;
         _resolved = true;
@@ -1196,8 +1279,13 @@ class _QSongCoverState extends State<QSongCover> {
   @override
   void didUpdateWidget(QSongCover old) {
     super.didUpdateWidget(old);
+    // 全字段比对：同路径换封面地址/修改时间/大小也重取。
     if (old.song.path != widget.song.path ||
+        old.song.id != widget.song.id ||
         old.song.sizeBytes != widget.song.sizeBytes ||
+        old.song.dateModified != widget.song.dateModified ||
+        old.song.artworkUrl != widget.song.artworkUrl ||
+        old.song.isOnline != widget.song.isOnline ||
         old.size != widget.size) {
       _resolve();
     }
@@ -1239,6 +1327,7 @@ class QArtworkCover extends StatefulWidget {
 class _QArtworkCoverState extends State<QArtworkCover> {
   Uint8List? _bytes;
   bool _resolved = false;
+  int _generation = 0;
 
   @override
   void initState() {
@@ -1249,10 +1338,13 @@ class _QArtworkCoverState extends State<QArtworkCover> {
   @override
   void didUpdateWidget(QArtworkCover old) {
     super.didUpdateWidget(old);
-    if (old.artworkUrl != widget.artworkUrl) _resolve();
+    if (old.artworkUrl != widget.artworkUrl || old.size != widget.size) {
+      _resolve();
+    }
   }
 
   void _resolve() {
+    final generation = ++_generation;
     final (hit, bytes) = OnlineService.peekCoverSync(widget.artworkUrl);
     if (hit) {
       _bytes = bytes;
@@ -1261,14 +1353,19 @@ class _QArtworkCoverState extends State<QArtworkCover> {
     }
     _bytes = null;
     _resolved = false;
-    final url = widget.artworkUrl;
-    OnlineService.coverBytes(url).then((bytes) {
-      if (!mounted || widget.artworkUrl != url) return;
-      setState(() {
-        _bytes = bytes;
-        _resolved = true;
-      });
-    });
+    OnlineService.coverBytes(widget.artworkUrl)
+        .then((bytes) {
+          if (!mounted || generation != _generation) return;
+          setState(() {
+            _bytes = bytes;
+            _resolved = true;
+          });
+        })
+        .catchError((_) {
+          if (mounted && generation == _generation) {
+            setState(() => _resolved = true);
+          }
+        });
   }
 
   @override
@@ -1302,12 +1399,16 @@ class QBadge extends StatelessWidget {
             Icon(icon, size: 13, color: fg ?? t.badgeText),
             const SizedBox(width: 4),
           ],
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w800,
-              color: fg ?? t.badgeText,
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                color: fg ?? t.badgeText,
+              ),
             ),
           ),
         ],
@@ -1616,12 +1717,16 @@ class QChip extends StatelessWidget {
                   Icon(icon, size: 16, color: selected ? t.primary : t.text),
                   const SizedBox(width: 5),
                 ],
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: selected ? t.primary : t.text,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: selected ? t.primary : t.text,
+                    ),
                   ),
                 ),
               ],
@@ -1644,14 +1749,25 @@ class QSegmented<T> extends StatelessWidget {
   final T value;
   final ValueChanged<T> onChanged;
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: segments.length * 56.0,
-    child: prism.SegmentedControl<T>(
-      segments: segments,
-      value: value,
-      onChanged: onChanged,
-    ),
-  );
+  Widget build(BuildContext context) {
+    if (segments.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wanted = segments.length * 56.0;
+        final width = constraints.maxWidth.isFinite
+            ? wanted.clamp(0.0, constraints.maxWidth)
+            : wanted;
+        return SizedBox(
+          width: width,
+          child: prism.SegmentedControl<T>(
+            segments: segments,
+            value: value,
+            onChanged: onChanged,
+          ),
+        );
+      },
+    );
+  }
 }
 
 class QEmpty extends StatelessWidget {
@@ -1793,7 +1909,9 @@ class QProgress extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(999),
       child: LinearProgressIndicator(
-        value: value,
+        value: value == null || !value!.isFinite
+            ? null
+            : value!.clamp(0.0, 1.0),
         minHeight: QTokens.progressHeight,
         color: color ?? t.primary,
         backgroundColor: t.accentSofter,
@@ -1938,7 +2056,10 @@ class _QElasticTabsState extends State<QElasticTabs>
   void didUpdateWidget(QElasticTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index == widget.index) return;
-    _motion = _CapsuleMotion(_pos.value, widget.index.toDouble());
+    final target = widget.labels.isEmpty
+        ? 0.0
+        : widget.index.clamp(0, widget.labels.length - 1).toDouble();
+    _motion = _CapsuleMotion(_pos.value, target);
     _pos = _motion.animatable(_capsule).animate(_capsule);
     _capsule.forward(from: 0);
   }
@@ -1952,6 +2073,8 @@ class _QElasticTabsState extends State<QElasticTabs>
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
+    if (widget.labels.isEmpty) return SizedBox(height: widget.height);
+    final effectiveIndex = widget.index.clamp(0, widget.labels.length - 1);
     return SizedBox(
       height: widget.height,
       child: LayoutBuilder(
@@ -2018,15 +2141,16 @@ class _QElasticTabsState extends State<QElasticTabs>
                                 widget.itemBuilder?.call(
                                   context,
                                   i,
-                                  i == widget.index,
+                                  i == effectiveIndex,
                                 ) ??
                                 Text(
                                   widget.labels[i],
                                   maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: widget.fontSize,
                                     fontWeight: FontWeight.w800,
-                                    color: i == widget.index
+                                    color: i == effectiveIndex
                                         ? t.primary
                                         : t.muted,
                                   ),
@@ -2392,7 +2516,11 @@ class QDialog extends StatelessWidget {
       insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * maxHeightFraction,
+          maxHeight:
+              MediaQuery.sizeOf(context).height *
+              (maxHeightFraction.isFinite
+                  ? maxHeightFraction.clamp(0.0, 1.0)
+                  : 0.85),
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
@@ -2401,7 +2529,12 @@ class QDialog extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (title != null)
-                DefaultTextStyle(style: t.dialogTitle, child: title!),
+                DefaultTextStyle(
+                  style: t.dialogTitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  child: title!,
+                ),
               if (content != null) ...[
                 const SizedBox(height: 12),
                 Flexible(
@@ -2532,10 +2665,20 @@ Future<T?> qShowMenu<T>(
   required List<QMenuItem<T>> items,
   double width = 196,
 }) async {
-  final button = context.findRenderObject() as RenderBox?;
-  final overlay =
-      Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
-  if (button == null || overlay == null) return null;
+  if (items.isEmpty || !context.mounted) return null;
+  final buttonObject = context.findRenderObject();
+  final overlayObject = Navigator.of(
+    context,
+  ).overlay?.context.findRenderObject();
+  if (buttonObject is! RenderBox || overlayObject is! RenderBox) {
+    return null;
+  }
+  final button = buttonObject;
+  final overlay = overlayObject;
+  if (!button.hasSize || !overlay.hasSize) return null;
+  final effectiveWidth = width.isFinite
+      ? width.clamp(0.0, (overlay.size.width - 24).clamp(0.0, double.infinity))
+      : 196.0;
   final rect = Rect.fromPoints(
     button.localToGlobal(Offset.zero, ancestor: overlay),
     button.localToGlobal(
@@ -2556,11 +2699,11 @@ Future<T?> qShowMenu<T>(
     barrierColor: Colors.transparent,
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (dialogContext, _, _) {
-      final padding = MediaQuery.paddingOf(context);
+      final padding = MediaQuery.paddingOf(dialogContext);
       final pos = qMenuPosition(
         anchor: rect,
         overlaySize: overlay.size,
-        width: width,
+        width: effectiveWidth,
         itemCount: items.length,
         topInset: padding.top,
         bottomInset: padding.bottom,
@@ -2573,7 +2716,7 @@ Future<T?> qShowMenu<T>(
           Positioned(
             left: left,
             top: top,
-            width: width,
+            width: effectiveWidth,
             child: Material(
               color: Colors.transparent,
               // 边框与阴影画在模糊裁切外层：此前边框在 BackdropFilter
@@ -2638,6 +2781,8 @@ Future<T?> qShowMenu<T>(
                                         Expanded(
                                           child: Text(
                                             e.label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               fontSize: 14,
                                               fontWeight: FontWeight.w800,
@@ -2675,10 +2820,12 @@ Future<T?> qShowMenu<T>(
     transitionBuilder: (_, anim, _, child) => FadeTransition(
       opacity: anim,
       child: ScaleTransition(
-        scale: Tween(
-          begin: 0.96,
-          end: 1.0,
-        ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+        scale: anim.drive(
+          Tween(
+            begin: 0.96,
+            end: 1.0,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)),
+        ),
         alignment: Alignment.topRight,
         child: child,
       ),
@@ -2715,7 +2862,12 @@ class QSheet extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (title != null) ...[
-                Text(title!, style: t.titleMd),
+                Text(
+                  title!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.titleMd,
+                ),
                 const SizedBox(height: 12),
               ],
               Flexible(
@@ -2753,7 +2905,7 @@ Future<T?> showQSheet<T>(
 
 /// 玻璃下拉框（mock）：胶囊按钮显示当前值，点开半透明模糊圆角浮层，
 /// 选中项高亮色 + 对勾。全应用下拉统一此样式，不用系统默认下拉。
-class QDropdown<T> extends StatelessWidget {
+class QDropdown<T> extends StatefulWidget {
   const QDropdown({
     super.key,
     required this.value,
@@ -2764,27 +2916,44 @@ class QDropdown<T> extends StatelessWidget {
   final Map<T, String> options;
   final ValueChanged<T> onChanged;
 
-  Future<void> _open(BuildContext context) async {
-    final result = await qShowMenu<T>(
-      context,
-      width: 176,
-      items: [
-        for (final e in options.entries)
-          QMenuItem(e.key, e.value, selected: e.key == value),
-      ],
-    );
-    if (result != null) onChanged(result);
+  @override
+  State<QDropdown<T>> createState() => _QDropdownState<T>();
+}
+
+class _QDropdownState<T> extends State<QDropdown<T>> {
+  bool _open = false;
+
+  Future<void> _openMenu(BuildContext context) async {
+    if (_open || widget.options.isEmpty) return;
+    _open = true;
+    try {
+      final result = await qShowMenu<T>(
+        context,
+        width: 176,
+        items: [
+          for (final e in widget.options.entries)
+            QMenuItem(e.key, e.value, selected: e.key == widget.value),
+        ],
+      );
+      if (!mounted || result == null) return;
+      widget.onChanged(result);
+    } finally {
+      _open = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    // 菜单锚点用胶囊自身的 Builder context。
+    // value 不在 options 时显示首项文案，不空白不崩。
+    final label =
+        widget.options[widget.value] ??
+        (widget.options.isEmpty ? '' : widget.options.values.first);
     return Builder(
       builder: (btnContext) => prism.ElasticPress(
         maxPull: 0,
         child: GestureDetector(
-          onTap: () => _open(btnContext),
+          onTap: () => _openMenu(btnContext),
           behavior: HitTestBehavior.opaque,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -2797,12 +2966,16 @@ class QDropdown<T> extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  options[value] ?? '',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: t.text,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: t.text,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 4),

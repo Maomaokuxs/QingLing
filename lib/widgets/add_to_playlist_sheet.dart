@@ -48,7 +48,8 @@ Future<String?> showPlaylistNameDialog(
       ],
     ),
   );
-  controller.dispose();
+  // 退出动画结束后再释放输入控制器。
+  Future<void>.delayed(const Duration(milliseconds: 350), controller.dispose);
   final clean = result?.trim();
   return (clean == null || clean.isEmpty) ? null : clean;
 }
@@ -65,11 +66,33 @@ Future<void> showAddToPlaylistSheet(BuildContext context, SongFile song) {
   );
 }
 
-class _AddToPlaylistSheet extends StatelessWidget {
+class _AddToPlaylistSheet extends StatefulWidget {
   const _AddToPlaylistSheet({required this.song});
   final SongFile song;
 
+  @override
+  State<_AddToPlaylistSheet> createState() => _AddToPlaylistSheetState();
+}
+
+class _AddToPlaylistSheetState extends State<_AddToPlaylistSheet> {
+  bool _creating = false;
+  final _toggling = <String>{};
+
+  SongFile get song => widget.song;
+
   Future<void> _createAndAdd(BuildContext context) async {
+    if (_creating) return;
+    _creating = true;
+    try {
+      await _createAndAddInner(context);
+    } catch (_) {
+      if (context.mounted) qSnack(context, '新建歌单失败');
+    } finally {
+      _creating = false;
+    }
+  }
+
+  Future<void> _createAndAddInner(BuildContext context) async {
     final name = await showPlaylistNameDialog(
       context,
       title: '新建歌单',
@@ -120,15 +143,24 @@ class _AddToPlaylistSheet extends StatelessWidget {
                             ? Icon(QIcons.check, size: 20, color: t.primary)
                             : null,
                         onTap: () async {
-                          final nowIn = await PlaylistService.toggleSong(
-                            p.id,
-                            song,
-                          );
-                          if (context.mounted) {
-                            qSnack(
-                              context,
-                              nowIn ? '已加入「${p.name}」' : '已从「${p.name}」移出',
+                          if (!_toggling.add(p.id)) return;
+                          try {
+                            final nowIn = await PlaylistService.toggleSong(
+                              p.id,
+                              song,
                             );
+                            if (context.mounted) {
+                              qSnack(
+                                context,
+                                nowIn ? '已加入「${p.name}」' : '已从「${p.name}」移出',
+                              );
+                            }
+                          } catch (_) {
+                            if (context.mounted) {
+                              qSnack(context, '操作失败，请重试');
+                            }
+                          } finally {
+                            _toggling.remove(p.id);
                           }
                         },
                       ),

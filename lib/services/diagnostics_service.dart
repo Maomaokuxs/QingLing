@@ -6,6 +6,7 @@ import 'app_log.dart';
 import 'app_version.dart';
 import 'cache_service.dart';
 import 'data_dir.dart';
+import 'data_safety.dart';
 import 'share_service.dart';
 
 /// 诊断导出：单个文本文件，含版本、系统、日志尾部、最近扫描摘要、
@@ -109,11 +110,20 @@ class DiagnosticsService {
       );
       final now = DateTime.now();
       String p(int n) => n.toString().padLeft(2, '0');
-      final name =
-          '清聆诊断_${now.year}-${p(now.month)}-${p(now.day)}_${p(now.hour)}${p(now.minute)}.txt';
+      final baseName =
+          '清聆诊断_${now.year}-${p(now.month)}-${p(now.day)}_${p(now.hour)}${p(now.minute)}${p(now.second)}.txt';
       await DataDir.load();
-      await DataDir.ensureStructure();
-      final ok = await DataDir.store.writeText(DataDir.backupSub, name, text);
+      // 入全局串行队列、唯一文件名、校验写（D2/D8 同口径）。
+      final (name, ok) = await DataOpQueue.run('diagnostics.export', () async {
+        await DataDir.ensureStructure();
+        final unique = await nextAvailableNameAsync(
+          baseName,
+          (c) => DataDir.store.exists(DataDir.backupSub, c),
+        );
+        final written = await DataDir.store
+            .writeTextVerified(DataDir.backupSub, unique, text);
+        return (unique, written);
+      });
       await ShareService.shareText(text, title: '清聆诊断报告');
       AppLog.info('diagnostics exported: $name saved=$ok');
       return ok ? '${DataDir.displayPath}/${DataDir.backupSub}/$name' : null;

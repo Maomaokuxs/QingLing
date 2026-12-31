@@ -27,9 +27,14 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
   @override
   void initState() {
     super.initState();
-    (widget.loader ?? UpdateService.fetchChangelog)().then((list) {
-      if (mounted) setState(() => _versions = list);
-    });
+    (widget.loader ?? UpdateService.fetchChangelog)()
+        .then((list) {
+          if (mounted) setState(() => _versions = list);
+        })
+        .catchError((_) {
+          // 失败进空状态，不永远转圈。
+          if (mounted) setState(() => _versions = const []);
+        });
   }
 
   @override

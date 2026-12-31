@@ -447,6 +447,7 @@ class _CacheTile extends StatefulWidget {
 
 class _CacheTileState extends State<_CacheTile> {
   int? _bytes;
+  bool _clearing = false;
 
   @override
   void initState() {
@@ -455,8 +456,12 @@ class _CacheTileState extends State<_CacheTile> {
   }
 
   Future<void> _reload() async {
-    final b = await CacheService.sizeBytes();
-    if (mounted) setState(() => _bytes = b);
+    try {
+      final b = await CacheService.sizeBytes();
+      if (mounted) setState(() => _bytes = b);
+    } catch (_) {
+      if (mounted) setState(() => _bytes = 0);
+    }
   }
 
   String _fmt(int b) {
@@ -466,6 +471,18 @@ class _CacheTileState extends State<_CacheTile> {
   }
 
   Future<void> _confirmClear() async {
+    if (_clearing) return;
+    _clearing = true;
+    try {
+      await _confirmClearInner();
+    } catch (_) {
+      if (mounted) qSnack(context, '清除缓存失败');
+    } finally {
+      _clearing = false;
+    }
+  }
+
+  Future<void> _confirmClearInner() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => QDialog(
@@ -751,7 +768,9 @@ class _DataDirTileState extends State<DataDirTile> {
   }
 
   Future<void> _reload() async {
-    await DataDir.load();
+    try {
+      await DataDir.load();
+    } catch (_) {}
     if (mounted) setState(() => _path = DataDir.displayPath);
   }
 
@@ -793,8 +812,14 @@ class _DataDirTileState extends State<DataDirTile> {
     final move = await _askMove(targetDesc);
     if (move == null || !mounted) return;
     setState(() => _busy = true);
-    final ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
-    if (mounted) setState(() => _busy = false);
+    var ok = false;
+    try {
+      ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     await _reload();
     _snack(ok ? '数据目录已切换到 ${DataDir.displayPath}' : '切换失败，数据仍在原位置');
   }
@@ -825,7 +850,7 @@ class _DataDirTileState extends State<DataDirTile> {
     if (action == 'default') {
       await _doSwitch();
     } else if (action == 'pick') {
-      final picked = await DataDir.pickDirectory();
+      final picked = await DataDir.pickDirectory().catchError((_) => null);
       if (picked == null || !mounted) return;
       if (DataDir.isInMusicDir(picked.path)) {
         _snack('不能选 Music 目录，回收站的歌会被重新扫进曲库');
@@ -864,10 +889,11 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _export() async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       final path = await BackupService.exportBackup();
-      _snack('备份已保存到 $path');
+      _snack('备份已保存到 $path（不含回收站音频）');
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
     } catch (e) {
@@ -923,14 +949,21 @@ class _DataTileState extends State<DataTile> {
       _snack(serviceErrorText(e));
     } catch (e) {
       AppLog.warn('settings_screen error', e);
-      _snack('恢复失败，当前数据未修改');
+      _snack('恢复失败，已还原到恢复前状态');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _importFromList() async {
-    final names = await BackupService.listBackups();
+    if (_busy) return;
+    final List<String> names;
+    try {
+      names = await BackupService.listBackups();
+    } catch (_) {
+      _snack('备份列表读取失败');
+      return;
+    }
     if (!mounted) return;
     if (names.isEmpty) {
       _snack('备份目录里还没有备份文件');
@@ -964,10 +997,13 @@ class _DataTileState extends State<DataTile> {
       await _confirmImport(raw, picked);
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
+    } catch (_) {
+      _snack('读取备份失败');
     }
   }
 
   Future<void> _importFromFile() async {
+    if (_busy) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -979,22 +1015,31 @@ class _DataTileState extends State<DataTile> {
       await _confirmImport(raw, path.split('/').last);
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
+    } catch (_) {
+      _snack('读取备份失败');
     }
   }
 
   String _safeFileName(String name) =>
       name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
 
-  Future<void> _saveTextFile(String fileName, String content) async {
+  Future<void> _saveTextFile(
+    String fileName,
+    String content, {
+    String? note,
+  }) async {
     final path = await FilePicker.platform.saveFile(
       dialogTitle: '保存文件',
       fileName: fileName,
       bytes: Uint8List.fromList(utf8.encode(content)),
     );
-    if (path != null) _snack('已保存 $fileName');
+    if (path != null) {
+      _snack('已保存 $fileName${note == null ? '' : '（$note）'}');
+    }
   }
 
   Future<void> _exportAllPlaylists() async {
+    if (_busy) return;
     try {
       await _saveTextFile(
         '清聆歌单.json',
@@ -1007,6 +1052,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _exportOnePlaylist() async {
+    if (_busy) return;
     final playlists = PlaylistService.playlists.value;
     final picked = await showDialog<Playlist>(
       context: context,
@@ -1036,9 +1082,11 @@ class _DataTileState extends State<DataTile> {
     );
     if (picked == null || !mounted) return;
     try {
+      final result = PlaylistTransferService.exportM3u8Detailed(picked);
       await _saveTextFile(
         '${_safeFileName(picked.name)}.m3u8',
-        PlaylistTransferService.exportM3u8(picked),
+        result.content,
+        note: result.skipped > 0 ? '${result.skipped} 首无法写入 M3U8 已跳过' : null,
       );
     } catch (e) {
       AppLog.warn('playlist export one failed', e);
@@ -1047,6 +1095,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _importPlaylist() async {
+    if (_busy) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['m3u8', 'm3u', 'json', 'txt'],
@@ -1162,7 +1211,7 @@ class DataScreen extends StatelessWidget {
                 const QSection('备份与恢复'),
                 _Row(
                   title: '导出备份',
-                  subtitle: '全部设置、忽略分组、导出清单与回收站记录',
+                  subtitle: '全部设置、忽略分组、导出清单与回收站记录（不含回收站音频）',
                   onTap: onExport,
                 ),
                 _Row(

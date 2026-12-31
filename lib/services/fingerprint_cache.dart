@@ -26,14 +26,19 @@ class FingerprintCache {
         final raw = jsonDecode(await f.readAsString());
         if (raw is Map<String, dynamic>) {
           raw.forEach((k, v) {
-            if (v is Map<String, dynamic>) {
-              c._entries[k] = _Entry(
-                v['mtime'] as int? ?? 0,
-                v['size'] as int? ?? 0,
-                v['quick'] as String? ?? '',
-                v['coarse'] as String? ?? '',
-                v['full'] as String? ?? '',
-              );
+            // 逐条隔离：一条类型损坏不拖垮整表（M15/M19 口径）。
+            try {
+              if (v is Map<String, dynamic>) {
+                c._entries[k] = _Entry(
+                  (v['mtime'] as num?)?.toInt() ?? 0,
+                  (v['size'] as num?)?.toInt() ?? 0,
+                  v['quick'] as String? ?? '',
+                  v['coarse'] as String? ?? '',
+                  v['full'] as String? ?? '',
+                );
+              }
+            } catch (e) {
+              AppLog.warn('fingerprint_cache skip bad entry', e);
             }
           });
         }
@@ -46,6 +51,9 @@ class FingerprintCache {
   }
 
   _Entry? _valid(String path, int mtime, int size) {
+    // mtime/size 未知（<=0）不用持久缓存（M15）：0 值会与
+    // 旧条目永久相等误命中，文件换了也复用旧指纹。
+    if (mtime <= 0 || size <= 0) return null;
     final e = _entries[path];
     if (e == null) return null;
     // mtime 由调用方从 MediaStore DATE_MODIFIED 传入（秒），
@@ -73,7 +81,7 @@ class FingerprintCache {
   }
 
   void storeQuick(String path, int mtime, int size, String quick) {
-    if (quick.isEmpty) return;
+    if (quick.isEmpty || mtime <= 0 || size <= 0) return;
     final old = _valid(path, mtime, size);
     _entries[path] = _Entry(
       mtime,
@@ -86,7 +94,7 @@ class FingerprintCache {
   }
 
   void storeCoarse(String path, int mtime, int size, String coarse) {
-    if (coarse.isEmpty) return;
+    if (coarse.isEmpty || mtime <= 0 || size <= 0) return;
     final old = _valid(path, mtime, size);
     _entries[path] = _Entry(
       mtime,
@@ -99,7 +107,7 @@ class FingerprintCache {
   }
 
   void storeFull(String path, int mtime, int size, String full) {
-    if (full.isEmpty) return;
+    if (full.isEmpty || mtime <= 0 || size <= 0) return;
     final old = _valid(path, mtime, size);
     _entries[path] = _Entry(
       mtime,

@@ -1,6 +1,9 @@
 import 'dart:io';
 
 import 'app_log.dart';
+import 'data_dir.dart';
+import 'data_safety.dart';
+import 'delete_service.dart';
 import 'native_channels.dart';
 
 /// LRC 歌词文件模型
@@ -164,20 +167,112 @@ class LrcScanner {
     return byHash.values.where((v) => v.length > 1).toList();
   }
 
-  /// 删除 LRC 原文件（走系统删除确认），返回实际删掉的路径。
-  /// 调用方必须先把文件备份进回收站，只删已备份的；
-  /// 没删掉的记录要回滚，避免回收站留幽灵记录。
-  static Future<List<String>> deleteFiles(List<LrcFile> files) async {
-    try {
-      final r = await DeleteChannel.channel
-          .invokeMethod<List<dynamic>>('deleteLrcFiles', {
-            'ids': files.map((f) => f.id).toList(),
-            'paths': files.map((f) => f.path).toList(),
+  /// 单元测试注入数据目录路径；生产保持 null。
+  static List<String>? testDataDirs;
+
+  /// 结构化删除 LRC 原文件（D4/D5）：删除前身份核对
+  /// （路径+大小+mtime，拒目录/符号链接/数据目录内），
+  /// 删后逐个复查分类。原生抛错时绝不把全部当没删——
+  /// 直删部分可能已删，靠复查还原；查不清的归 unknown，
+  /// 调用方绝不能回滚其回收站备份。
+  /// 原生侧标注（DeleteChannel.kt）：同歌曲删除，
+  /// 取消/失败不区分、单 pendingResult 槽位，靠全局
+  /// 串行队列与复查兜底。
+  static Future<DeleteResult> deleteTargets(List<DeleteTarget> targets) =>
+      DataOpQueue.run('lrc.deleteTargets', () async {
+        final List<String> dataDirs;
+        if (testDataDirs != null) {
+          dataDirs = testDataDirs!;
+        } else {
+          await DataDir.load();
+          final display = DataDir.displayPath;
+          dataDirs = display.startsWith('/')
+              ? [display]
+              : ['/storage/emulated/0/$display', display];
+        }
+        final alreadyGone = <String>{};
+        final refused = <String>{};
+        final undecidable = <String>{};
+        final proceed = <DeleteTarget>[];
+        final seen = <String>{};
+        for (final t in targets) {
+          if (!seen.add(t.path)) continue;
+          if (dataDirs.any((d) => isPathInside(t.path, d))) {
+            refused.add(t.path);
+            continue;
+          }
+          final check = await verifyIdentity(
+            t.path,
+            expectedSize: t.size,
+            expectedMtimeMs: t.mtimeMs,
+          );
+          switch (check) {
+            case IdentityCheck.ok:
+              proceed.add(t);
+            case IdentityCheck.missing:
+              alreadyGone.add(t.path);
+            case IdentityCheck.changed:
+            case IdentityCheck.notRegularFile:
+              refused.add(t.path);
+            case IdentityCheck.unknown:
+              undecidable.add(t.path);
+          }
+        }
+        if (proceed.isEmpty) {
+          return DeleteResult(
+            deleted: alreadyGone,
+            failed: refused,
+            unknown: undecidable,
+          );
+        }
+        var reported = <String>{};
+        var hadError = false;
+        try {
+          final r = await DeleteChannel.channel
+              .invokeMethod<List<dynamic>>('deleteLrcFiles', {
+            'ids': proceed.map((t) => t.id).toList(),
+            'paths': proceed.map((t) => t.path).toList(),
           });
-      return r?.cast<String>() ?? [];
-    } catch (e) {
-      AppLog.warn('lrc_scanner error', e);
-      return [];
-    }
+          reported = (r ?? []).cast<String>().toSet();
+        } catch (e) {
+          AppLog.warn('lrc delete native error, verify by existence', e);
+          hadError = true;
+        }
+        final existsAfter = <String, bool?>{};
+        for (final t in proceed) {
+          final check = await verifyIdentity(
+            t.path,
+            expectedSize: t.size,
+            expectedMtimeMs: t.mtimeMs,
+          );
+          existsAfter[t.path] = switch (check) {
+            IdentityCheck.missing => false,
+            IdentityCheck.ok => true,
+            _ => null,
+          };
+        }
+        final classified = classifyDelete(
+          targets: proceed.map((t) => t.path).toList(),
+          reported: reported,
+          existsAfter: existsAfter,
+          hadError: hadError,
+          viaSystemConfirm:
+              proceed.where((t) => t.id > 0).map((t) => t.path).toSet(),
+        );
+        return DeleteResult(
+          deleted: {...alreadyGone, ...classified.deleted},
+          failed: {...refused, ...classified.failed},
+          cancelled: classified.cancelled,
+          unknown: {...undecidable, ...classified.unknown},
+        );
+      });
+
+  /// 兼容旧调用：只返回确认删掉的路径。
+  static Future<List<String>> deleteFiles(List<LrcFile> files) async {
+    final result = await deleteTargets([
+      for (final f in files)
+        DeleteTarget(path: f.path, id: f.id, size: f.sizeBytes),
+    ]);
+    return result.deleted.toList();
   }
 }

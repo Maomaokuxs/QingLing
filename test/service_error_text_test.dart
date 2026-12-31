@@ -22,6 +22,8 @@ void main() {
         const ServiceError(ServiceErrorCode.backupVersionTooHigh):
             '备份文件版本过高，请先升级清聆',
         const ServiceError(ServiceErrorCode.backupMalformed): '备份文件结构不正确',
+        const ServiceError(ServiceErrorCode.backupImportFailed):
+            '恢复失败，已还原到恢复前状态',
         const ServiceError(ServiceErrorCode.updateCurrentVersionUnreadable):
             '无法读取当前版本',
         const ServiceError(ServiceErrorCode.updateServerStatus, statusCode: 500):

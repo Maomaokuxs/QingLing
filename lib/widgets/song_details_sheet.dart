@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
+import '../services/app_log.dart';
 import '../services/delete_service.dart';
+import '../services/export_list_service.dart';
 import '../services/lyrico_service.dart';
 import '../services/online/online_models.dart';
 import '../services/online/online_service.dart';
@@ -73,6 +75,13 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   String? _copiedValue;
   Timer? _copiedTimer;
   bool _checking = true;
+  bool _detailsFailed = false;
+  int _loadSeq = 0;
+  bool _downloading = false;
+  bool _openingLyrico = false;
+  bool _addingToPlaylist = false;
+  bool _togglingFavorite = false;
+  bool _trashing = false; // 删除防重入（D2）
   DuplicateGroup? _dupGroup;
 
   bool _showDetail = false;
@@ -93,57 +102,102 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   Future<void> _loadDetails() async {
-    final d = await AudioDetailsService.getDetails(
-      widget.song.id,
-      widget.song.path,
-    );
-    if (mounted) setState(() => _details = d);
+    final seq = ++_loadSeq;
+    try {
+      final d = await AudioDetailsService.getDetails(
+        widget.song.id,
+        widget.song.path,
+      );
+      if (mounted && seq == _loadSeq) setState(() => _details = d);
+    } catch (e) {
+      AppLog.warn('details load failed', e);
+      // 失败进终态，不永远显示读取中。
+      if (mounted && seq == _loadSeq) {
+        setState(() => _detailsFailed = true);
+      }
+    }
+  }
+
+  Future<void> _toggleFavorite() async {
+    if (_togglingFavorite) return;
+    _togglingFavorite = true;
+    try {
+      final nowFav = await PlaylistService.toggleFavorite(widget.song);
+      if (mounted) {
+        qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
+      }
+    } catch (_) {
+      if (mounted) qSnack(context, '收藏操作失败');
+    } finally {
+      _togglingFavorite = false;
+    }
+  }
+
+  Future<void> _addToPlaylist() async {
+    if (_addingToPlaylist) return;
+    _addingToPlaylist = true;
+    try {
+      await showAddToPlaylistSheet(context, widget.song);
+    } finally {
+      _addingToPlaylist = false;
+    }
   }
 
   /// 单曲重复检查：先查现有分组；没有则只拿候选子集（时长接近/同名/同大小）
   /// 跑现有识别逻辑即时比对，不触发整体扫描。
   Future<void> _checkDuplicate() async {
-    final c = widget.coordinator;
-    if (c == null) {
-      if (mounted) setState(() => _checking = false);
-      return;
-    }
-    for (final g in c.groups) {
-      if (g.songs.any((e) => e.path == widget.song.path)) {
-        if (mounted) {
-          setState(() {
-            _dupGroup = g;
-            _checking = false;
-          });
-        }
+    final seq = _loadSeq;
+    try {
+      final c = widget.coordinator;
+      if (c == null || widget.song.durationMs <= 0) {
+        if (mounted) setState(() => _checking = false);
         return;
       }
-    }
-    final s = widget.song;
-    final candidates = c.allSongs.where((e) {
-      if (e.path == s.path) return true;
-      final durClose = (e.durationMs - s.durationMs).abs() <= 5000;
-      final sameTitle =
-          e.title.toLowerCase() == s.title.toLowerCase() && s.title.isNotEmpty;
-      return durClose || sameTitle || e.sizeBytes == s.sizeBytes;
-    }).toList();
-    DuplicateGroup? found;
-    if (candidates.length > 1) {
-      final groups = await SimilarityService.groupSimilarSongsWithFingerprint(
-        candidates,
-      );
-      for (final g in groups) {
-        if (g.songs.any((e) => e.path == s.path)) {
-          found = g;
-          break;
+      for (final g in c.groups) {
+        if (g.songs.any((e) => e.path == widget.song.path)) {
+          if (mounted) {
+            setState(() {
+              _dupGroup = g;
+              _checking = false;
+            });
+          }
+          return;
         }
       }
-    }
-    if (mounted) {
-      setState(() {
-        _dupGroup = found;
-        _checking = false;
-      });
+      final s = widget.song;
+      final candidates = c.allSongs.where((e) {
+        if (e.path == s.path) return true;
+        // 零时长不入候选：时长未知时接近判定无意义。
+        if (e.durationMs <= 0) return false;
+        final durClose = (e.durationMs - s.durationMs).abs() <= 5000;
+        final sameTitle =
+            e.title.toLowerCase() == s.title.toLowerCase() &&
+            s.title.isNotEmpty;
+        return durClose || sameTitle || e.sizeBytes == s.sizeBytes;
+      }).toList();
+      DuplicateGroup? found;
+      if (candidates.length > 1) {
+        final groups = await SimilarityService.groupSimilarSongsWithFingerprint(
+          candidates,
+        );
+        for (final g in groups) {
+          if (g.songs.any((e) => e.path == s.path)) {
+            found = g;
+            break;
+          }
+        }
+      }
+      if (mounted && seq == _loadSeq) {
+        setState(() {
+          _dupGroup = found;
+          _checking = false;
+        });
+      }
+    } catch (e) {
+      AppLog.warn('details duplicate check failed', e);
+      if (mounted && seq == _loadSeq) {
+        setState(() => _checking = false);
+      }
     }
   }
 
@@ -170,6 +224,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
 
   @override
   void dispose() {
+    _loadSeq++;
     _copiedTimer?.cancel();
     _localScrollController.dispose();
     super.dispose();
@@ -186,7 +241,10 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       // 一二级切换高度动画过渡；本地在线同容器。
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.92 - 48,
+          maxHeight: (MediaQuery.sizeOf(context).height * 0.92 - 48).clamp(
+            0.0,
+            double.infinity,
+          ),
         ),
         child: AnimatedSize(
           duration: const Duration(milliseconds: 280),
@@ -312,12 +370,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   label: fav ? '已收藏' : '收藏',
                   icon: QIcons.heart,
                   active: fav,
-                  onTap: () async {
-                    final nowFav = await PlaylistService.toggleFavorite(s);
-                    if (context.mounted) {
-                      qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
-                    }
-                  },
+                  onTap: _toggleFavorite,
                 ),
               ),
               const SizedBox(width: 10),
@@ -326,7 +379,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   t,
                   label: '加入歌单',
                   icon: QIcons.add,
-                  onTap: () => showAddToPlaylistSheet(context, s),
+                  onTap: _addToPlaylist,
                 ),
               ),
             ],
@@ -357,12 +410,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   label: fav ? '已收藏' : '收藏',
                   icon: QIcons.heart,
                   active: fav,
-                  onTap: () async {
-                    final nowFav = await PlaylistService.toggleFavorite(s);
-                    if (context.mounted) {
-                      qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
-                    }
-                  },
+                  onTap: _toggleFavorite,
                 ),
               ),
               const SizedBox(width: 10),
@@ -371,7 +419,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
                   t,
                   label: '加入歌单',
                   icon: QIcons.add,
-                  onTap: () => showAddToPlaylistSheet(context, s),
+                  onTap: _addToPlaylist,
                 ),
               ),
             ],
@@ -390,6 +438,8 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   Future<void> _downloadOnline() async {
+    if (_downloading) return;
+    _downloading = true;
     final s = widget.song;
     qSnack(context, '开始下载「$_title」');
     var lastPercent = -1;
@@ -416,6 +466,8 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       if (mounted) {
         qSnack(context, e is OnlineException ? e.message : '下载失败');
       }
+    } finally {
+      _downloading = false;
     }
   }
 
@@ -461,7 +513,8 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     final s = widget.song;
     final c = widget.coordinator;
     final d = _details;
-    String tag(String v) => d == null ? '读取中…' : (v.isEmpty ? '未知' : v);
+    String tag(String v) =>
+        d == null ? (_detailsFailed ? '读取失败' : '读取中…') : (v.isEmpty ? '未知' : v);
     final format = '${s.extension.toUpperCase()} · ${s.effectiveQualityLabel}';
     final bitrate = s.bitrateKbps > 0 ? '${s.bitrateKbps} kbps' : '未知';
     final sampleRate = d == null
@@ -879,6 +932,16 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   Future<void> _confirmTrash() async {
+    if (_trashing) return;
+    _trashing = true;
+    try {
+      await _confirmTrashInner();
+    } finally {
+      _trashing = false;
+    }
+  }
+
+  Future<void> _confirmTrashInner() async {
     final ok = await qConfirm(
       context,
       title: '移入回收站',
@@ -887,29 +950,73 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       danger: true,
     );
     if (!ok || !mounted) return;
-    final records = await TrashService.moveToTrash([widget.song.path]);
-    if (records.isEmpty) {
-      if (mounted) qSnack(context, '移入回收站失败，文件未动');
+    // 删除清单先行保存并验证（D7），与主页批量删除同一入口。
+    final ExportList pending;
+    try {
+      pending = await ExportListService.savePendingDelete([widget.song]);
+    } catch (e) {
+      AppLog.warn('details pending delete list failed', e);
+      if (mounted) qSnack(context, '删除清单保存失败，文件未动');
       return;
     }
-    final deleted = await DeleteService.deleteFiles(
-      [widget.song.path],
-      [widget.song.id],
-    );
-    if (deleted.isEmpty) {
+    try {
+      final records = await TrashService.moveToTrash([widget.song.path]);
+      if (records.isEmpty) {
+        await ExportListService.cancelPendingDelete(pending.id);
+        if (mounted) qSnack(context, '移入回收站失败，文件未动');
+        return;
+      }
+      final record = records.first;
+      final result = await DeleteService.deleteTargets([
+        DeleteTarget(
+          path: widget.song.path,
+          id: widget.song.id,
+          size: record.size,
+          mtimeMs: record.mtimeMs,
+        ),
+      ]);
+      if (result.deleted.contains(widget.song.path)) {
+        await ExportListService.finalizePendingDelete(pending.id, {
+          widget.song.path,
+        });
+        // 列表立马消失：同步曲库/分组/计数与播放队列，不等重扫。
+        widget.coordinator?.applyDeletion({widget.song.path}, 1);
+        await PlayerService.instance.removePaths({widget.song.path});
+        if (!mounted) return;
+        Navigator.pop(context);
+        widget.onTrashed?.call();
+        return;
+      }
+      if (result.unknown.contains(widget.song.path)) {
+        // 结果无法确认：备份与清单都保留，绝不回滚（D4）。
+        await ExportListService.finalizePendingDelete(pending.id, {
+          widget.song.path,
+        });
+        if (mounted) qSnack(context, '删除结果无法确认，回收站备份已保留');
+        return;
+      }
       await TrashService.discardRecords(records);
-      if (mounted) qSnack(context, '已取消，文件未动');
-      return;
+      await ExportListService.cancelPendingDelete(pending.id);
+      if (mounted) {
+        qSnack(context, result.cancelled.isNotEmpty ? '已取消，文件未动' : '删除失败，文件未动');
+      }
+    } catch (e) {
+      AppLog.warn('details trash failed', e);
+      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
     }
-    // 列表立马消失：同步曲库/分组/计数与播放队列，不等重扫。
-    widget.coordinator?.applyDeletion({widget.song.path}, 1);
-    await PlayerService.instance.removePaths({widget.song.path});
-    if (!mounted) return;
-    Navigator.pop(context);
-    widget.onTrashed?.call();
   }
 
   Future<void> _openLyrico() async {
+    if (_openingLyrico) return;
+    _openingLyrico = true;
+    try {
+      await _openLyricoInner();
+    } finally {
+      _openingLyrico = false;
+    }
+  }
+
+  Future<void> _openLyricoInner() async {
     late final LyricoEditResult result;
     try {
       result = await LyricoService.editSong(widget.song);
@@ -942,7 +1049,11 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
           ),
         );
         if (go == true && mounted) {
-          await LyricoService.openUrl(LyricoService.releaseUrl);
+          try {
+            await LyricoService.openUrl(LyricoService.releaseUrl);
+          } catch (_) {
+            if (mounted) qSnack(context, '打不开下载页面');
+          }
         }
     }
   }

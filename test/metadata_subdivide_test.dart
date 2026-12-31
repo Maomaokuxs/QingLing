@@ -423,7 +423,8 @@ void main() {
       expect(out.length, 2);
       final split = out.where((g) => g.reason == '同名不同版本');
       expect(split.length, 1);
-      expect(split.first.noAutoSelect, isTrue);
+      // 多簇全不自动勾选，含最大簇（M4）
+      expect(out.every((g) => g.noAutoSelect), isTrue);
       // 原组保留原 reason
       expect(out.where((g) => g.reason == '标题/歌手一致').length, 1);
     });

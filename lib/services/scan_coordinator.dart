@@ -20,6 +20,8 @@ import 'similarity_service.dart';
 typedef ScanAllFn =
     Future<ScanAllResult> Function({
       bool includeShort,
+      bool? scanAllDirs,
+      List<String>? scanDirs,
       Map<String, SongFile>? cachedSongs,
       void Function(String stage, double fraction, int processed, int total)?
       onMediaProgress,
@@ -51,6 +53,14 @@ class ScanCoordinator extends ChangeNotifier {
   bool needsRescan = false;
 
   bool _cancelRequested = false;
+
+  /// 扫描代次（M18）：每轮扫描递增；扫描期间的删除/忽略/
+  /// 勾选变更记入本轮待合并集，完成时合并进新结果并落盘，
+  /// 不被整轮覆盖、已删不复活。
+  int _scanGeneration = 0;
+  final Set<String> _deletedDuringScan = {};
+  final Set<String> _ignoredDuringScan = {};
+  final Map<String, Set<String>> _selectionOverridesDuringScan = {};
 
   /// 取消正在进行的扫描：半成品不盖章、不覆盖上次完整结果。
   /// 原生遍历无法中途打断，取消在阶段检查点生效并丢弃本轮结果。
@@ -233,9 +243,12 @@ class ScanCoordinator extends ChangeNotifier {
   /// 也能看歌听歌。不验章——改过开关/范围后章对不上，曲库也不能
   /// 变空，先用上次完整结果顶着并标记待重扫，下次扫描走全局。
   Future<void> loadCachedSongs() async {
+    final gen = _scanGeneration;
     try {
       final cache = await ScanCache.loadAny();
       if (cache == null || scanning || allSongs.isNotEmpty) return;
+      if (gen != _scanGeneration) return; // 期间已开扫，不覆盖
+      backfillSpectral(cache.allFiles, cache.groups);
       allSongs = cache.allFiles;
       totalSongs = cache.totalSongs;
       groups = cache.groups
@@ -317,22 +330,78 @@ class ScanCoordinator extends ChangeNotifier {
     }
   }
 
+  /// 扫描设置快照（M10）：扫描开始时捕获范围与全部相关
+  /// 开关/保留规则，全程只用快照；扫描中切开关不盖错章，
+  /// 完成时若当前设置已变，标记待重扫。
+  ({
+    String scopeKey,
+    bool includeShort,
+    bool scanAllDirs,
+    List<String> scanDirs,
+    bool fingerprint,
+    bool crossLingual,
+    bool spectral,
+    int keepBest,
+    String keepRule,
+    String keepDir,
+  })
+  _captureSettings() => (
+    scopeKey: scanScopeKey(),
+    includeShort: SettingsService.includeShortSongsNotifier.value,
+    scanAllDirs: SettingsService.scanAllDirsNotifier.value,
+    scanDirs: List<String>.from(SettingsService.scanDirsNotifier.value),
+    fingerprint: SettingsService.fingerprintEnabledNotifier.value,
+    crossLingual: SettingsService.crossLingualEnabledNotifier.value,
+    spectral: SettingsService.spectralEnabledNotifier.value,
+    keepBest: SettingsService.keepBestNotifier.value,
+    keepRule: SettingsService.keepRuleNotifier.value,
+    keepDir: SettingsService.keepDirNotifier.value,
+  );
+
   /// 按保留规则给一组算自动勾选；同名不同版本组不自动勾选，用户手动决定。
-  Set<String> autoSelectionFor(DuplicateGroup grp) {
+  /// [settings] 非空时用扫描快照的保留规则（M10）。
+  Set<String> autoSelectionFor(
+    DuplicateGroup grp, {
+    ({int keepBest, String keepRule, String keepDir})? settings,
+  }) {
     return grp.noAutoSelect
         ? <String>{}
         : QualityService.autoSelectByRule(
             grp.songs,
-            keepBest: SettingsService.keepBestNotifier.value,
-            rule: SettingsService.keepRuleNotifier.value,
-            preferredDir: SettingsService.keepDirNotifier.value,
+            keepBest: settings?.keepBest ?? SettingsService.keepBestNotifier.value,
+            rule: settings?.keepRule ?? SettingsService.keepRuleNotifier.value,
+            preferredDir:
+                settings?.keepDir ?? SettingsService.keepDirNotifier.value,
           );
+  }
+
+  /// 假无损结果回填 allSongs（M9）：频谱分析填在分组副本上，
+  /// 曲库列表对象没有；按 path 把 spectral 同步回清单对象，
+  /// 待完善/假无损计数与落盘清单才不漏列。
+  static void backfillSpectral(
+    List<SongFile> all,
+    List<DuplicateGroup> groups,
+  ) {
+    final byPath = <String, SongFile>{};
+    for (final g in groups) {
+      for (final s in g.songs) {
+        if (s.spectral != null) byPath[s.path] = s;
+      }
+    }
+    if (byPath.isEmpty) return;
+    for (final s in all) {
+      final src = byPath[s.path];
+      if (src != null && s.spectral == null) s.spectral = src.spectral;
+    }
   }
 
   /// 智能选中：按保留规则对全部组重新自动勾选。
   void smartSelect() {
     for (final g in groups) {
       selections[g.key] = autoSelectionFor(g);
+      if (scanning) {
+        _selectionOverridesDuringScan[g.key] = {...selections[g.key]!};
+      }
     }
     notifyListeners();
   }
@@ -340,6 +409,11 @@ class ScanCoordinator extends ChangeNotifier {
   /// 清空选择。
   void clearSelections() {
     selections.updateAll((k, v) => <String>{});
+    if (scanning) {
+      for (final k in selections.keys) {
+        _selectionOverridesDuringScan[k] = <String>{};
+      }
+    }
     notifyListeners();
   }
 
@@ -352,12 +426,16 @@ class ScanCoordinator extends ChangeNotifier {
       set.remove(s.path);
     }
     selections[key] = set;
+    if (scanning) _selectionOverridesDuringScan[key] = {...set};
     notifyListeners();
   }
 
   /// 单组按保留规则重新勾选（组卡「选最差」）。
   void selectWorst(DuplicateGroup g) {
     selections[g.key] = autoSelectionFor(g);
+    if (scanning) {
+      _selectionOverridesDuringScan[g.key] = {...selections[g.key]!};
+    }
     notifyListeners();
   }
 
@@ -366,11 +444,15 @@ class ScanCoordinator extends ChangeNotifier {
     final sel = selections[g.key] ?? {};
     final all = g.songs.map((e) => e.path).toSet();
     selections[g.key] = all.difference(sel);
+    if (scanning) {
+      _selectionOverridesDuringScan[g.key] = {...selections[g.key]!};
+    }
     notifyListeners();
   }
 
   /// 忽略一组：持久化标记并从当前结果移除。
   Future<void> ignoreGroup(DuplicateGroup g) async {
+    if (scanning) _ignoredDuringScan.add(g.key);
     await IgnoreService.ignore(g.key, label: g.displayTitle);
     groups.removeWhere((x) => x.key == g.key);
     selections.remove(g.key);
@@ -380,6 +462,7 @@ class ScanCoordinator extends ChangeNotifier {
 
   /// 删除成功后把被删文件从结果里剔除，剩不足 2 首的组整组移除。
   void applyDeletion(Set<String> deletedPaths, int deletedCount) {
+    if (scanning) _deletedDuringScan.addAll(deletedPaths);
     final ng = <DuplicateGroup>[];
     for (final gg in groups) {
       final rem = gg.songs
@@ -392,6 +475,9 @@ class ScanCoordinator extends ChangeNotifier {
             songs: QualityService.sortByQualityDesc(rem),
             displayTitle: gg.displayTitle,
             reason: gg.reason,
+            // 删除后保留 noAutoSelect（M11）：剩余组不能因为
+            // 删了一首就变成可自动勾选。
+            noAutoSelect: gg.noAutoSelect,
           ),
         );
       }
@@ -425,6 +511,12 @@ class ScanCoordinator extends ChangeNotifier {
     final stageMs = <String, int>{};
     var newOrChanged = -1;
     final prevStatus = status;
+    // 设置快照（M10）+ 本轮代次与待合并变更清零（M18）。
+    final settings = _captureSettings();
+    final generation = ++_scanGeneration;
+    _deletedDuringScan.clear();
+    _ignoredDuringScan.clear();
+    _selectionOverridesDuringScan.clear();
     scanning = true;
     _cancelRequested = false;
     lastScanError = null;
@@ -433,14 +525,9 @@ class ScanCoordinator extends ChangeNotifier {
     scanFound = 0;
     scanFoundNotifier.value = 0;
     scanPhase = '扫描媒体库';
-    // 不清空 groups/selections/allSongs：扫描期间继续展示上次完整
-    // 结果，取消/失败时原样保留。
     notifyListeners();
     try {
-      // 验章：缓存只在完整扫描保存时写，读到且指纹/版本对得上
-      // 即章有效；对不上（改范围/开关/分组版本/缓存损坏）走全局，
-      // 不给原生传缓存、全部重读。
-      final scopeKey = scanScopeKey();
+      final scopeKey = settings.scopeKey;
       var sw = Stopwatch()..start();
       final cache = await ScanCache.load(scopeKey);
       stageMs['cacheLoadMs'] = sw.elapsedMilliseconds;
@@ -450,11 +537,10 @@ class ScanCoordinator extends ChangeNotifier {
           : {for (final s in cache.allFiles) s.path: s};
 
       sw = Stopwatch()..start();
-      // 清单遍历+元数据：章有效时未变文件原生跳读，这一步同时
-      // 完成清单比对（路径+mtime+大小）所需的全部信息。
-      // 媒体库扫描占大头：原生进度 0→60%。
       final scanResult = await _scanAll(
-        includeShort: SettingsService.includeShortSongsNotifier.value,
+        includeShort: settings.includeShort,
+        scanAllDirs: settings.scanAllDirs,
+        scanDirs: settings.scanDirs,
         cachedSongs: cachedSongs,
         onMediaProgress: (stage, fraction, processed, total) {
           final overall = stage == 'walk'
@@ -467,8 +553,6 @@ class ScanCoordinator extends ChangeNotifier {
       );
       stageMs['mediaScanMs'] = sw.elapsedMilliseconds;
       if (_cancelRequested) return _finishCancelled(prevStatus);
-      // 完整性判定：目录不可读/文件批量失败/对账不上 → 本轮不完整，
-      // 不盖章、不覆盖上次完整结果，按失败提示。
       if (!isCompleteScan(scanResult)) {
         AppLog.warn(
           '[song_dedup] scan incomplete: discovered=${scanResult.discovered} '
@@ -478,9 +562,8 @@ class ScanCoordinator extends ChangeNotifier {
         );
         throw const ServiceError(ServiceErrorCode.scanIncomplete);
       }
-      final all = scanResult.songs;
+      var all = scanResult.songs;
 
-      // 三路决策：零变化复用 / 变化少局部 / 其余全局
       var mode = ScanMode.global;
       ({List<SongFile> changed, List<SongFile> unchanged})? diff;
       var deletedCount = 0;
@@ -500,150 +583,166 @@ class ScanCoordinator extends ChangeNotifier {
       }
       stageMs['scanMode'] = mode.index;
 
-      if (mode == ScanMode.reuse) {
-        // 清单与上次完整扫描一模一样，结果必然一样：直接复用，
-        // 不分组、不重写缓存。曲库列表仍以本次清单为准刷新对象。
-        allSongs = all;
-        totalSongs = all.length;
-        groups = cache!.groups
-            .where((grp) => !IgnoreService.isIgnored(grp.key))
-            .toList();
-        selections.clear();
-        for (final grp in groups) {
-          selections[grp.key] = autoSelectionFor(grp);
-        }
-        needsRescan = false;
-        status = groups.isEmpty
-            ? '未发现重复（共 $totalSongs 首）'
-            : '发现 ${groups.length} 组重复';
-        AppLog.info('[song_dedup] scan reuse: zero diff, $totalSongs songs');
-        unawaited(CoverArtService.prebuild(allSongs));
-        // 复用也要补封面/歌词检测：上次没查完的这轮接着查。
-        ensureMediaTagsChecked();
-        _recordScanTime();
-        return ScanOutcome.reused;
-      }
-
-      _updateScanProgress(0.6, '标题时长分组');
       List<DuplicateGroup> allGroups;
-      if (mode == ScanMode.local) {
-        // 局部：只对新增/变更文件分组，旧组刷新后复用
-        final byPath = {for (final s in all) s.path: s};
-        final changedPaths = diff!.changed.map((s) => s.path).toSet();
-        final oldGroups = ScanCache.refreshGroups(
-          cache!.groups,
-          byPath,
-          changedPaths,
-        );
-        allGroups = await SimilarityService.groupIncremental(
-          newSongs: diff.changed,
-          oldSongs: diff.unchanged,
-          oldGroups: oldGroups,
-          enableFingerprint: SettingsService.fingerprintEnabledNotifier.value,
-          enableCrossLingual: SettingsService.crossLingualEnabledNotifier.value,
-          enableSpectral: SettingsService.spectralEnabledNotifier.value,
-          onProgress: (done, total) {
-            _updateScanProgress(
-              0.6 + 0.4 * (done / (total == 0 ? 1 : total)),
-              '文件指纹分析',
-            );
-          },
-          onChromaProgress: (done, total) {
-            _updateScanProgress(
-              0.6 + 0.4 * (done / (total == 0 ? 1 : total)),
-              '声学细分',
-            );
-          },
-          onSpectralProgress: (done, total) {
-            _updateScanProgress(
-              0.6 + 0.4 * (done / (total == 0 ? 1 : total)),
-              '频谱分析',
-            );
-          },
-          stageMs: stageMs,
-          isCancelled: () => _cancelRequested,
-        );
+      if (mode == ScanMode.reuse) {
+        allGroups = cache!.groups;
       } else {
-        // 全局：全部重分组（Tier 1~3 在后台 isolate 跑）
-        allGroups = await SimilarityService.groupSimilarSongsWithFingerprint(
-          all,
-          enableFingerprint: SettingsService.fingerprintEnabledNotifier.value,
-          enableCrossLingual: SettingsService.crossLingualEnabledNotifier.value,
-          enableSpectral: SettingsService.spectralEnabledNotifier.value,
-          onProgress: (done, total) {
-            _updateScanProgress(
-              0.6 + 0.4 * (done / (total == 0 ? 1 : total)),
-              '文件指纹分析',
-            );
-          },
-          onChromaProgress: (done, total) {
-            _updateScanProgress(
-              0.6 + 0.4 * (done / (total == 0 ? 1 : total)),
-              '声学细分',
-            );
-          },
-          onSpectralProgress: (done, total) {
-            _updateScanProgress(
-              0.6 + 0.4 * (done / (total == 0 ? 1 : total)),
-              '频谱分析',
-            );
-          },
-          stageMs: stageMs,
-          isCancelled: () => _cancelRequested,
-        );
+        _updateScanProgress(0.6, '标题时长分组');
+        void progress(double f, String label) =>
+            _updateScanProgress(0.6 + 0.4 * f, label);
+        if (mode == ScanMode.local) {
+          final byPath = {for (final s in all) s.path: s};
+          final changedPaths = diff!.changed.map((s) => s.path).toSet();
+          final oldGroups = ScanCache.refreshGroups(
+            cache!.groups,
+            byPath,
+            changedPaths,
+          );
+          allGroups = await SimilarityService.groupIncremental(
+            newSongs: diff.changed,
+            oldSongs: diff.unchanged,
+            oldGroups: oldGroups,
+            enableFingerprint: settings.fingerprint,
+            enableCrossLingual: settings.crossLingual,
+            enableSpectral: settings.spectral,
+            onProgress: (done, total) =>
+                progress(total == 0 ? 1 : done / total, '文件指纹分析'),
+            onChromaProgress: (done, total) =>
+                progress(total == 0 ? 1 : done / total, '声学细分'),
+            onSpectralProgress: (done, total) =>
+                progress(total == 0 ? 1 : done / total, '频谱分析'),
+            stageMs: stageMs,
+            isCancelled: () => _cancelRequested,
+          );
+        } else {
+          allGroups = await SimilarityService.groupSimilarSongsWithFingerprint(
+            all,
+            enableFingerprint: settings.fingerprint,
+            enableCrossLingual: settings.crossLingual,
+            enableSpectral: settings.spectral,
+            onProgress: (done, total) =>
+                progress(total == 0 ? 1 : done / total, '文件指纹分析'),
+            onChromaProgress: (done, total) =>
+                progress(total == 0 ? 1 : done / total, '声学细分'),
+            onSpectralProgress: (done, total) =>
+                progress(total == 0 ? 1 : done / total, '频谱分析'),
+            stageMs: stageMs,
+            isCancelled: () => _cancelRequested,
+          );
+        }
       }
       if (_cancelRequested) return _finishCancelled(prevStatus);
 
+      // 合并扫描期间变更（M18）：已删路径从清单/组中剔除并
+      // 复验残组，忽略组过滤，手动勾选覆盖自动勾选。
+      final deletedDuring = {..._deletedDuringScan};
+      final ignoredDuring = {..._ignoredDuringScan};
+      final overrides = {
+        for (final e in _selectionOverridesDuringScan.entries)
+          e.key: {...e.value},
+      };
+      if (deletedDuring.isNotEmpty) {
+        all = all.where((s) => !deletedDuring.contains(s.path)).toList();
+        allGroups = [
+          for (final g in allGroups)
+            if (g.songs.any((s) => !deletedDuring.contains(s.path)))
+              DuplicateGroup(
+                key: g.key,
+                songs: g.songs
+                    .where((s) => !deletedDuring.contains(s.path))
+                    .toList(),
+                displayTitle: g.displayTitle,
+                reason: g.reason,
+                noAutoSelect: g.noAutoSelect,
+              ),
+        ].where((g) => g.songs.length >= 2).toList();
+        allGroups = SimilarityService.revalidateGroups(allGroups);
+      }
+      backfillSpectral(all, allGroups);
+
       final g = allGroups
-          // 跳过用户标记"不是重复"的分组
-          .where((grp) => !IgnoreService.isIgnored(grp.key))
+          .where(
+            (grp) =>
+                !ignoredDuring.contains(grp.key) &&
+                !IgnoreService.isIgnored(grp.key),
+          )
           .toList();
+      final keepSettings = (
+        keepBest: settings.keepBest,
+        keepRule: settings.keepRule,
+        keepDir: settings.keepDir,
+      );
       final newSelections = <String, Set<String>>{};
       sw = Stopwatch()..start();
       for (final grp in g) {
-        newSelections[grp.key] = autoSelectionFor(grp);
+        final override = overrides[grp.key];
+        if (override != null) {
+          final memberPaths = grp.songs.map((s) => s.path).toSet();
+          newSelections[grp.key] = override.intersection(memberPaths);
+        } else {
+          newSelections[grp.key] = autoSelectionFor(grp, settings: keepSettings);
+        }
       }
       stageMs['autoSelectMs'] = sw.elapsedMilliseconds;
-      // 完整跑完才盖章：保存扫描结果（过滤前，含被忽略的组——
-      // 取消忽略后重扫能恢复），章含完成时间/范围开关指纹/分组版本
-      sw = Stopwatch()..start();
-      final saved = await ScanCache.save(
-        groups: allGroups,
-        selections: newSelections,
-        scopeKey: scopeKey,
-        totalSongs: all.length,
-        allSongs: all,
-      );
-      // 缓存写成功才算盖章；写失败本轮不生效，保留上次完整结果
-      if (!saved) {
-        throw const ServiceError(ServiceErrorCode.scanIncomplete);
+      if (_cancelRequested) return _finishCancelled(prevStatus);
+
+      // 盖章事务化（M17）：保存前拍旧章快照；保存中取消则
+      // 回滚旧章，取消结果不留新章给下次复用。复用模式且
+      // 无期间变更时不重写缓存。
+      final hasMutations =
+          deletedDuring.isNotEmpty ||
+          ignoredDuring.isNotEmpty ||
+          overrides.isNotEmpty;
+      if (mode != ScanMode.reuse || hasMutations) {
+        final stampSnapshot = await ScanCache.readRaw();
+        if (_cancelRequested) return _finishCancelled(prevStatus);
+        sw = Stopwatch()..start();
+        final saved = await ScanCache.save(
+          groups: allGroups,
+          selections: newSelections,
+          scopeKey: scopeKey,
+          totalSongs: all.length,
+          allSongs: all,
+        );
+        if (!saved) {
+          throw const ServiceError(ServiceErrorCode.scanIncomplete);
+        }
+        stageMs['cacheSaveMs'] = sw.elapsedMilliseconds;
+        if (_cancelRequested) {
+          await ScanCache.restoreRaw(stampSnapshot);
+          return _finishCancelled(prevStatus);
+        }
+        stageMs['totalMs'] = totalSw.elapsedMilliseconds;
+        await ScanHistoryService.record(
+          groups: g,
+          selections: newSelections,
+          totalSongs: all.length,
+          scopeKey: scopeKey,
+          stageMs: stageMs,
+          newOrChanged: newOrChanged,
+          includeShort: settings.includeShort,
+          allSongs: all,
+        );
+        if (_cancelRequested) {
+          await ScanCache.restoreRaw(stampSnapshot);
+          return _finishCancelled(prevStatus);
+        }
+      } else {
+        stageMs['totalMs'] = totalSw.elapsedMilliseconds;
       }
-      stageMs['cacheSaveMs'] = sw.elapsedMilliseconds;
-      stageMs['totalMs'] = totalSw.elapsedMilliseconds;
-      // 写扫描历史文本报告（供调试核验，adb 可直接读取）
-      await ScanHistoryService.record(
-        groups: g,
-        selections: newSelections,
-        totalSongs: all.length,
-        scopeKey: scopeKey,
-        stageMs: stageMs,
-        newOrChanged: newOrChanged,
-        includeShort: SettingsService.includeShortSongsNotifier.value,
-        allSongs: all,
-      );
-      // 到这里才整体替换当前结果
+      if (generation != _scanGeneration) return ScanOutcome.cancelled;
+
       allSongs = all;
       totalSongs = all.length;
       groups = g;
       selections
         ..clear()
         ..addAll(newSelections);
-      needsRescan = false;
+      // 扫描中改过设置：本轮按快照完成，标记待重扫（M10）。
+      needsRescan = scanScopeKey() != settings.scopeKey;
       status = g.isEmpty ? '未发现重复（共 $totalSongs 首）' : '发现 ${g.length} 组重复';
       notifyListeners();
-      // 扫描完成后台预建封面缩略图（低优先级，不卡 UI）。
       unawaited(CoverArtService.prebuild(allSongs));
-      // 扫描后后台批量检测封面/歌词（全库，待完善队列用）
       ensureMediaTagsChecked();
       AppLog.info(
         '[song_dedup] scan done: ${g.length} groups, total=$totalSongs',
@@ -655,9 +754,10 @@ class ScanCoordinator extends ChangeNotifier {
           'songs=${grp.songs.map((s) => '${s.displayName}@${s.bitrateKbps}kbps').toList()}',
         );
       }
-      return ScanOutcome.completed;
+      return mode == ScanMode.reuse && !hasMutations
+          ? ScanOutcome.reused
+          : ScanOutcome.completed;
     } catch (e) {
-      // 失败同取消：半成品不生效，保留上次完整结果与状态
       lastScanError = e;
       status = prevStatus;
       notifyListeners();
@@ -666,6 +766,9 @@ class ScanCoordinator extends ChangeNotifier {
     } finally {
       scanning = false;
       _cancelRequested = false;
+      _deletedDuringScan.clear();
+      _ignoredDuringScan.clear();
+      _selectionOverridesDuringScan.clear();
       notifyListeners();
     }
   }
@@ -688,7 +791,13 @@ class ScanCoordinator extends ChangeNotifier {
       var changed = false;
       for (final song in allSongs) {
         if (hasCoverMap.containsKey(song.path)) continue;
-        final r = cache.get(song.path, song.sizeBytes);
+        final lrcSig = await MediaTagsCache.lrcSignature(song.path);
+        final r = cache.get(
+          song.path,
+          song.sizeBytes,
+          mtime: song.dateModified,
+          lrcSig: lrcSig,
+        );
         if (r == null) continue;
         hasCoverMap[song.path] = r['hasCover']!;
         hasLyricsMap[song.path] = r['hasLyrics']!;
@@ -736,8 +845,15 @@ class ScanCoordinator extends ChangeNotifier {
             hasLyricsMap.containsKey(song.path)) {
           continue;
         }
-        var r = cache.get(song.path, song.sizeBytes);
+        final lrcSig = await MediaTagsCache.lrcSignature(song.path);
+        var r = cache.get(
+          song.path,
+          song.sizeBytes,
+          mtime: song.dateModified,
+          lrcSig: lrcSig,
+        );
         final fromCache = r != null;
+        final generation = cache.generation;
         r ??= await MediaTagsService.checkTags(song.id, song.path);
         if (r != null) {
           cache.putMemory(
@@ -745,6 +861,9 @@ class ScanCoordinator extends ChangeNotifier {
             song.sizeBytes,
             r['hasCover']!,
             r['hasLyrics']!,
+            mtime: song.dateModified,
+            lrcSig: lrcSig,
+            generation: generation,
           );
           hasCoverMap[song.path] = r['hasCover']!;
           hasLyricsMap[song.path] = r['hasLyrics']!;
@@ -781,9 +900,10 @@ class ScanCoordinator extends ChangeNotifier {
     hasCoverMap.remove(path);
     hasLyricsMap.remove(path);
     _tagsVersion++;
+    CoverArtService.invalidatePath(path);
     try {
       final cache = await _loadTagsCache();
-      cache.removeMemory(path);
+      cache.invalidate(path);
       await cache.flush();
     } catch (e) {
       AppLog.warn('scan_coordinator ignored error', e);

@@ -52,8 +52,13 @@ class SimilarityService {
   /// 10 = 分层指纹（跳标签粗筛+全哈希复核）、模糊组不自动勾选、
   /// 增量旧组两两复验拆桥接组、音质分修正（opus/ALAC/假无损）；
   /// 11 = 语言版关键词扩充（国语/韩语/日语/粤语等别名归一、
-  /// 英文语言名、更多语种），通用"版本"标签被具体标签消解。
-  static const int groupingVersion = 11;
+  /// 英文语言名、更多语种），通用"版本"标签被具体标签消解；
+  /// 12 = 审计 M1-M8/M12/M13：Tier1 锚点拆分防链式、Tier3
+  /// 相对容差去 5s 上限、未知歌手不桥接、多簇全不自动勾选、
+  /// chroma 缺失隔离、Tier2/3 入组两两复验、跨桶不漏检、
+  /// 增量复验与全量同判定、组 key 带成员哈希、时长 0 不进
+  /// Tier1-3。
+  static const int groupingVersion = 12;
 
   /// 主入口：四层递进，每层只处理上层剩下的歌曲。
   ///
@@ -141,6 +146,7 @@ class SimilarityService {
       result = await _subdivideTitleGroupsByChroma(
         result,
         onProgress: onChromaProgress,
+        isCancelled: isCancelled,
       );
       stageMs?['chromaMs'] = sw.elapsedMilliseconds;
     } else {
@@ -187,6 +193,7 @@ class SimilarityService {
       result = await _analyzeSpectralInGroups(
         result,
         onProgress: onSpectralProgress,
+        isCancelled: isCancelled,
       );
       stageMs?['spectralMs'] = sw.elapsedMilliseconds;
     } else {
@@ -206,6 +213,7 @@ class SimilarityService {
   static Future<List<DuplicateGroup>> _analyzeSpectralInGroups(
     List<DuplicateGroup> groups, {
     void Function(int done, int total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final targets = <SongFile>[];
     for (final g in groups) {
@@ -220,11 +228,12 @@ class SimilarityService {
     var done = 0;
     var changed = false;
     for (final s in targets) {
-      var r = cache.lookup(s.path, s.dateModified);
+      if (isCancelled?.call() ?? false) break;
+      var r = cache.lookup(s.path, s.dateModified, s.sizeBytes);
       if (r == null) {
         r = await SpectralAnalysisService.analyze(s.id, s.path);
         if (r != null) {
-          cache.store(s.path, s.dateModified, r);
+          cache.store(s.path, s.dateModified, s.sizeBytes, r);
           changed = true;
         }
       }
@@ -317,7 +326,13 @@ class SimilarityService {
         }
       }
       for (final s in oldSongs) {
-        if ((s.durationMs - n.durationMs).abs() <= durationToleranceMs) {
+        // Tier3 容差为相对 5%（下限 2s、无上限）：长歌差 6s 以上
+        // 也可能同组，候选窗口必须同宽，否则增量漏检（M2）。
+        // 时长 0 不进 Tier1-3，只能靠标题 key 进候选给 Tier4。
+        if (s.durationMs > 0 &&
+            n.durationMs > 0 &&
+            (s.durationMs - n.durationMs).abs() <=
+                _tier3DurationTolerance(s.durationMs, n.durationMs)) {
           addMatched(s);
         }
       }
@@ -445,6 +460,9 @@ class SimilarityService {
     // 先按归一化标题粗分组（去符号、去空格小写）
     final Map<String, List<SongFile>> coarse = {};
     for (final s in all) {
+      // 时长 0/负数是脏数据：无时长证据不进 Tier1-3（M13），
+      // 只能靠 Tier4 字节哈希判同。
+      if (s.durationMs <= 0) continue;
       final key = _normText(s.title.isNotEmpty ? s.title : s.displayName);
       // 空或单字 key 不参与粗分组，避免不同名歌曲因空串碰撞
       if (key.length < 2) continue;
@@ -473,8 +491,10 @@ class SimilarityService {
               // 标题相同，不带时长桶会撞 key，selections Map 里后一组
               // 覆盖前一组，以太虚境 6 首全变保留、总数还重复计数。
               // 桶宽 2000ms 与上方细拆容差一致，拆开的组桶一定不同。
-              key:
-                  '${_normalizeKey(sorted.first)}::${sorted.first.durationMs ~/ 2000}',
+              key: _groupKey(
+                '${_normalizeKey(sorted.first)}::${sorted.first.durationMs ~/ 2000}',
+                sorted,
+              ),
               songs: sorted,
               displayTitle: _displayTitle(sorted.first),
               reason: '标题/歌手一致',
@@ -489,35 +509,35 @@ class SimilarityService {
   /// 按歌手兼容聚类（并查集）：兼容即同簇。空/未知歌手视为兼容，
   /// 无法判断时不拆（宁可漏过）。
   static List<List<SongFile>> _clusterByArtistCompatible(List<SongFile> songs) {
-    final parent = <String, String>{for (final s in songs) s.path: s.path};
-    String find(String x) {
-      var r = x;
-      while (parent[r] != r) {
-        r = parent[r]!;
-      }
-      var c = x;
-      while (parent[c] != r) {
-        final n = parent[c]!;
-        parent[c] = r;
-        c = n;
-      }
-      return r;
+    // 贪心团聚类（M3）：入簇须与簇内每个成员歌手兼容，未知歌手
+    // 只与未知/同簇全员兼容时才入簇，绝不作桥把两个互不兼容的
+    // 已知歌手簇传递闭包连起来（旧并查集单链会误合并）。
+    // 顺序稳定：已知歌手优先作种子，未知最后分配——未知歌若先
+    // 成簇，后来的已知歌会被迫二选一；已知簇先成形，未知歌
+    // 只能加入与全员兼容的那一簇，多个候选时取第一簇且该簇
+    // 之后不再接收与它不兼容的已知歌（团判定保证）。
+    bool unknownArtist(SongFile s) {
+      final n = _normText(s.artist);
+      return n.isEmpty || n == 'unknown' || n == 'unknownartist' || n.length < 2;
     }
 
-    for (var i = 0; i < songs.length; i++) {
-      for (var j = i + 1; j < songs.length; j++) {
-        if (artistsCompatible(songs[i].artist, songs[j].artist)) {
-          final ra = find(songs[i].path);
-          final rb = find(songs[j].path);
-          if (ra != rb) parent[ra] = rb;
+    final ordered = [
+      ...songs.where((s) => !unknownArtist(s)),
+      ...songs.where(unknownArtist),
+    ];
+    final clusters = <List<SongFile>>[];
+    for (final s in ordered) {
+      var placed = false;
+      for (final c in clusters) {
+        if (c.every((m) => artistsCompatible(m.artist, s.artist))) {
+          c.add(s);
+          placed = true;
+          break;
         }
       }
+      if (!placed) clusters.add([s]);
     }
-    final byRoot = <String, List<SongFile>>{};
-    for (final s in songs) {
-      byRoot.putIfAbsent(find(s.path), () => []).add(s);
-    }
-    return byRoot.values.toList();
+    return clusters;
   }
 
   // ---------- Tier 2: 时长锚定（跨格式/转码） ----------
@@ -532,6 +552,7 @@ class SimilarityService {
     const bucketMs = 2000;
     final buckets = <int, List<SongFile>>{};
     for (final s in songs) {
+      if (s.durationMs <= 0) continue; // M13：无时长不进 Tier2
       buckets.putIfAbsent(s.durationMs ~/ bucketMs, () => []).add(s);
     }
     final keys = buckets.keys.toList()..sort();
@@ -557,18 +578,17 @@ class SimilarityService {
         visited.add(local[a].path);
         for (var b = a + 1; b < local.length; b++) {
           if (visited.contains(local[b].path)) continue;
-          if ((local[a].durationMs - local[b].durationMs).abs() > bucketMs) {
-            continue;
-          }
-          // 歌手完全不同 → 不同版本，不分组（宁可漏过）
-          if (!artistsCompatible(local[a].artist, local[b].artist)) {
-            continue;
-          }
-          // 文件大小比异常 → 不分组（同一录音转码的大小比有上限）
-          if (!_sizeRatioPlausible(local[a], local[b])) {
-            continue;
-          }
-          if (_sameSongLooseKey(kOf(local[a]), kOf(local[b]))) {
+          // 入组两两复验（M6）：候选须与组内每个成员都满足
+          // 时长/歌手/大小比/判同，星形只比种子会让成员互差
+          // 达 4s、歌手互不兼容也同组。
+          final ok = cur.every(
+            (m) =>
+                (m.durationMs - local[b].durationMs).abs() <= bucketMs &&
+                artistsCompatible(m.artist, local[b].artist) &&
+                _sizeRatioPlausible(m, local[b]) &&
+                _sameSongLooseKey(kOf(m), kOf(local[b])),
+          );
+          if (ok) {
             cur.add(local[b]);
             visited.add(local[b].path);
           }
@@ -577,8 +597,10 @@ class SimilarityService {
           final sorted = QualityService.sortByQualityDesc(cur);
           result.add(
             DuplicateGroup(
-              key:
-                  'dur::${_normalizeKey(sorted.first)}::${sorted.first.durationMs ~/ bucketMs}',
+              key: _groupKey(
+                'dur::${_normalizeKey(sorted.first)}::${sorted.first.durationMs ~/ bucketMs}',
+                sorted,
+              ),
               songs: sorted,
               displayTitle: _displayTitle(sorted.first),
               reason: '跨格式/转码重复',
@@ -630,63 +652,54 @@ class SimilarityService {
     double titleThreshold,
     int durationToleranceMs,
   ) {
-    const bucketMs = 15000;
-    final buckets = <int, List<SongFile>>{};
-    for (final s in songs) {
-      buckets.putIfAbsent(s.durationMs ~/ bucketMs, () => []).add(s);
-    }
-    final keys = buckets.keys.toList()..sort();
+    // 分桶窗口（M2/M7）：容差 = max(2s, 较长一方 5%)，长歌
+    // 容差可达几十秒，固定 15s 桶+相邻窗会漏检。按时长排序
+    // 滑窗：种子时长 d 的候选上限满足 x-d <= max(2s, 5%x)，
+    // 即 x <= max(d+2s, d/0.95)；窗口内逐个比，跨桶不漏。
+    // visited 只记已入组成员：未入组的单例不能被全局 visited
+    // 吞掉（旧实现 29.9s/30.1s 跨桶永不相遇，M7）。
+    final sorted = songs.where((s) => s.durationMs > 0).toList()
+      ..sort((a, b) => a.durationMs.compareTo(b.durationMs));
+    final simKeys = <String, _SimKey>{};
+    _SimKey kOf(SongFile s) => simKeys.putIfAbsent(s.path, () => _simKeyOf(s));
     final result = <DuplicateGroup>[];
-    final visited = <String>{};
-
-    for (var i = 0; i < keys.length; i++) {
-      final window = <SongFile>[];
-      for (var k = i; k <= i + 1 && k < keys.length; k++) {
-        if (keys[k] - keys[i] <= 1) window.addAll(buckets[keys[k]]!);
+    final grouped = <String>{};
+    for (var a = 0; a < sorted.length; a++) {
+      final sa = sorted[a];
+      if (grouped.contains(sa.path)) continue;
+      final cur = <SongFile>[sa];
+      final limit = max(sa.durationMs + 2000, (sa.durationMs / 0.95).ceil());
+      for (var b = a + 1; b < sorted.length; b++) {
+        final sb = sorted[b];
+        if (sb.durationMs > limit) break;
+        if (grouped.contains(sb.path)) continue;
+        // 入组两两复验（M6）：与组内每个成员都相似才入组。
+        if (cur.every(
+          (m) => _isSimilarKey(kOf(m), kOf(sb), titleThreshold),
+        )) {
+          cur.add(sb);
+        }
       }
-      final local = window.where((s) => !visited.contains(s.path)).toList();
-      // 相似度键预计算一次：O(n²) 内层不再反复 toLowerCase/分词
-      final simKeys = <String, _SimKey>{};
-      _SimKey kOf(SongFile s) =>
-          simKeys.putIfAbsent(s.path, () => _simKeyOf(s));
-
-      for (var a = 0; a < local.length; a++) {
-        final sa = local[a];
-        if (visited.contains(sa.path)) continue;
-        final cur = <SongFile>[sa];
-        visited.add(sa.path);
-        for (var b = a + 1; b < local.length; b++) {
-          final sb = local[b];
-          if (visited.contains(sb.path)) continue;
-          if (_isSimilarKey(
-            kOf(sa),
-            kOf(sb),
-            titleThreshold,
-            durationToleranceMs,
-          )) {
-            cur.add(sb);
-            visited.add(sb.path);
-          }
-        }
-        if (cur.length >= 2) {
-          final sorted = QualityService.sortByQualityDesc(cur);
-          result.add(
-            DuplicateGroup(
-              key: 'fuzzy::${_normalizeKey(sorted.first)}',
-              songs: sorted,
-              displayTitle: _displayTitle(sorted.first),
-              reason: '标题相似+时长相近',
-              // 模糊组证据不足：只展示不自动勾选（智能选中同样跳过），
-              // 用户手动确认。确定组（标题歌手时长全对/全哈希一致）
-              // 才自动勾。
-              noAutoSelect: true,
+      if (cur.length >= 2) {
+        grouped.addAll(cur.map((s) => s.path));
+        final byQuality = QualityService.sortByQualityDesc(cur);
+        result.add(
+          DuplicateGroup(
+            key: _groupKey(
+              'fuzzy::${_normalizeKey(byQuality.first)}::${byQuality.first.durationMs ~/ 2000}',
+              byQuality,
             ),
-          );
-        }
+            songs: byQuality,
+            displayTitle: _displayTitle(byQuality.first),
+            reason: '标题相似+时长相近',
+            // 模糊组证据不足：只展示不自动勾选（智能选中同样跳过），
+            // 用户手动确认。确定组（标题歌手时长全对/全哈希一致）
+            // 才自动勾。
+            noAutoSelect: true,
+          ),
+        );
       }
     }
-    // 注意：visited 包含所有被扫描过的单例，不能用它算 leftovers；
-    // 外层 takeTier 会用各组的 songs 路径过滤，这里直接返回 groups 即可。
     return result;
   }
 
@@ -714,21 +727,35 @@ class SimilarityService {
         titleThreshold,
         durationToleranceMs,
       );
-      // 两两全匹配：整组原样保留（常见情况，零拆分）
-      var clique = true;
-      for (var i = 0; i < g.songs.length && clique; i++) {
-        for (var j = i + 1; j < g.songs.length; j++) {
-          if (!matches(g.songs[i], g.songs[j])) {
-            clique = false;
-            break;
+      // 弱层证据：全量扫描下能以任一层（Tier1/2/3）成组。
+      // 只满足弱层的残组降级为模糊组不自动勾选（M8）：如
+      // Tier1 组时长差 4s，全量只会出 Tier3 模糊组，增量
+      // 不能保留 Tier1 的自动勾选，也不应直接丢弃。
+      bool matchesAny(SongFile a, SongFile b) => _pairStillMatches(
+        a,
+        b,
+        '同名不同版本',
+        titleThreshold,
+        durationToleranceMs,
+      );
+      bool isClique(List<SongFile> songs, bool Function(SongFile, SongFile) f) {
+        for (var i = 0; i < songs.length; i++) {
+          for (var j = i + 1; j < songs.length; j++) {
+            if (!f(songs[i], songs[j])) return false;
           }
         }
+        return true;
       }
-      if (clique) {
-        out.add(g);
-        continue;
+
+      if (g.reason == '文件内容一致' || isClique(g.songs, matches)) {
+        // 文件内容组 matches 即全哈希判定；其余原层两两成立才原样保留。
+        if (isClique(g.songs, matches)) {
+          out.add(g);
+          continue;
+        }
       }
-      // 贪心拆团：按音质序取种子，只收与团内每个成员都匹配的
+      // 贪心拆团（弱层证据）：按音质序取种子，只收与团内
+      // 每个成员都匹配的；拆出/降级的团一律不自动勾选。
       final pool = QualityService.sortByQualityDesc(g.songs);
       final used = <String>{};
       var part = 0;
@@ -738,19 +765,20 @@ class SimilarityService {
         used.add(seed.path);
         for (final cand in pool) {
           if (used.contains(cand.path)) continue;
-          if (members.every((m) => matches(m, cand))) {
+          if (members.every((m) => matchesAny(m, cand))) {
             members.add(cand);
             used.add(cand.path);
           }
         }
         if (members.length < 2) continue;
+        final strong = isClique(members, matches);
         out.add(
           DuplicateGroup(
-            key: part == 0 ? g.key : '${g.key}::reval$part',
+            key: _groupKey('${g.key}::reval$part', members),
             songs: QualityService.sortByQualityDesc(members),
             displayTitle: g.displayTitle,
-            reason: g.reason,
-            noAutoSelect: g.noAutoSelect,
+            reason: strong ? g.reason : '标题相似+时长相近',
+            noAutoSelect: true,
           ),
         );
         part++;
@@ -779,25 +807,40 @@ class SimilarityService {
       }
       return a.fingerprint.isNotEmpty && a.fingerprint == b.fingerprint;
     }
+    // 与全量同判定（M8）：先过元数据细分层（脚本/版本/歌手/
+    // feat.），再按原组所在层证据复验。旧实现 Tier1 允许 5s、
+    // 不查脚本/版本，桥接删除后残组比全量宽松。
+    if (!_metadataCompatible(a, b)) return false;
+    if (a.durationMs <= 0 || b.durationMs <= 0) return false;
     final ka = _simKeyOf(a);
     final kb = _simKeyOf(b);
     final durDiff = (a.durationMs - b.durationMs).abs();
-    // 标题/歌手一致层：归一化标题相同 + 歌手兼容 + 时长接近
-    if (ka.normTitle.isNotEmpty &&
-        ka.normTitle == kb.normTitle &&
-        artistsCompatible(a.artist, b.artist) &&
-        durDiff <= durationToleranceMs) {
-      return true;
+    switch (reason) {
+      case '标题/歌手一致':
+        // Tier1：归一化标题相同 + 歌手兼容（元数据层已查）+
+        // 时长锚点容差 2s（与 _splitByDuration 一致）。
+        return ka.normTitle.length >= 2 &&
+            ka.normTitle == kb.normTitle &&
+            durDiff <= 2000;
+      case '跨格式/转码重复':
+        return durDiff <= 2000 &&
+            _sizeRatioPlausible(a, b) &&
+            _sameSongLooseKey(ka, kb);
+      case '标题相似+时长相近':
+        return _isSimilarKey(ka, kb, titleThreshold);
+      case '同名不同版本':
+        // 细分拆出组：成员须元数据兼容（已查）且满足任一
+        // 全量层证据（Tier1/2/3），不比全量宽松。
+        return (ka.normTitle.length >= 2 &&
+                ka.normTitle == kb.normTitle &&
+                durDiff <= 2000) ||
+            (durDiff <= 2000 &&
+                _sizeRatioPlausible(a, b) &&
+                _sameSongLooseKey(ka, kb)) ||
+            _isSimilarKey(ka, kb, titleThreshold);
+      default:
+        return false;
     }
-    // 时长锚定层：±2s + 歌手兼容 + 大小比合理 + 标题判同
-    if (durDiff <= 2000 &&
-        artistsCompatible(a.artist, b.artist) &&
-        _sizeRatioPlausible(a, b) &&
-        _sameSongLooseKey(ka, kb)) {
-      return true;
-    }
-    // 模糊层
-    return _isSimilarKey(ka, kb, titleThreshold, durationToleranceMs);
   }
 
   /// 分层指纹分组：粗筛（跳标签头/中/尾三段）找候选，
@@ -962,7 +1005,7 @@ class SimilarityService {
         final sorted = QualityService.sortByQualityDesc(e.value);
         result.add(
           DuplicateGroup(
-            key: 'hash::${e.key}',
+            key: _groupKey('hash::${e.key}', sorted),
             songs: sorted,
             displayTitle: _displayTitle(sorted.first),
             reason: '文件内容一致',
@@ -1029,7 +1072,9 @@ class SimilarityService {
     final groups = <List<SongFile>>[];
     List<SongFile> cur = [list.first];
     for (int i = 1; i < list.length; i++) {
-      if ((list[i].durationMs - cur.last.durationMs).abs() <= tolerance) {
+      // 锚点比（M1）：与组内最短（锚点）比，不是与上一首比。
+      // 链式比 0/1.9/3.8/5.7s 会无限链成一组，成员互差远超容差。
+      if ((list[i].durationMs - cur.first.durationMs).abs() <= tolerance) {
         cur.add(list[i]);
       } else {
         groups.add(cur);
@@ -1040,34 +1085,48 @@ class SimilarityService {
     return groups;
   }
 
-  static bool _isSimilarKey(
-    _SimKey a,
-    _SimKey b,
-    double threshold,
-    int durTol,
-  ) {
-    // 时长差异过大直接不算相似
-    final durDiff = (a.durationMs - b.durationMs).abs();
-    if (durDiff > durTol) return false;
-    // 短歌的绝对容差太松：19.2s 与 24.0s 差 4.8s 是两首不同的歌
-    // （以太虚境 vs 以太虚境++），不能只看绝对值；再加相对容差——
-    // 时长差不得超过较长一方时长的 5%（下限 2s，兼容编码器填充的 1-2s
-    // 偏差；长歌仍以 durTol 为上限，不收紧原有行为）。
-    final longer = a.durationMs > b.durationMs ? a.durationMs : b.durationMs;
-    final relTol = longer * 5 ~/ 100;
-    if (durDiff > (relTol > 2000 ? relTol : 2000)) return false;
+  /// Tier3 时长容差（铁规）：相对差 ≤ 较长一方 5%，下限 2s，
+  /// 无上限——240s 长歌差 6s（2.5%）是同歌证据内，旧实现
+  /// min(5s, ...) 把它拒掉（M2）。
+  static int _tier3DurationTolerance(int aMs, int bMs) {
+    final longer = aMs > bMs ? aMs : bMs;
+    final rel = longer * 5 ~/ 100;
+    return rel > 2000 ? rel : 2000;
+  }
 
+  static bool _isSimilarKey(_SimKey a, _SimKey b, double threshold) {
+    if (a.durationMs <= 0 || b.durationMs <= 0) return false; // M13
+    final durDiff = (a.durationMs - b.durationMs).abs();
+    if (durDiff > _tier3DurationTolerance(a.durationMs, b.durationMs)) {
+      return false;
+    }
     // 歌手完全不同 → 不同版本，不分组（宁可漏过）
     if (!artistsCompatible(a.artist, b.artist)) return false;
-
     if (_simOf(a.lowerTitle, b.lowerTitle, a.titleBigrams, b.titleBigrams) >=
         threshold) {
       return true;
     }
-
     // 标题相似度不够，尝试文件名相似度兜底
     return _simOf(a.lowerName, b.lowerName, a.nameBigrams, b.nameBigrams) >=
         0.90;
+  }
+
+  /// 组 key 带成员哈希（M12）：同标题/同时长桶的不同成员组
+  /// （如两簇歌手、两组模糊）key 不碰撞，selections/忽略
+  /// 按 key 存取不互覆。成员路径排序后 FNV-1a 哈希，成员
+  /// 变化 key 随之变化（旧忽略记录自然失效，宁可重问）。
+  static String _groupKey(String base, List<SongFile> members) {
+    final paths = members.map((s) => s.path).toList()..sort();
+    var h = 0x811c9dc5;
+    for (final path in paths) {
+      for (final unit in path.codeUnits) {
+        h ^= unit;
+        h = (h * 0x01000193) & 0xffffffff;
+      }
+      h ^= 0x2f;
+      h = (h * 0x01000193) & 0xffffffff;
+    }
+    return '$base::m${h.toRadixString(16).padLeft(8, '0')}';
   }
 
   /// 带预计算 bigram 的相似度：O(n²) 内层用此版本，避免反复分词
@@ -1549,48 +1608,34 @@ class SimilarityService {
     return true;
   }
 
-  /// 组内按元数据聚类：单链（兼容即同簇）。公开以便测试。
+  /// 组内按元数据聚类：贪心团（与簇内全员兼容才入簇）。公开以便测试。
   static List<List<SongFile>> clusterByMetadata(List<SongFile> songs) {
-    final parent = <String, String>{for (final s in songs) s.path: s.path};
-    String find(String x) {
-      var r = x;
-      while (parent[r] != r) {
-        r = parent[r]!;
-      }
-      var c = x;
-      while (parent[c] != r) {
-        final n = parent[c]!;
-        parent[c] = r;
-        c = n;
-      }
-      return r;
-    }
-
-    for (var i = 0; i < songs.length; i++) {
-      for (var j = i + 1; j < songs.length; j++) {
-        if (_metadataCompatible(songs[i], songs[j])) {
-          final ra = find(songs[i].path);
-          final rb = find(songs[j].path);
-          if (ra != rb) parent[ra] = rb;
+    // 贪心团聚类（M3）：入簇须与簇内每个成员元数据兼容。
+    // 旧并查集单链下，未知歌手/未知脚本作桥能把互不兼容的
+    // 两簇连成一簇（传递闭包误合并）。
+    final clusters = <List<SongFile>>[];
+    for (final s in songs) {
+      var placed = false;
+      for (final c in clusters) {
+        if (c.every((m) => _metadataCompatible(m, s))) {
+          c.add(s);
+          placed = true;
+          break;
         }
       }
+      if (!placed) clusters.add([s]);
     }
-    final byRoot = <String, List<SongFile>>{};
-    for (final s in songs) {
-      byRoot.putIfAbsent(find(s.path), () => []).add(s);
-    }
-    return byRoot.values.toList();
+    return clusters;
   }
 
-  /// 对所有组做元数据细分：最大簇保留原组，其余拆成
-  /// reason='同名不同版本'、noAutoSelect=true 的新组。
+  /// 对所有组做元数据细分：多簇时全部 noAutoSelect=true
+  /// （最大簇保留原 reason，其余 reason='同名不同版本'）。
   /// 只保留长度 >= 2 的簇：单首簇丢弃，全是单首簇时整组丢弃。
   /// 公开以便测试。纯字符串比对，不走开关，每次扫描都做。
   static List<DuplicateGroup> subdivideByMetadata(List<DuplicateGroup> groups) {
     final out = <DuplicateGroup>[];
     for (final g in groups) {
       if (g.songs.length < 2) {
-        // 单首歌不是重复组，直接丢弃
         continue;
       }
       final clusters = clusterByMetadata(g.songs);
@@ -1599,7 +1644,6 @@ class SimilarityService {
         continue;
       }
       clusters.sort((a, b) => b.length.compareTo(a.length));
-      // 只保留 >= 2 的簇，单首簇丢弃
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
         AppLog.info(
@@ -1608,22 +1652,16 @@ class SimilarityService {
         );
         continue;
       }
-      out.add(
-        DuplicateGroup(
-          key: g.key,
-          songs: QualityService.sortByQualityDesc(valid.first),
-          displayTitle: g.displayTitle,
-          reason: g.reason,
-          noAutoSelect: g.noAutoSelect,
-        ),
-      );
-      for (var i = 1; i < valid.length; i++) {
+      // 多簇全不自动勾选（M4）：已证组内混有不同版本，最大簇
+      // 也不能自动勾——簇划分本身可能错，自动删风险不由大小豁免。
+      for (var i = 0; i < valid.length; i++) {
+        final sorted = QualityService.sortByQualityDesc(valid[i]);
         out.add(
           DuplicateGroup(
-            key: '${g.key}::meta$i',
-            songs: QualityService.sortByQualityDesc(valid[i]),
+            key: _groupKey('${g.key}::meta$i', sorted),
+            songs: sorted,
             displayTitle: g.displayTitle,
-            reason: '同名不同版本',
+            reason: i == 0 ? g.reason : '同名不同版本',
             noAutoSelect: true,
           ),
         );
@@ -1637,11 +1675,13 @@ class SimilarityService {
   }
 
   /// 对 Tier 1（标题/歌手一致）组做 chroma 细分。
-  /// 同一录音的保留原组；不同版本拆成新组（reason='同名不同版本'，
-  /// noAutoSelect=true）。指纹按 path+mtime 缓存，3 路并行计算。
+  /// 同一录音的保留原组；不同版本拆成新组。只要发生细分
+  /// （多簇或有缺失隔离），全部结果 noAutoSelect=true。
+  /// 指纹按 path+mtime 缓存，3 路并行计算。
   static Future<List<DuplicateGroup>> _subdivideTitleGroupsByChroma(
     List<DuplicateGroup> groups, {
     void Function(int done, int total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final targets = <SongFile>[];
     for (final g in groups) {
@@ -1655,7 +1695,7 @@ class SimilarityService {
     final fps = <String, List<double>>{};
     final toCompute = <SongFile>[];
     for (final s in targets) {
-      final hit = cache.lookup(s.path, s.dateModified);
+      final hit = cache.lookup(s.path, s.dateModified, s.sizeBytes);
       if (hit != null) {
         fps[s.path] = hit;
       } else {
@@ -1667,6 +1707,7 @@ class SimilarityService {
 
     var dirty = false;
     await _parallel(toCompute, 3, (s) async {
+      if (isCancelled?.call() ?? false) return;
       List<double>? fp;
       try {
         fp = await ChromaFingerprintService.getChroma(
@@ -1678,7 +1719,7 @@ class SimilarityService {
         fp = null;
       }
       if (fp != null) {
-        cache.store(s.path, s.dateModified, fp);
+        cache.store(s.path, s.dateModified, s.sizeBytes, fp);
         dirty = true;
         fps[s.path] = fp;
       }
@@ -1699,7 +1740,8 @@ class SimilarityService {
         continue;
       }
       clusters.sort((a, b) => b.length.compareTo(a.length));
-      // 只保留 >= 2 的簇，单首簇丢弃；全是单首簇时整组丢弃
+      // 只保留 >= 2 的簇，单首簇丢弃（含 chroma 缺失隔离的
+      // 单首，M5）；全是单首簇时整组丢弃。
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
         AppLog.info(
@@ -1708,22 +1750,16 @@ class SimilarityService {
         );
         continue;
       }
-      out.add(
-        DuplicateGroup(
-          key: g.key,
-          songs: QualityService.sortByQualityDesc(valid.first),
-          displayTitle: g.displayTitle,
-          reason: g.reason,
-          noAutoSelect: g.noAutoSelect,
-        ),
-      );
-      for (var i = 1; i < valid.length; i++) {
+      // 多簇/有缺失隔离全不自动勾选（M4/M5）：细分已证组内
+      // 不纯，最大簇也不自动勾。
+      for (var i = 0; i < valid.length; i++) {
+        final sorted = QualityService.sortByQualityDesc(valid[i]);
         out.add(
           DuplicateGroup(
-            key: '${g.key}::ver$i',
-            songs: QualityService.sortByQualityDesc(valid[i]),
+            key: _groupKey('${g.key}::ver$i', sorted),
+            songs: sorted,
             displayTitle: g.displayTitle,
-            reason: '同名不同版本',
+            reason: i == 0 ? g.reason : '同名不同版本',
             noAutoSelect: true,
           ),
         );
@@ -1736,59 +1772,41 @@ class SimilarityService {
     return out;
   }
 
-  /// 单链聚类：两两 chroma 相似度 >= 阈值则同簇。
-  /// 指纹缺失的歌曲并入最大簇（无法判断时保守处理，不单独成组）。
+  /// 团聚类：与簇内全员 chroma 相似度 >= 阈值才入簇；
+  /// 指纹缺失的歌曲隔离成单首簇（不塞进最大簇）。
   static List<List<SongFile>> clusterByChroma(
     List<SongFile> songs,
     Map<String, List<double>> fps,
   ) {
-    final parent = <String, String>{for (final s in songs) s.path: s.path};
-    String find(String x) {
-      var r = x;
-      while (parent[r] != r) {
-        r = parent[r]!;
+    // 贪心团聚类 + 缺失隔离（M5）：有指纹的入簇须与簇内每个
+    // 成员相似度达阈值（单链会链式合并不同版本）；指纹缺失
+    // 的每首自成一簇，绝不塞进最大簇冒充同一录音——调用方
+    // 丢弃单首簇并对剩余组不自动勾选。全部缺失时每首单簇，
+    // 整组被丢弃（证据不足宁可漏过，不自动删）。
+    final clusters = <List<SongFile>>[];
+    for (final s in songs) {
+      final fp = fps[s.path];
+      if (fp == null) {
+        clusters.add([s]);
+        continue;
       }
-      var c = x;
-      while (parent[c] != r) {
-        final n = parent[c]!;
-        parent[c] = r;
-        c = n;
-      }
-      return r;
-    }
-
-    for (var i = 0; i < songs.length; i++) {
-      final a = fps[songs[i].path];
-      if (a == null) continue;
-      for (var j = i + 1; j < songs.length; j++) {
-        final b = fps[songs[j].path];
-        if (b == null) continue;
-        if (ChromaFingerprintService.similarity(a, b) >=
-            _chromaSameAudioThreshold) {
-          final ra = find(songs[i].path);
-          final rb = find(songs[j].path);
-          if (ra != rb) parent[ra] = rb;
+      var placed = false;
+      for (final c in clusters) {
+        // 只并入全员有指纹且两两达阈值的簇（缺失簇不接收）。
+        if (c.every((m) {
+          final mf = fps[m.path];
+          return mf != null &&
+              ChromaFingerprintService.similarity(mf, fp) >=
+                  _chromaSameAudioThreshold;
+        })) {
+          c.add(s);
+          placed = true;
+          break;
         }
       }
+      if (!placed) clusters.add([s]);
     }
-    final byRoot = <String, List<SongFile>>{};
-    for (final s in songs) {
-      byRoot.putIfAbsent(find(s.path), () => []).add(s);
-    }
-    final clusters = byRoot.values.toList();
-    if (clusters.length <= 1) return clusters;
-    clusters.sort((a, b) => b.length.compareTo(a.length));
-    final main = clusters.first;
-    final rest = <List<SongFile>>[];
-    for (var i = 1; i < clusters.length; i++) {
-      final missing = clusters[i]
-          .where((s) => !fps.containsKey(s.path))
-          .toList();
-      final kept = clusters[i].where((s) => fps.containsKey(s.path)).toList();
-      main.addAll(missing);
-      if (kept.isNotEmpty) rest.add(kept);
-    }
-    return [main, ...rest];
+    return clusters;
   }
 
   /// 简单并行：concurrency 个 worker 消费队列。

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -9,6 +10,7 @@ import '../../models/song_file.dart';
 import '../app_log.dart';
 import '../cache_service.dart';
 import '../data_dir.dart';
+import '../data_safety.dart';
 import 'aggregate_search.dart';
 import 'link_platform.dart';
 import 'lx_runtime.dart';
@@ -36,6 +38,7 @@ class PluginImportOutcome {
     this.error,
     this.replacedFromVersion,
     this.importedVersion,
+    this.skipped = false,
   });
   final String fileName;
   final String? importedName;
@@ -45,7 +48,10 @@ class PluginImportOutcome {
   /// 「已更新 vA → vB」反馈；非替换为 null。
   final String? replacedFromVersion;
   final String? importedVersion;
-  bool get ok => error == null;
+
+  /// 同名替换被用户取消：不算失败，旧插件原样保留。
+  final bool skipped;
+  bool get ok => error == null && !skipped;
   bool get replaced => replacedFromVersion != null;
 
   String get replacedText =>
@@ -53,15 +59,28 @@ class PluginImportOutcome {
       ' → ${importedVersion == null || importedVersion!.isEmpty ? '新版' : 'v$importedVersion'}';
 }
 
+/// 同名替换被取消的内部信号，批量导入据此记为跳过。
+class PluginReplaceCancelled implements Exception {
+  const PluginReplaceCancelled(this.platform);
+  final String platform;
+}
+
 /// 批量导入汇总文案：成功几个、失败哪几个及原因。
 String summarizePluginImports(List<PluginImportOutcome> outcomes) {
   final ok = outcomes.where((e) => e.ok).toList();
-  final bad = outcomes.where((e) => !e.ok).toList();
+  final skipped = outcomes.where((e) => e.skipped).toList();
+  final bad = outcomes.where((e) => !e.ok && !e.skipped).toList();
   final buf = StringBuffer('成功导入 ${ok.length} 个');
   if (ok.isNotEmpty) {
     buf.write(
       '：${ok.map((e) => '${e.importedName ?? e.fileName}'
           '${e.replaced ? '（${e.replacedText}）' : ''}').join('、')}',
+    );
+  }
+  if (skipped.isNotEmpty) {
+    buf.write(
+      '\n已跳过 ${skipped.length} 个（未替换现有插件）：'
+      '${skipped.map((e) => e.importedName ?? e.fileName).join('、')}',
     );
   }
   if (bad.isNotEmpty) {
@@ -242,7 +261,11 @@ class OnlineService {
   /// 探针验证后落盘进索引。失败抛 [OnlineException]，
   /// 不留半成品。本体不内置、不推荐任何具体音源。
   static Future<({OnlineSourceMeta saved, OnlineSourceMeta? replaced})>
-  importPluginFile(String path) async {
+  importPluginFile(
+    String path, {
+    Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
+    confirmReplace,
+  }) async {
     final file = File(path);
     if (!await file.exists()) {
       throw const OnlineException('插件文件不存在');
@@ -296,6 +319,19 @@ class OnlineService {
         probe: probe,
       );
     }
+    // 同名替换先确认：探针已拿到新插件身份、尚未落盘，
+    // 取消则旧插件原样保留、不留半成品。
+    if (confirmReplace != null) {
+      OnlineSourceMeta? existing;
+      for (final m in sources) {
+        if (m.kind == meta.kind && m.platform == meta.platform) {
+          existing = m;
+        }
+      }
+      if (existing != null && !await confirmReplace(existing, meta)) {
+        throw PluginReplaceCancelled(existing.platform);
+      }
+    }
     final result = await _store.save(meta, code);
     final saved = result.saved;
     _pool.invalidate(saved.id);
@@ -324,19 +360,32 @@ class OnlineService {
   /// 批量导入：逐个识别/校验/导入，单个失败不影响其余；
   /// 同名替换口径与单个导入一致（store.save 内处理）。
   static Future<List<PluginImportOutcome>> importPluginFiles(
-    List<String> paths,
-  ) async {
+    List<String> paths, {
+    Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
+    confirmReplace,
+  }) async {
     final outcomes = <PluginImportOutcome>[];
     for (final path in paths) {
       final fileName = path.split('/').last;
       try {
-        final result = await importPluginFile(path);
+        final result = await importPluginFile(
+          path,
+          confirmReplace: confirmReplace,
+        );
         outcomes.add(
           PluginImportOutcome(
             fileName: fileName,
             importedName: result.saved.platform,
             replacedFromVersion: result.replaced?.version,
             importedVersion: result.saved.version,
+          ),
+        );
+      } on PluginReplaceCancelled catch (e) {
+        outcomes.add(
+          PluginImportOutcome(
+            fileName: fileName,
+            importedName: e.platform,
+            skipped: true,
           ),
         );
       } catch (e) {
@@ -1147,8 +1196,21 @@ class OnlineService {
       await for (final e in dir.list()) {
         await e.delete(recursive: true);
       }
-      _coverCache.clear();
     } catch (_) {}
+    // 封面磁盘目录与内存/失败记录同步清（M24）
+    _coverCache.clear();
+    _coverCacheBytes = 0;
+    _coverFailAt.clear();
+    try {
+      final dir = await _coverDir();
+      if (await dir.exists()) {
+        await for (final e in dir.list()) {
+          await e.delete(recursive: true);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('cover cache clear failed', e);
+    }
   }
 
   static Future<void> _trimCache() async {
@@ -1195,7 +1257,12 @@ class OnlineService {
   }) async {
     var current = uri;
     for (var hop = 0; ; hop++) {
-      if (!allowLoopbackForTest &&
+      // 测试放行只窄到回环地址：其余私网与非法地址
+      // 照常拦截，重定向每一跳都重查。
+      final loopbackOk = allowLoopbackForTest &&
+          (current.scheme == 'http' || current.scheme == 'https') &&
+          PluginHost.isLoopbackHost(current.host);
+      if (!loopbackOk &&
           PluginHost.validateDirectUrl(current.toString()) == null) {
         AppLog.warn('online direct blocked $kind host=${current.host}');
         throw const OnlineException('直链地址不正确或指向本地网络，已拦截');
@@ -1282,6 +1349,45 @@ class OnlineService {
     }
   }
 
+  /// 下载落盘（D9）：目标同名已有同内容文件直接复用；
+  /// 同名不同内容加序号后缀；拷入后校验大小。
+  /// 返回实际落名。先下到临时文件再落盘，崩溃不毁已有文件。
+  static Future<String> saveDownloadedFile(
+    DataStore store,
+    String sub,
+    String desiredName,
+    File tmp,
+  ) async {
+    await store.ensureStructure();
+    final tmpSize = await tmp.length();
+    if (await store.exists(sub, desiredName)) {
+      // 同名先比内容：一样就不重复存一份。
+      final probe = File(
+          '${tmp.path}.probe-${DateTime.now().microsecondsSinceEpoch}');
+      try {
+        if (await store.copyOut(sub, desiredName, probe.path) &&
+            await probe.length() == tmpSize &&
+            await hashFile(probe) == await hashFile(tmp)) {
+          return desiredName;
+        }
+      } finally {
+        try {
+          if (await probe.exists()) await probe.delete();
+        } catch (_) {}
+      }
+    }
+    final name = await nextAvailableNameAsync(
+      desiredName,
+      (c) => store.exists(sub, c),
+    );
+    final ok = await store.copyIn(sub, name, tmp.path);
+    if (!ok || await store.sizeOf(sub, name) != tmpSize) {
+      await store.delete(sub, name);
+      throw const OnlineException('下载保存失败');
+    }
+    return name;
+  }
+
   static Future<String> _downloadSong(
     SongFile song, {
     void Function(int received, int total)? onProgress,
@@ -1323,10 +1429,15 @@ class OnlineService {
         );
       }
       await DataDir.load();
-      final ok = await DataDir.store.copyIn('下载', name, tmp.path);
-      if (!ok) throw const OnlineException('下载保存失败');
+      // 落盘段进全局串行队列：同名判定与写入不与搬移/
+      // 回收站交错；同名不同内容加后缀，绝不静默覆盖（D9）。
+      final savedName = await DataOpQueue.run(
+        'download.save',
+        () => saveDownloadedFile(DataDir.store, '下载', name, tmp),
+      );
       downloadedNotifier.value++;
-      return '${DataDir.displayPath}/下载/$name';
+      // 返回实际落名，界面如实提示（加了后缀也看得见）。
+      return '${DataDir.displayPath}/下载/$savedName';
     } finally {
       // 临时文件用完即删，不占在线缓存 500MB 额度；
       // 删不掉再靠 _trimCache 兜底清理最旧。
@@ -1479,8 +1590,102 @@ class OnlineService {
 
   // ---- 在线封面下载缓存（列表/播放页/通知栏共用） ----
   static final _coverCache = <String, Uint8List>{};
+  static int _coverCacheBytes = 0;
   static final _coverInflight = <String, Future<Uint8List?>>{};
   static final _coverFailAt = <String, DateTime>{};
+
+  /// 封面单图/磁盘总量/内存总量上限（M24）。
+  static const maxCoverBytes = 4 * 1024 * 1024;
+  static const maxCoverDiskBytes = 50 * 1024 * 1024;
+  static const maxCoverMemoryBytes = 24 * 1024 * 1024;
+
+  /// 测试注入封面目录（null 走缓存目录）。
+  static Directory? debugCoverDir;
+
+  static int get coverCacheBytesForTest => _coverCacheBytes;
+
+  static void debugResetCoverCache() {
+    _coverCache.clear();
+    _coverCacheBytes = 0;
+    _coverFailAt.clear();
+  }
+
+  /// 图片魔数校验：截断/坏图/HTML 错误页不进缓存（M24）。
+  static bool isValidCoverImage(Uint8List b) {
+    if (b.length < 12 || b.length > maxCoverBytes) return false;
+    bool starts(List<int> magic, [int offset = 0]) {
+      for (var i = 0; i < magic.length; i++) {
+        if (b[offset + i] != magic[i]) return false;
+      }
+      return true;
+    }
+
+    if (starts([0xFF, 0xD8, 0xFF])) return true;
+    if (starts([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) {
+      return true;
+    }
+    if (starts('GIF8'.codeUnits)) return true;
+    if (starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8)) {
+      return true;
+    }
+    if (starts('BM'.codeUnits)) return true;
+    if (starts('ftyp'.codeUnits, 4)) {
+      final brand = String.fromCharCodes(b.sublist(8, 12));
+      if (brand.startsWith('avif') ||
+          brand.startsWith('avis') ||
+          brand.startsWith('heic') ||
+          brand.startsWith('heix') ||
+          brand.startsWith('mif1')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Future<Directory> _coverDir() async {
+    if (debugCoverDir != null) {
+      if (!await debugCoverDir!.exists()) {
+        await debugCoverDir!.create(recursive: true);
+      }
+      return debugCoverDir!;
+    }
+    final dir = await CacheService.cacheDir();
+    final coverDir = Directory('${dir.path}/online_cover');
+    if (!await coverDir.exists()) await coverDir.create(recursive: true);
+    return coverDir;
+  }
+
+  /// 磁盘封面总量淘汰：超上限按修改时间最旧删到 90%。
+  static Future<int> pruneCoverDisk(Directory dir) async {
+    final files = <File>[];
+    var total = 0;
+    await for (final e in dir.list()) {
+      if (e is File) {
+        files.add(e);
+        total += await e.length().catchError((_) => 0);
+      }
+    }
+    if (total <= maxCoverDiskBytes) return 0;
+    final stats = <(File, DateTime, int)>[];
+    for (final f in files) {
+      try {
+        final st = await f.stat();
+        stats.add((f, st.modified, st.size));
+      } catch (_) {}
+    }
+    stats.sort((a, b) => a.$2.compareTo(b.$2));
+    final target = (maxCoverDiskBytes * 0.9).round();
+    var deleted = 0;
+    for (final (f, _, size) in stats) {
+      if (total <= target) break;
+      try {
+        await f.delete();
+        total -= size;
+        deleted++;
+      } catch (_) {}
+    }
+    return deleted;
+  }
 
   /// 封面下载失败后的重试间隔：失败不永久缓存成无图，
   /// 过间隔下次显示自动重试；间隔内不反复打网络。
@@ -1496,8 +1701,11 @@ class OnlineService {
   /// 口径同本地封面。
   static (bool, Uint8List?) peekCoverSync(String? artworkUrl) {
     if (artworkUrl == null || artworkUrl.isEmpty) return (true, null);
-    final cached = _coverCache[artworkUrl];
-    if (cached != null) return (true, cached);
+    final cached = _coverCache.remove(artworkUrl);
+    if (cached != null) {
+      _coverCache[artworkUrl] = cached;
+      return (true, cached);
+    }
     if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
       return (true, null);
     }
@@ -1508,8 +1716,11 @@ class OnlineService {
     if (artworkUrl == null || artworkUrl.isEmpty) {
       return Future.value(null);
     }
-    final cached = _coverCache[artworkUrl];
-    if (cached != null) return Future.value(cached);
+    final cached = _coverCache.remove(artworkUrl);
+    if (cached != null) {
+      _coverCache[artworkUrl] = cached;
+      return Future.value(cached);
+    }
     if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
       return Future.value(null);
     }
@@ -1520,11 +1731,17 @@ class OnlineService {
       } catch (e) {
         AppLog.warn('online cover failed', e);
       }
-      if (bytes != null && bytes.isNotEmpty) {
-        if (_coverCache.length >= 300) {
-          _coverCache.remove(_coverCache.keys.first);
-        }
+      if (bytes != null && isValidCoverImage(bytes)) {
+        final old = _coverCache.remove(artworkUrl);
+        if (old != null) _coverCacheBytes -= old.length;
         _coverCache[artworkUrl] = bytes;
+        _coverCacheBytes += bytes.length;
+        while (_coverCache.length > 300 ||
+            _coverCacheBytes > maxCoverMemoryBytes) {
+          final evicted = _coverCache.remove(_coverCache.keys.first);
+          if (evicted == null) break;
+          _coverCacheBytes -= evicted.length;
+        }
         _coverFailAt.remove(artworkUrl);
       } else {
         // 失败只记时间不缓存无图，过重试间隔自动再试。
@@ -1537,14 +1754,20 @@ class OnlineService {
   }
 
   static Future<Uint8List?> _downloadCover(String url) async {
-    final dir = await CacheService.cacheDir();
-    final coverDir = Directory('${dir.path}/online_cover');
-    if (!await coverDir.exists()) await coverDir.create(recursive: true);
+    final coverDir = await _coverDir();
     final name = sha1.convert(utf8.encode(url)).toString();
     final file = File('${coverDir.path}/$name.img');
     if (await file.exists()) {
-      final bytes = await file.readAsBytes();
-      if (bytes.isNotEmpty) return bytes;
+      // 磁盘旧缓存先查大小再读：超上限不整图读进内存，
+      // 删掉走重新下载（下载侧同样封顶）。
+      if (await file.length() > maxCoverBytes) {
+        await file.delete().catchError((_) => file);
+      } else {
+        final bytes = await file.readAsBytes();
+        if (isValidCoverImage(bytes)) return bytes;
+      }
+      // 坏图/截断图缓存删除后重新下载（M24）
+      await file.delete().catchError((_) => file);
     }
     // 封面同理优先 https；该 CDN 不支持 https 时回退原
     // http 链接，不让升级把本来能显示的封面弄没。
@@ -1565,15 +1788,24 @@ class OnlineService {
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return null;
       }
-      final chunks = <int>[];
+      // 超限整图拒绝：不截断落盘、不缓存残图（M24）
+      final declared = response.contentLength;
+      if (declared > maxCoverBytes) return null;
+      final builder = BytesBuilder(copy: false);
+      var total = 0;
       await for (final chunk in response) {
-        chunks.addAll(chunk);
-        if (chunks.length > 4 * 1024 * 1024) break;
+        total += chunk.length;
+        if (total > maxCoverBytes) return null;
+        builder.add(chunk);
       }
-      if (chunks.isEmpty) return null;
-      final bytes = Uint8List.fromList(chunks);
+      if (declared >= 0 && total != declared) return null;
+      final bytes = builder.takeBytes();
+      if (!isValidCoverImage(bytes)) return null;
       try {
-        await file.writeAsBytes(bytes, flush: true);
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(file.path);
+        await pruneCoverDisk(file.parent);
       } catch (_) {
         // 缓存写失败不丢已下载的封面，本次照常显示。
       }

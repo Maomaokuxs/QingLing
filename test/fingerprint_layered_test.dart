@@ -272,14 +272,18 @@ void main() {
     SongFile s(String p, int dur) =>
         mk(path: p, title: 'Alpha', artist: 'X', durationMs: dur);
 
-    test('桥接歌删除后旧组拆散不再自动勾', () async {
+    test('桥接歌删除后旧组降级不再自动勾', () async {
+      // 200s/208s 差 8s：Tier1 锚点容差不收；相对差 3.8%
+      // 在 Tier3 铁规内，全量只会出模糊组，增量同判定降级。
       final old = DuplicateGroup(
         key: 'k',
         songs: [s('/a.mp3', 200000), s('/b.mp3', 208000)],
         displayTitle: 'Alpha',
         reason: '标题/歌手一致',
       );
-      expect(SimilarityService.revalidateGroups([old]), isEmpty);
+      final revalidated = SimilarityService.revalidateGroups([old]);
+      expect(revalidated.length, 1);
+      expect(revalidated.first.noAutoSelect, isTrue);
       // 增量路径：无新增只有删除时同样复验
       final gs = await SimilarityService.groupIncremental(
         newSongs: const [],
@@ -287,13 +291,29 @@ void main() {
         oldGroups: [old],
         enableFingerprint: false,
       );
-      expect(gs, isEmpty);
+      expect(gs.length, 1);
+      expect(gs.first.noAutoSelect, isTrue);
     });
 
-    test('两两仍匹配的旧组原样保留', () {
+    test('只满足弱层证据的旧组降级模糊不自动勾（M8）', () {
+      // 200s/204s 差 4s：全量 Tier1 锚点容差 2s 不收，
+      // 只会出 Tier3 模糊组；增量复验同判定，降级不自动勾。
       final old = DuplicateGroup(
         key: 'k',
         songs: [s('/a.mp3', 200000), s('/c.mp3', 204000)],
+        displayTitle: 'Alpha',
+        reason: '标题/歌手一致',
+      );
+      final gs = SimilarityService.revalidateGroups([old]);
+      expect(gs.length, 1);
+      expect(gs.first.reason, '标题相似+时长相近');
+      expect(gs.first.noAutoSelect, isTrue);
+    });
+
+    test('原层两两仍匹配的旧组原样保留', () {
+      final old = DuplicateGroup(
+        key: 'k',
+        songs: [s('/a.mp3', 200000), s('/c.mp3', 201000)],
         displayTitle: 'Alpha',
         reason: '标题/歌手一致',
       );
