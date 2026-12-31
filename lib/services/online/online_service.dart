@@ -781,6 +781,8 @@ class OnlineService {
       });
     }
     Map? raw;
+    Object? lastError;
+    var sawInvalidUrl = false;
     for (final q in pluginQualityOrder(quality ?? _quality)) {
       try {
         final r = await _call(song.sourceId!, 'getMediaSource', [
@@ -795,12 +797,39 @@ class OnlineService {
           raw = r;
           break;
         }
-      } catch (_) {
-        // 本档失败降下一档，全档失败才报错。
+        // 返回了但地址不可用（空/私网/格式不对）也算
+        // 本档失败，记下来与抛错区分，全档失败时如实报。
+        sawInvalidUrl = true;
+      } catch (e) {
+        // 本档失败降下一档，全档失败才报错；保留最后
+        // 错误，不吞成一句「没有返回播放地址」。
+        lastError = e;
       }
     }
     if (raw == null) {
-      throw OnlineException('音源「${song.sourceName ?? ''}」没有返回播放地址');
+      final name = song.sourceName ?? '';
+      if (lastError == null) {
+        throw OnlineException(
+          sawInvalidUrl ? '音源「$name」返回的播放地址不可用' : '音源「$name」没有返回播放地址',
+        );
+      }
+      final detail = lastError is OnlineException
+          ? lastError.message
+          : '$lastError';
+      AppLog.warn(
+        'online resolve library failed source=$name '
+        'kind=${classifyResolveError(detail).name}',
+      );
+      // 与落雪解析同一分类口径：限制/超时/后端分开提示，
+      // 未知类带上插件原话（截断），方便定位是源的问题
+      // 还是网络的问题。
+      final short = detail.length > 80 ? '${detail.substring(0, 80)}…' : detail;
+      throw OnlineException(switch (classifyResolveError(detail)) {
+        ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
+        ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
+        ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
+        ResolveFailKind.unknown => '音源「$name」解析失败（$short）',
+      });
     }
     final rawUrl = raw['url'] as String;
     final up = upgradeMediaUrl(rawUrl);
