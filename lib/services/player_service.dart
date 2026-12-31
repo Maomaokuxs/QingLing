@@ -216,9 +216,66 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  Future<void> _playEngine() async {
+  /// 起播前复查代次与意图：请求焦点是异步的，等待期间
+  /// 用户暂停/改点（代次递增、意图清零）后旧起播必须
+  /// 作废，否则暂停会被在途 play 覆盖、旧歌自己响起来。
+  Future<void> _playEngine({int? generation}) async {
+    final gen = generation ?? _generation;
     await _requestFocus();
+    if (gen != _generation || !_intendedPlaying) return;
     await _player.play();
+  }
+
+  /// 引擎变更串行队列：换源/对齐/队列增删移/暂停/seek
+  /// 等直接动引擎的操作统一排队逐个执行，不再并发交错
+  /// （并发 remove+insert 会让引擎队列与本地队列错位）。
+  /// 解析等长等待不进队列，用户暂停不会被解析堵住；
+  /// 队列内操作不得再调用本方法（防自死锁），失败重建
+  /// 走 [_scheduleEngineRebuild] 排到队尾。
+  Future<void> _engineTail = Future.value();
+
+  Future<T> _serializedEngine<T>(Future<T> Function() op) {
+    final result = _engineTail.then((_) => op());
+    _engineTail = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  /// 引擎操作失败后按本地队列重建引擎（排队尾执行，
+  /// 用执行时的最新本地队列/索引/意图）：本地队列是
+  /// 地面真值，引擎错位时整队重设比逐项回滚可靠。
+  void _scheduleEngineRebuild() {
+    unawaited(
+      _serializedEngine(() async {
+        if (_queue.isEmpty || _index < 0 || _index >= _queue.length) {
+          return;
+        }
+        final pos = _player.position;
+        _beginSuppressIndexEvents();
+        try {
+          _recordEngineSources(_queue);
+          await _player.setAudioSources([
+            for (final s in _queue) _sourceOf(s),
+          ], initialIndex: _index);
+          if (_player.currentIndex != null && _player.currentIndex != _index) {
+            await _player.seek(pos, index: _index);
+          } else if (pos > Duration.zero) {
+            await _player.seek(pos);
+          }
+          _lastQueueBuildAt = DateTime.now();
+          if (_intendedPlaying) {
+            await _playEngine();
+          } else {
+            await _player.pause();
+          }
+        } catch (e) {
+          AppLog.warn('player engine rebuild failed', e);
+        } finally {
+          _endSuppressIndexEvents();
+        }
+        _reconcileEngineIndex();
+        notifyListeners();
+      }),
+    );
   }
 
   /// 不被打断开关切换时即时生效：开→释放焦点不再被抢；
@@ -1153,25 +1210,38 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     SongFile song, {
     bool deferPendingError = false,
   }) async {
-    final wasCurrent = at == _index;
-    final pos = wasCurrent ? _player.position : Duration.zero;
-    _beginSuppressIndexEvents();
-    if (wasCurrent) _swappingCurrentSource = true;
-    try {
-      await _player.removeAudioSourceAt(at);
-      await _player.insertAudioSource(at, _sourceOf(song));
-      if (!song.isOnline || _isResolved(song)) {
-        _engineRealSources.add(song);
-      } else {
-        _engineRealSources.remove(song);
+    var wasCurrent = false;
+    await _serializedEngine(() async {
+      // 排队期间本地队列可能已变：落点不再是这首就放弃
+      // 原位换源，整队重建对齐，避免删插错位。
+      if (at < 0 || at >= _queue.length || !identical(_queue[at], song)) {
+        _scheduleEngineRebuild();
+        return;
       }
-      if (wasCurrent && _player.currentIndex != at) {
-        await _player.seek(pos, index: at);
+      wasCurrent = at == _index;
+      final pos = wasCurrent ? _player.position : Duration.zero;
+      _beginSuppressIndexEvents();
+      if (wasCurrent) _swappingCurrentSource = true;
+      try {
+        await _player.removeAudioSourceAt(at);
+        await _player.insertAudioSource(at, _sourceOf(song));
+        if (!song.isOnline || _isResolved(song)) {
+          _engineRealSources.add(song);
+        } else {
+          _engineRealSources.remove(song);
+        }
+        // 换源期间用户已跳走：不再 seek 回旧落点盖掉新点播。
+        if (wasCurrent && _index == at && _player.currentIndex != at) {
+          await _player.seek(pos, index: at);
+        }
+      } catch (e) {
+        AppLog.warn('player swap source failed', e);
+        _scheduleEngineRebuild();
+      } finally {
+        if (wasCurrent) _swappingCurrentSource = false;
+        _endSuppressIndexEvents();
       }
-    } finally {
-      if (wasCurrent) _swappingCurrentSource = false;
-      _endSuppressIndexEvents();
-    }
+    });
     // 换源期间引擎自然推进过（切歌事件在抑制期被吞）：
     // 收尾对账补处理那次切歌，当前/非当前源都查——并发
     // 换源时先收尾的因抑制未清跳过，后收尾的若是当前源
@@ -1186,26 +1256,31 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 失败停下时把引擎对齐到当前队列/索引并暂停：解析
   /// 失败时引擎里还是上一队列，不对齐的话界面曲目与
   /// 引擎进度/时长对不上，点播放还会先播错歌。
-  Future<void> _alignEnginePaused(int index) async {
-    if (_queue.isEmpty || index < 0 || index >= _queue.length) return;
-    _beginSuppressIndexEvents();
-    try {
-      _recordEngineSources(_queue);
-      await _player.setAudioSources([
-        for (final s in _queue) _sourceOf(s),
-      ], initialIndex: index);
-      if (_player.currentIndex != null && _player.currentIndex != index) {
-        await _player.seek(Duration.zero, index: index);
+  Future<void> _alignEnginePaused(int index, {int? generation}) async {
+    await _serializedEngine(() async {
+      // 排队期间用户已改点/恢复（代次变化）：旧对齐作废，
+      // 不许把新点播的引擎整队重置并暂停。
+      if (generation != null && generation != _generation) return;
+      if (_queue.isEmpty || index < 0 || index >= _queue.length) return;
+      _beginSuppressIndexEvents();
+      try {
+        _recordEngineSources(_queue);
+        await _player.setAudioSources([
+          for (final s in _queue) _sourceOf(s),
+        ], initialIndex: index);
+        if (_player.currentIndex != null && _player.currentIndex != index) {
+          await _player.seek(Duration.zero, index: index);
+        }
+        _lastQueueBuildAt = DateTime.now();
+        await _player.pause();
+      } catch (e) {
+        AppLog.warn('player align engine failed', e);
+      } finally {
+        _endSuppressIndexEvents();
       }
-      _lastQueueBuildAt = DateTime.now();
-      await _player.pause();
-    } catch (e) {
-      AppLog.warn('player align engine failed', e);
-    } finally {
-      _endSuppressIndexEvents();
-    }
-    _clearPendingEngineIf(index);
-    _resetSustainAnchor();
+      _clearPendingEngineIf(index);
+      _resetSustainAnchor();
+    });
   }
 
   /// 播放失败提示（全换源失败才发）：界面监听弹提示条，
@@ -1508,7 +1583,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _intendedPlaying = false;
     // 停在该曲：引擎对齐到该曲暂停（解析失败时引擎里
     // 还是上一队列/上一首），不让引擎自己再推进。
-    await _alignEnginePaused(index);
+    await _alignEnginePaused(index, generation: generation);
     if (generation != _generation) return;
     _notifyPlaybackError(
       !userTapped && _consecutiveAutoFailures > 1 ? '连续多首无法播放，已停下' : message,
@@ -1705,7 +1780,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         // 可点播放重试或手动下一首。
         _failedPath = c.path;
         _intendedPlaying = false;
-        await _alignEnginePaused(_index);
+        await _alignEnginePaused(_index, generation: generation);
         if (generation != _generation) return;
         _notifyPlaybackError(e is OnlineException ? e.message : '这首歌暂时无法播放');
         notifyListeners();
@@ -1802,16 +1877,19 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         _userTappedPath = null;
       }
     }
-    _beginSuppressIndexEvents();
-    try {
-      for (final i in removedIdx.reversed) {
-        await _player.removeAudioSourceAt(i);
+    await _serializedEngine(() async {
+      _beginSuppressIndexEvents();
+      try {
+        for (final i in removedIdx.reversed) {
+          await _player.removeAudioSourceAt(i);
+        }
+      } catch (e) {
+        AppLog.warn('player removePaths failed', e);
+        _scheduleEngineRebuild();
+      } finally {
+        _endSuppressIndexEvents();
       }
-    } catch (e) {
-      AppLog.warn('player removePaths failed', e);
-    } finally {
-      _endSuppressIndexEvents();
-    }
+    });
     _engineRealSources.removeAll(removedSongs);
     _queue = List.unmodifiable(
       _queue.where((s) => !paths.contains(s.path)).toList(),
@@ -1826,14 +1904,16 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } else if (curRemoved) {
       _index = (_index - removedBeforeCur).clamp(0, _queue.length - 1);
       _intendedPlaying = false;
-      _beginSuppressIndexEvents();
-      try {
-        await _player.pause();
-        await _player.seek(Duration.zero, index: _index);
-      } catch (_) {
-      } finally {
-        _endSuppressIndexEvents();
-      }
+      await _serializedEngine(() async {
+        _beginSuppressIndexEvents();
+        try {
+          await _player.pause();
+          await _player.seek(Duration.zero, index: _index);
+        } catch (_) {
+        } finally {
+          _endSuppressIndexEvents();
+        }
+      });
       _publishMediaItem(_queue[_index]);
       _resetSustainAnchor();
     } else {
@@ -1944,18 +2024,21 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final list = List<SongFile>.of(_queue)..insert(target, song);
     _queue = List.unmodifiable(list);
     notifyListeners();
-    _beginSuppressIndexEvents();
-    try {
-      await _player.insertAudioSource(target, _sourceOf(song));
-      if (!song.isOnline || _isResolved(song)) {
-        _engineRealSources.add(song);
+    await _serializedEngine(() async {
+      _beginSuppressIndexEvents();
+      try {
+        await _player.insertAudioSource(target, _sourceOf(song));
+        if (!song.isOnline || _isResolved(song)) {
+          _engineRealSources.add(song);
+        }
+      } catch (e) {
+        AppLog.warn('player insertAndPlay insert failed', e);
+        _scheduleEngineRebuild();
+        rethrow;
+      } finally {
+        _endSuppressIndexEvents();
       }
-    } catch (e) {
-      AppLog.warn('player insertAndPlay insert failed', e);
-      rethrow;
-    } finally {
-      _endSuppressIndexEvents();
-    }
+    });
     if (generation != _generation) return;
     await jumpTo(target);
   }
@@ -2036,15 +2119,18 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final switched = _mode == PlayMode.shuffle;
     if (switched) _mode = PlayMode.sequential;
     notifyListeners();
-    _beginSuppressIndexEvents();
-    try {
-      await _player.moveAudioSource(from, target);
-      if (switched) await _applyMode();
-    } catch (e) {
-      AppLog.warn('player moveInQueue failed', e);
-    } finally {
-      _endSuppressIndexEvents();
-    }
+    await _serializedEngine(() async {
+      _beginSuppressIndexEvents();
+      try {
+        await _player.moveAudioSource(from, target);
+        if (switched) await _applyMode();
+      } catch (e) {
+        AppLog.warn('player moveInQueue failed', e);
+        _scheduleEngineRebuild();
+      } finally {
+        _endSuppressIndexEvents();
+      }
+    });
     _persistSoon();
     notifyListeners();
     return switched;
@@ -2106,22 +2192,25 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
     if (wasCurrent && _queue.isNotEmpty) _markPendingEngine(_index);
     notifyListeners();
-    _beginSuppressIndexEvents();
-    try {
-      await _player.removeAudioSourceAt(i);
-      _engineRealSources.remove(removed);
-      if (_queue.isEmpty) {
-        await _player.stop();
-        mediaItem.add(null);
-      } else if (wasCurrent) {
-        await _player.seek(Duration.zero, index: _index);
-        _resetSustainAnchor();
+    await _serializedEngine(() async {
+      _beginSuppressIndexEvents();
+      try {
+        await _player.removeAudioSourceAt(i);
+        _engineRealSources.remove(removed);
+        if (_queue.isEmpty) {
+          await _player.stop();
+          mediaItem.add(null);
+        } else if (wasCurrent) {
+          await _player.seek(Duration.zero, index: _index);
+          _resetSustainAnchor();
+        }
+      } catch (e) {
+        AppLog.warn('player removeFromQueue failed', e);
+        _scheduleEngineRebuild();
+      } finally {
+        _endSuppressIndexEvents();
       }
-    } catch (e) {
-      AppLog.warn('player removeFromQueue failed', e);
-    } finally {
-      _endSuppressIndexEvents();
-    }
+    });
     if (wasCurrent) _clearPendingEngineIf(_index);
     if (wasCurrent && _queue.isNotEmpty && generation == _generation) {
       if (hasSuccessor && wasIntendedPlaying) {
@@ -2176,7 +2265,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         if (!ok) {
           _intendedPlaying = false;
           _failedPath = song.path;
-          await _alignEnginePaused(_index);
+          await _alignEnginePaused(_index, generation: generation);
           if (generation != _generation) return;
           _notifyPlaybackError('这首歌暂时无法播放');
           notifyListeners();
@@ -2204,7 +2293,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   }
 
   Future<void> seekTo(Duration pos) async {
-    await _player.seek(pos);
+    await _serializedEngine(() => _player.seek(pos));
     _resetSustainAnchor();
     _persistSoon();
   }
@@ -2225,7 +2314,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     AppLog.info(
       'player pause index=$_index posMs=${_player.position.inMilliseconds}',
     );
-    await _player.pause();
+    await _serializedEngine(() => _player.pause());
     unawaited(_abandonFocus());
     _persistSoon();
     notifyListeners();
@@ -2233,7 +2322,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   @override
   Future<void> seek(Duration position) async {
-    await _player.seek(position);
+    await _serializedEngine(() => _player.seek(position));
     _resetSustainAnchor();
     _persistSoon();
   }
@@ -2276,13 +2365,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _consecutiveAutoFailures = 0;
     _failedPath = null;
     _intendedPlaying = true;
+    final generation = _generation;
     try {
-      if (next) {
-        await _player.seekToNext();
-      } else {
-        await _player.seekToPrevious();
-      }
-      await _playEngine();
+      await _serializedEngine(
+        () => next ? _player.seekToNext() : _player.seekToPrevious(),
+      );
+      await _playEngine(generation: generation);
     } catch (e) {
       _nextIndexUserTapped = false;
       AppLog.warn('player engine skip failed', e);
@@ -2300,7 +2388,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _nextIndexUserTapped = false;
     _intendedPlaying = false;
     _resumeAfterInterruption = false;
-    await _player.pause();
+    await _serializedEngine(() => _player.pause());
     unawaited(_abandonFocus());
     _persistSoon();
     await super.stop();
