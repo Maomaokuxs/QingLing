@@ -8,6 +8,8 @@ import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
 import '../services/delete_service.dart';
 import '../services/lyrico_service.dart';
+import '../services/online/online_models.dart';
+import '../services/online/online_service.dart';
 import '../services/player_service.dart';
 import '../services/playlist_service.dart';
 import '../services/scan_coordinator.dart';
@@ -16,10 +18,12 @@ import '../services/trash_service.dart';
 import '../ui/qingling_ui.dart';
 import 'add_to_playlist_sheet.dart';
 
-/// 本地歌曲一级菜单 + 二级详情底部弹层（v12 定版）：一级歌名行右上
-/// 只保留删除，收藏/加入歌单压扁格，底部列表进详情与 Lyrico 编辑，
-/// 发现重复才出黄提示行；二级无叉、返回一级，重复常驻三态，信息
-/// 逐行点按复制。在线歌不走新版式，保持原弹层不动。
+/// 歌曲一级菜单 + 二级详情底部弹层（v12 定版）：本地一级歌名行
+/// 右上只保留删除，收藏/加入歌单压扁格，底部列表进详情与
+/// Lyrico 编辑，发现重复才出黄提示行；二级无叉、返回一级，
+/// 重复常驻三态，信息逐行点按复制。在线歌同版式适配：一级
+/// 收藏/加入歌单/下载/查看来源，二级只显真实信息，不显假
+/// 路径/大小/Lyrico/回收站/重复。
 Future<void> showSongDetailsSheet(
   BuildContext context,
   SongFile s, {
@@ -65,16 +69,13 @@ class _SongDetailsSheet extends StatefulWidget {
 
 class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   AudioDetails? _details;
-  bool _copiedTip = false;
   String? _copiedLabel;
   String? _copiedValue;
   Timer? _copiedTimer;
   bool _checking = true;
   DuplicateGroup? _dupGroup;
 
-  /// 本地二级详情开关；在线歌恒 false，走原弹层。
   bool _showDetail = false;
-  final _sheetController = DraggableScrollableController();
 
   /// 本地弹层自己的滚动控制器：一级收缩贴合内容，
   /// 二级限高滚动，不再用固定屏高比例撑出大留白。
@@ -83,8 +84,12 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   @override
   void initState() {
     super.initState();
-    _loadDetails();
-    _checkDuplicate();
+    if (widget.song.isOnline) {
+      _checking = false;
+    } else {
+      _loadDetails();
+      _checkDuplicate();
+    }
   }
 
   Future<void> _loadDetails() async {
@@ -149,7 +154,6 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
     setState(() {
-      _copiedTip = true;
       _copiedLabel = label;
       _copiedValue = value;
     });
@@ -157,7 +161,6 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     _copiedTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) {
         setState(() {
-          _copiedTip = false;
           _copiedLabel = null;
           _copiedValue = null;
         });
@@ -168,43 +171,30 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   @override
   void dispose() {
     _copiedTimer?.cancel();
-    _sheetController.dispose();
     _localScrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final online = widget.song.isOnline;
     return PopScope(
-      canPop: online || !_showDetail,
+      canPop: !_showDetail,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _showDetail) _setDetail(false);
       },
-      // 在线歌保持原固定高弹层；本地一级贴合内容+安全区，
-      // 二级长内容限高 0.92 屏滚动，一二级切换高度动画过渡。
-      child: online
-          ? DraggableScrollableSheet(
-              controller: _sheetController,
-              initialChildSize: 0.72,
-              minChildSize: 0.45,
-              maxChildSize: 0.92,
-              expand: false,
-              builder: (context, scrollController) =>
-                  _buildLegacy(context, scrollController),
-            )
-          : ConstrainedBox(
-              constraints: BoxConstraints(
-                // 扣掉弹层拖拽柄占高，总高不超 0.92 屏。
-                maxHeight: MediaQuery.sizeOf(context).height * 0.92 - 48,
-              ),
-              child: AnimatedSize(
-                duration: const Duration(milliseconds: 280),
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topCenter,
-                child: _buildLocal(context, _localScrollController),
-              ),
-            ),
+      // 一级贴合内容+安全区，二级长内容限高 0.92 屏滚动，
+      // 一二级切换高度动画过渡；本地在线同容器。
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.92 - 48,
+        ),
+        child: AnimatedSize(
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _buildLocal(context, _localScrollController),
+        ),
+      ),
     );
   }
 
@@ -253,7 +243,11 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
             // 收缩贴合：一级高度随内容，二级超限高才滚动。
             shrinkWrap: true,
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-            children: _showDetail ? _detailChildren(t) : _menuChildren(t),
+            children: widget.song.isOnline
+                ? (_showDetail
+                      ? _onlineDetailChildren(t)
+                      : _onlineMenuChildren(t))
+                : (_showDetail ? _detailChildren(t) : _menuChildren(t)),
           ),
           if (_copiedValue != null)
             Positioned(
@@ -346,6 +340,123 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     ];
   }
 
+  List<Widget> _onlineMenuChildren(QTokens t) {
+    final s = widget.song;
+    return [
+      _nameRow(t, showFileLine: false, showDelete: false),
+      const SizedBox(height: 12),
+      ValueListenableBuilder<List<Playlist>>(
+        valueListenable: PlaylistService.playlists,
+        builder: (context, _, _) {
+          final fav = PlaylistService.isFavorite(s.path);
+          return Row(
+            children: [
+              Expanded(
+                child: _flatButton(
+                  t,
+                  label: fav ? '已收藏' : '收藏',
+                  icon: QIcons.heart,
+                  active: fav,
+                  onTap: () async {
+                    final nowFav = await PlaylistService.toggleFavorite(s);
+                    if (context.mounted) {
+                      qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _flatButton(
+                  t,
+                  label: '加入歌单',
+                  icon: QIcons.add,
+                  onTap: () => showAddToPlaylistSheet(context, s),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+      const SizedBox(height: 14),
+      _menuRow(t, QIcons.info, '歌曲详情', () => _setDetail(true)),
+      const SizedBox(height: 8),
+      _menuRow(t, QIcons.download, '下载到本地', _downloadOnline),
+      const SizedBox(height: 8),
+      _menuRow(t, QIcons.sourcePlugin, '查看来源', () {
+        qSnack(context, '来源：${s.sourceName ?? '未知'}');
+      }),
+    ];
+  }
+
+  Future<void> _downloadOnline() async {
+    final s = widget.song;
+    qSnack(context, '开始下载「$_title」');
+    var lastPercent = -1;
+    try {
+      final where = await OnlineService.downloadSong(
+        s,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          if (total <= 0) {
+            final mb = received ~/ (1024 * 1024);
+            if (mb <= lastPercent) return;
+            lastPercent = mb;
+            qSnack(context, '正在下载「$_title」已下载 $mb MB');
+            return;
+          }
+          final percent = received * 100 ~/ total;
+          if (percent < lastPercent + 10 && percent < 100) return;
+          lastPercent = percent;
+          qSnack(context, '正在下载「$_title」$percent%');
+        },
+      );
+      if (mounted) qSnack(context, '已下载到 $where');
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '下载失败');
+      }
+    }
+  }
+
+  List<Widget> _onlineDetailChildren(QTokens t) {
+    final s = widget.song;
+    return [
+      Row(
+        children: [
+          GestureDetector(
+            onTap: () => _setDetail(false),
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(color: t.page, shape: BoxShape.circle),
+              child: Icon(QIcons.arrowBack, size: 19, color: t.text),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            '歌曲详情',
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w800,
+              color: t.text,
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      _nameRow(t, showFileLine: false, showDelete: false),
+      _group(t, '歌曲信息 · 点按复制', [
+        _copyRow(t, '歌名', _title),
+        _copyRow(t, '歌手', s.artist.isEmpty ? '未知' : s.artist),
+        _copyRow(t, '专辑', s.album.isEmpty ? '未知' : s.album),
+        _copyRow(t, '时长', s.formattedDuration),
+        _copyRow(t, '来源', s.sourceName ?? '未知'),
+      ]),
+    ];
+  }
+
   List<Widget> _detailChildren(QTokens t) {
     final s = widget.song;
     final c = widget.coordinator;
@@ -424,7 +535,11 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   /// 歌名行：封面 + 歌名/歌手专辑，右上角只保留删除。
-  Widget _nameRow(QTokens t, {required bool showFileLine}) {
+  Widget _nameRow(
+    QTokens t, {
+    required bool showFileLine,
+    bool showDelete = true,
+  }) {
     final s = widget.song;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -465,34 +580,35 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
             ],
           ),
         ),
-        const SizedBox(width: 10),
-        GestureDetector(
-          onTap: _confirmTrash,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            width: 92,
-            height: 44,
-            decoration: BoxDecoration(
-              color: t.danger.withValues(alpha: t.dark ? 0.2 : 0.1),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(QIcons.delete, size: 18, color: t.danger),
-                const SizedBox(width: 6),
-                Text(
-                  '删除',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: t.danger,
+        if (showDelete) const SizedBox(width: 10),
+        if (showDelete)
+          GestureDetector(
+            onTap: _confirmTrash,
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              width: 92,
+              height: 44,
+              decoration: BoxDecoration(
+                color: t.danger.withValues(alpha: t.dark ? 0.2 : 0.1),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(QIcons.delete, size: 18, color: t.danger),
+                  const SizedBox(width: 6),
+                  Text(
+                    '删除',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: t.danger,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -758,272 +874,6 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
               Icon(QIcons.copy, size: 15, color: t.muted),
           ],
         ),
-      ),
-    );
-  }
-
-  /// 在线歌原弹层，保持不动。
-  Widget _buildLegacy(BuildContext context, ScrollController scrollController) {
-    final t = QTokens.of(context);
-    final s = widget.song;
-    final c = widget.coordinator;
-    return SafeArea(
-      child: Column(
-        children: [
-          Expanded(
-            child: ListView(
-              controller: scrollController,
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    QSongCover(song: s, size: 72, radius: 12),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            s.displayName,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 21,
-                              fontWeight: FontWeight.w800,
-                              color: t.text,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            [
-                              if (s.artist.isNotEmpty) s.artist,
-                              if (s.album.isNotEmpty) s.album,
-                            ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 14, color: t.muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        QButton(
-                          label: 'Lyrico 编辑',
-                          secondary: true,
-                          onTap: _openLyrico,
-                        ),
-                        const SizedBox(height: 8),
-                        GestureDetector(
-                          onTap: _confirmTrash,
-                          child: Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: t.danger.withValues(alpha: 0.12),
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              QIcons.delete,
-                              size: 20,
-                              color: t.danger,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    QBadge(s.extension.toUpperCase()),
-                    QBadge(s.effectiveQualityLabel),
-                    if (s.isFakeLossless) const QBadge('疑似假无损'),
-                    if (c?.hasCoverMap[s.path] == true) const QBadge('有封面'),
-                    if (c?.hasLyricsMap[s.path] == true) const QBadge('有歌词'),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                ValueListenableBuilder<List<Playlist>>(
-                  valueListenable: PlaylistService.playlists,
-                  builder: (context, _, _) {
-                    final fav = PlaylistService.isFavorite(s.path);
-                    return Row(
-                      children: [
-                        Expanded(
-                          child: QButton(
-                            label: fav ? '已收藏' : '收藏',
-                            icon: QIcons.heart,
-                            secondary: !fav,
-                            bgOverride: fav ? t.danger : null,
-                            iconPopActive: fav,
-                            fgOverride: fav ? Colors.white : null,
-                            expand: true,
-                            onTap: () async {
-                              final nowFav =
-                                  await PlaylistService.toggleFavorite(s);
-                              if (context.mounted) {
-                                qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
-                              }
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: QButton(
-                            label: '加入歌单',
-                            icon: QIcons.playlist,
-                            secondary: true,
-                            expand: true,
-                            onTap: () => showAddToPlaylistSheet(context, s),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 14),
-                _dupCard(t),
-                const SizedBox(height: 14),
-                QCard(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 6,
-                  ),
-                  child: Column(
-                    children: [
-                      _row(
-                        t,
-                        '时长 / 大小',
-                        '${s.formattedDuration} · ${s.formattedSize}',
-                      ),
-                      _row(t, '码率', s.formattedBitrate),
-                      _row(
-                        t,
-                        '采样率 / 声道',
-                        _details == null
-                            ? '读取中…'
-                            : '${AudioDetailsService.formatSampleRate(_details!.sampleRate)} · ${AudioDetailsService.formatChannels(_details!.channels)}',
-                      ),
-                      _row(t, '路径', s.path),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (_copiedTip)
-            Container(
-              margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              decoration: BoxDecoration(
-                color: t.mini,
-                border: Border.all(color: t.miniBorder),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Text(
-                '路径已复制',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: t.miniText,
-                ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: QButton(
-                    label: '复制路径',
-                    icon: QIcons.copy,
-                    secondary: true,
-                    onTap: () => _copyPath(s.path),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: QButton(
-                    label: '播放',
-                    icon: QIcons.play,
-                    onTap: () {
-                      Navigator.pop(context);
-                      widget.onPlay();
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _dupCard(QTokens t) {
-    final g = _dupGroup;
-    final String desc;
-    if (_checking) {
-      desc = '正在即时比对，不整扫…';
-    } else if (g == null) {
-      desc = '没有发现重复，这首是唯一一份。';
-    } else {
-      final others = g.songs.where((e) => e.path != widget.song.path).toList();
-      final free = others.fold(0, (p, e) => p + e.sizeBytes);
-      desc = '发现 ${others.length} 首重复 · 可释放 ${qFmtBytes(free)}，不整扫';
-    }
-    return QCard(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('重复检查', style: t.titleMd),
-          const SizedBox(height: 5),
-          Text(desc, style: TextStyle(fontSize: 14, color: t.muted)),
-          if (!_checking && g != null && widget.onOpenDecision != null) ...[
-            const SizedBox(height: 11),
-            SizedBox(
-              width: double.infinity,
-              child: QButton(
-                label: '去处理这一组',
-                onTap: () {
-                  Navigator.pop(context);
-                  widget.onOpenDecision!(g.key);
-                },
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _row(QTokens t, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 11),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 96,
-            child: Text(label, style: TextStyle(color: t.muted)),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              style: TextStyle(fontWeight: FontWeight.w600, color: t.text),
-            ),
-          ),
-        ],
       ),
     );
   }

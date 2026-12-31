@@ -107,7 +107,7 @@ void main() {
     await tester.pump(const Duration(seconds: 16));
   });
 
-  testWidgets('在线歌保持原弹层，不走本地新版式', (tester) async {
+  testWidgets('在线歌一级适配，二级只显真实信息', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -123,6 +123,7 @@ void main() {
       extension: '',
       sourceId: 'src1',
       onlineId: 'id1',
+      sourceName: '测试来源',
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -139,10 +140,21 @@ void main() {
     );
     await tester.tap(find.text('打开详情'));
     await tester.pumpAndSettle();
-    expect(find.text('播放'), findsOneWidget);
-    expect(find.text('复制路径'), findsOneWidget);
-    expect(find.text('歌曲详情'), findsNothing);
+    expect(find.text('收藏'), findsOneWidget);
+    expect(find.text('加入歌单'), findsOneWidget);
+    expect(find.text('歌曲详情'), findsOneWidget);
+    expect(find.text('下载到本地'), findsOneWidget);
+    expect(find.text('查看来源'), findsOneWidget);
+    expect(find.text('删除'), findsNothing);
+    expect(find.text('播放'), findsNothing);
+    expect(find.text('复制路径'), findsNothing);
     expect(find.text('使用 Lyrico 编辑'), findsNothing);
+    await tester.tap(find.text('歌曲详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('测试来源'), findsOneWidget);
+    expect(find.textContaining('online://'), findsNothing);
+    expect(find.text('大小'), findsNothing);
+    expect(find.text('重复检查'), findsNothing);
     await tester.pump(const Duration(seconds: 16));
   });
 }
