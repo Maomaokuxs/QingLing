@@ -793,8 +793,14 @@ class _DataDirTileState extends State<DataDirTile> {
     final move = await _askMove(targetDesc);
     if (move == null || !mounted) return;
     setState(() => _busy = true);
-    final ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
-    if (mounted) setState(() => _busy = false);
+    var ok = false;
+    try {
+      ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     await _reload();
     _snack(ok ? '数据目录已切换到 ${DataDir.displayPath}' : '切换失败，数据仍在原位置');
   }
@@ -923,7 +929,7 @@ class _DataTileState extends State<DataTile> {
       _snack(serviceErrorText(e));
     } catch (e) {
       AppLog.warn('settings_screen error', e);
-      _snack('恢复失败，当前数据未修改');
+      _snack('恢复失败，已还原到恢复前状态');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
