@@ -21,6 +21,8 @@ class BackupException extends ServiceError {
 }
 
 class BackupImportResult {
+  /// 导入时逐条隔离丢弃的坏记录数（M19），界面可如实提示。
+  final int droppedRecords;
   final int settingsApplied;
   final int ignoredCount;
   final int exportListsAdded;
@@ -29,6 +31,7 @@ class BackupImportResult {
   final int favoritesAdded;
   final ({String backupPath, String currentPath})? dataDirNote;
   BackupImportResult({
+    this.droppedRecords = 0,
     required this.settingsApplied,
     required this.ignoredCount,
     required this.exportListsAdded,
@@ -176,24 +179,132 @@ class BackupService {
     }
     for (final key in ['exportLists', 'trashRecords', 'playlists']) {
       final val = map[key];
-      if (val != null && (val is! List || val.any((e) => e is! Map))) {
+      if (val != null && val is! List) {
         throw const BackupException(ServiceErrorCode.backupMalformed);
       }
     }
-    // 清单与回收站记录逐条试解析，坏一条整份拒绝
-    try {
-      for (final e in (map['exportLists'] as List? ?? [])) {
-        ExportList.fromJson(Map<String, dynamic>.from(e as Map));
-      }
-      for (final e in (map['trashRecords'] as List? ?? [])) {
-        TrashRecord.fromJson(Map<String, dynamic>.from(e as Map));
-      }
-      for (final e in (map['playlists'] as List? ?? [])) {
-        Playlist.fromJson(Map<String, dynamic>.from(e as Map));
-      }
-    } catch (e) { AppLog.warn('backup_service error', e);
-      throw const BackupException(ServiceErrorCode.backupMalformed);
+    // 逐条隔离 + 语义校验（M19）：一条坏记录只丢那一条，
+    // 不拖垮整份备份；丢弃数记入 _droppedRecords 透传界面。
+    // 设置/忽略分组是整表语义，类型坏仍整份拒绝（上方已查）。
+    var dropped = 0;
+    if (ignored is List) {
+      final deduped = ignored.cast<String>().toSet().toList();
+      dropped += ignored.length - deduped.length;
+      map['ignoredGroups'] = deduped;
     }
+    // 回收站记录：语义校验（路径穿越/范围）+ trashName 唯一。
+    final trashRaw = (map['trashRecords'] as List?) ?? [];
+    final trashKept = <Map<String, dynamic>>[];
+    final seenTrash = <String>{};
+    for (final e in trashRaw) {
+      if (e is! Map) {
+        dropped++;
+        continue;
+      }
+      final m = Map<String, dynamic>.from(e);
+      if (!isValidTrashRecordMap(m)) {
+        dropped++;
+        continue;
+      }
+      final name = (m['trashPath'] as String).split('/').last;
+      if (!seenTrash.add(name)) {
+        dropped++;
+        continue;
+      }
+      trashKept.add(m);
+    }
+    map['trashRecords'] = trashKept;
+    // 导出清单：id 非空唯一、savedAt 可解析、歌曲路径合法。
+    final listsRaw = (map['exportLists'] as List?) ?? [];
+    final listsKept = <Map<String, dynamic>>[];
+    final seenListIds = <String>{};
+    for (final e in listsRaw) {
+      if (e is! Map) {
+        dropped++;
+        continue;
+      }
+      final m = Map<String, dynamic>.from(e);
+      final id = m['id'];
+      final savedAt = m['savedAt'];
+      if (id is! String ||
+          id.isEmpty ||
+          !seenListIds.add(id) ||
+          savedAt is! String ||
+          DateTime.tryParse(savedAt) == null ||
+          (m['songs'] != null && m['songs'] is! List)) {
+        dropped++;
+        continue;
+      }
+      final songs = <Map<String, dynamic>>[];
+      final seenSongPaths = <String>{};
+      for (final se in (m['songs'] as List? ?? [])) {
+        if (se is! Map) {
+          dropped++;
+          continue;
+        }
+        final sm = Map<String, dynamic>.from(se);
+        final path = sm['path'];
+        final dur = sm['durationMs'];
+        final size = sm['sizeBytes'];
+        if (path is! String ||
+            path.isEmpty ||
+            path.split('/').contains('..') ||
+            (dur != null && (dur is! num || dur < 0)) ||
+            (size != null && (size is! num || size < 0)) ||
+            !seenSongPaths.add(path)) {
+          dropped++;
+          continue;
+        }
+        songs.add(sm);
+      }
+      m['songs'] = songs;
+      listsKept.add(m);
+    }
+    map['exportLists'] = listsKept;
+    // 歌单：id 非空唯一、条目路径非空去重、时长范围。
+    final playlistsRaw = (map['playlists'] as List?) ?? [];
+    final playlistsKept = <Map<String, dynamic>>[];
+    final seenPlaylistIds = <String>{};
+    for (final e in playlistsRaw) {
+      if (e is! Map) {
+        dropped++;
+        continue;
+      }
+      final m = Map<String, dynamic>.from(e);
+      final id = m['id'];
+      if (id is! String ||
+          id.isEmpty ||
+          m['name'] is! String ||
+          !seenPlaylistIds.add(id) ||
+          (m['entries'] != null && m['entries'] is! List)) {
+        dropped++;
+        continue;
+      }
+      final entries = <Map<String, dynamic>>[];
+      final seenEntryPaths = <String>{};
+      for (final ee in (m['entries'] as List? ?? [])) {
+        if (ee is! Map) {
+          dropped++;
+          continue;
+        }
+        final em = Map<String, dynamic>.from(ee);
+        final path = em['path'];
+        final dur = em['durationMs'];
+        if (path is! String ||
+            path.isEmpty ||
+            (dur != null &&
+                (dur is! num || dur < 0 || dur > 24 * 3600 * 1000)) ||
+            !seenEntryPaths.add(path)) {
+          dropped++;
+          continue;
+        }
+        entries.add(em);
+      }
+      m['entries'] = entries;
+      playlistsKept.add(m);
+    }
+    map['playlists'] = playlistsKept;
+    map['_droppedRecords'] = dropped;
     return map;
   }
 
@@ -303,7 +414,7 @@ class BackupService {
             .map((r) => '${r.trashName}|${r.time.toIso8601String()}')
             .toSet();
         final validIncoming = incomingTrash
-            .where((r) => isSafeStoreName(r.trashName))
+            .where((r) => isValidTrashRecordMap(r.toJson()))
             .toList();
         if (!validIncoming.every((r) =>
             backKeys.contains('${r.trashName}|${r.time.toIso8601String()}'))) {
@@ -336,6 +447,7 @@ class BackupService {
         }
       }
       return BackupImportResult(
+        droppedRecords: (map['_droppedRecords'] as int?) ?? 0,
         settingsApplied: applied,
         ignoredCount: ignored.length,
         exportListsAdded: newLists.length,
