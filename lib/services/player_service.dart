@@ -75,11 +75,15 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _applyLoudnessForCurrent,
     );
     SettingsService.uninterruptedNotifier.addListener(_onUninterruptedChanged);
-    _player.playerStateStream.listen((_) => notifyListeners());
+    _player.playerStateStream.listen((_) {
+      _reconcileEngineIndex();
+      notifyListeners();
+    });
     // 播放/暂停的每一次变化都重播通知栏状态：音频焦点被抢时
     // 引擎自己停下，只靠 playbackEventStream 广播会漏掉这次变化，
     // 通知栏还显示"播放中"与实际不同步。
     _player.playingStream.listen((_) {
+      _reconcileEngineIndex();
       _broadcastState(_player.playbackEvent);
       notifyListeners();
     });
@@ -89,17 +93,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _player.positionStream.listen((pos) {
       // 索引对账兜底：自动续播的切歌事件若在换源抑制期
       // 被吞，引擎已切到下一首而界面还停在上一首的元数据；
-      // 播放中发现不一致就补走切歌处理刷新全部元数据。
-      final engineIndex = _player.currentIndex;
-      if (_player.playing &&
-          _suppressIndexEvents == 0 &&
-          !_restoring &&
-          engineIndex != null &&
-          engineIndex != _index &&
-          engineIndex >= 0 &&
-          engineIndex < _queue.length) {
-        _onEngineIndexChanged(engineIndex);
-      }
+      // 发现不一致就补走切歌处理刷新全部元数据（判定与
+      // 跳播在飞守卫见 shouldReconcileEngineIndex）。
+      _reconcileEngineIndex();
       _noteSustainedPlayback(pos);
       _sleepTrackPosition = pos;
       _sleepTrackDuration =
@@ -268,6 +264,25 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// [isStaleIndexEvent]），不许把点播索引改回第一首。
   DateTime? _lastQueueBuildAt;
 
+  /// 跳播/建队列已把界面索引先切到目标、引擎还没落点的
+  /// 在飞目标：这段引擎索引仍是旧歌，对账不能把界面索引
+  /// 拽回去；引擎落点事件到达或跳播收尾即清，超时后引擎
+  /// 实际索引为地面真值（见 shouldReconcileEngineIndex）。
+  int? _pendingEngineIndex;
+  DateTime? _pendingEngineSince;
+
+  void _markPendingEngine(int i) {
+    _pendingEngineIndex = i;
+    _pendingEngineSince = DateTime.now();
+  }
+
+  void _clearPendingEngineIf(int i) {
+    if (_pendingEngineIndex == i) {
+      _pendingEngineIndex = null;
+      _pendingEngineSince = null;
+    }
+  }
+
   /// 随机/单曲下手动下一首/上一首走引擎 seek，落点索引
   /// 事先不知道：先记标记，索引事件到达时把落点认作
   /// 用户点播（失败零跳），而不是自动续播。
@@ -378,6 +393,57 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     return event != expected;
   }
 
+  /// 引擎索引对账判定（纯逻辑可测）：引擎实际索引与界面
+  /// 索引不一致时是否认引擎为地面真值补走切歌。抑制期/
+  /// 恢复期不认（索引抖动中）；跳播在飞（界面已切目标、
+  /// 引擎未落点）未超时不认，免得把点播索引拽回旧歌；
+  /// 其余一律认——含自动推进后引擎暂停/报错、位置流停发
+  /// 的情形，旧对账要求 playing 会漏掉这一路。
+  static bool shouldReconcileEngineIndex({
+    required int? engineIndex,
+    required int currentIndex,
+    required int queueLength,
+    required int suppressCount,
+    required bool restoring,
+    required int? pendingIndex,
+    required Duration pendingAge,
+  }) {
+    if (engineIndex == null || engineIndex == currentIndex) return false;
+    if (engineIndex < 0 || engineIndex >= queueLength) return false;
+    if (suppressCount > 0 || restoring) return false;
+    if (pendingIndex != null &&
+        pendingIndex == currentIndex &&
+        pendingAge <= const Duration(seconds: 30)) {
+      return false;
+    }
+    return true;
+  }
+
+  /// 对账入口：位置/状态/播放流与换源收尾共用。认引擎
+  /// 索引时绕过陈旧事件否决——引擎真在播那首，陈旧判定
+  /// 把它 seek 回旧歌只会让信息与声音继续对不上。
+  void _reconcileEngineIndex() {
+    final engineIndex = _player.currentIndex;
+    final since = _pendingEngineSince;
+    if (!shouldReconcileEngineIndex(
+      engineIndex: engineIndex,
+      currentIndex: _index,
+      queueLength: _queue.length,
+      suppressCount: _suppressIndexEvents,
+      restoring: _restoring,
+      pendingIndex: _pendingEngineIndex,
+      pendingAge: since == null
+          ? Duration.zero
+          : DateTime.now().difference(since),
+    )) {
+      return;
+    }
+    AppLog.warn(
+      'player reconcile engine index engine=$engineIndex current=$_index',
+    );
+    _onEngineIndexChanged(engineIndex, fromReconcile: true);
+  }
+
   bool _needsResolveOrSwap(SongFile s) => needsResolveOrSwap(
     isOnline: s.isOnline,
     resolved: _isResolved(s),
@@ -420,7 +486,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   /// 引擎索引变化（自然播完切下一首/手动 seek 落点）：
   /// 建队列与换源期间的抖动事件在抑制计数里直接忽略。
-  void _onEngineIndexChanged(int? i) {
+  void _onEngineIndexChanged(int? i, {bool fromReconcile = false}) {
+    if (i != null) _clearPendingEngineIf(i);
     if (_suppressIndexEvents > 0 || _restoring) {
       notifyListeners();
       return;
@@ -430,7 +497,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     final builtAt = _lastQueueBuildAt;
-    if (builtAt != null &&
+    if (!fromReconcile &&
+        builtAt != null &&
         isStaleIndexEvent(
           mode: _mode,
           current: _index,
@@ -452,6 +520,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     final wasAfterCurrent = _sleepAfterCurrent;
+    AppLog.info('player track index=$i from=$_index reconcile=$fromReconcile');
     _index = i;
     _resetSustainAnchor();
     if (_nextIndexUserTapped) {
@@ -1056,14 +1125,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       if (wasCurrent) _swappingCurrentSource = false;
       _suppressIndexEvents--;
     }
-    if (!wasCurrent && _suppressIndexEvents == 0) {
-      // 换非当前源期间引擎自然推进过：补处理那次切歌，
-      // 免得新当前曲是占位静音却没人解析。
-      final engineIndex = _player.currentIndex;
-      if (engineIndex != null && engineIndex != _index) {
-        _onEngineIndexChanged(engineIndex);
-      }
-    }
+    // 换源期间引擎自然推进过（切歌事件在抑制期被吞）：
+    // 收尾对账补处理那次切歌，当前/非当前源都查——并发
+    // 换源时先收尾的因抑制未清跳过，后收尾的若是当前源
+    // 旧代码不再对账，界面元数据会一直停在上一首。
+    // 跳播在飞由 pending 守卫挡住，不会拽回点播索引。
+    _reconcileEngineIndex();
     if (wasCurrent && !deferPendingError) {
       _processPendingSourceError();
     }
@@ -1090,6 +1157,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } finally {
       _suppressIndexEvents--;
     }
+    _clearPendingEngineIf(index);
     _resetSustainAnchor();
   }
 
@@ -1323,6 +1391,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _persistSoon();
     if (generation != _generation || _index != index) return;
     await _player.seek(position, index: index);
+    _clearPendingEngineIf(index);
     _resetSustainAnchor();
     if (_intendedPlaying) await _playEngine();
     notifyListeners();
@@ -1468,6 +1537,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
     try {
       await _player.seek(Duration.zero, index: i);
+      _clearPendingEngineIf(i);
       _resetSustainAnchor();
       if (_intendedPlaying) await _playEngine();
     } catch (e) {
@@ -1509,6 +1579,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _sourceRetry.remove(songs[start.clamp(0, songs.length - 1)].path);
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
+    _markPendingEngine(_index);
     _suppressIndexEvents++;
     try {
       _publishMediaItem(current!);
@@ -1597,6 +1668,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       rethrow;
     } finally {
       _suppressIndexEvents--;
+      _clearPendingEngineIf(_index);
     }
   }
 
@@ -1860,6 +1932,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _userTappedPath = null;
     }
     _index = i;
+    _markPendingEngine(i);
     _publishMediaItem(_queue[i]);
     _applyLoudnessForCurrent();
     notifyListeners();
@@ -1886,6 +1959,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       }
       if (generation != _generation) return;
       await _player.seek(Duration.zero, index: i);
+      _clearPendingEngineIf(i);
       _lastQueueBuildAt = DateTime.now();
       _resetSustainAnchor();
       _prefetchOnline(i);
@@ -1983,6 +2057,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (wasCurrent && _queue.isNotEmpty) {
       _publishMediaItem(_queue[_index]);
     }
+    if (wasCurrent && _queue.isNotEmpty) _markPendingEngine(_index);
     notifyListeners();
     _suppressIndexEvents++;
     try {
@@ -2000,6 +2075,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } finally {
       _suppressIndexEvents--;
     }
+    if (wasCurrent) _clearPendingEngineIf(_index);
     if (wasCurrent && _queue.isNotEmpty && generation == _generation) {
       if (hasSuccessor && wasIntendedPlaying) {
         _intendedPlaying = true;
@@ -2095,6 +2171,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 继续换歌或自己开播。
     _generation++;
     _nextIndexUserTapped = false;
+    _pendingEngineIndex = null;
+    _pendingEngineSince = null;
     _intendedPlaying = false;
     _resumeAfterInterruption = false;
     AppLog.info(

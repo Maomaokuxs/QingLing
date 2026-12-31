@@ -6175,7 +6175,9 @@ class _FluidBackgroundState extends State<_FluidBackground>
           );
     if (!mounted || widget.song?.path != song.path) return;
     if (bytes == null) {
-      _cache[song.path] = _preset;
+      // 取色失败不缓存预制色：封面下载瞬时失败时缓存成
+      // 预制色，自动续播切到这首流体色就一直不对；不
+      // 缓存则下次切回/重进播放页会重新取色。
       _setColors(_preset);
       return;
     }

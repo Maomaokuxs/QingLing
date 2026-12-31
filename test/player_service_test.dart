@@ -404,4 +404,64 @@ void main() {
       expect(stale(mode: PlayMode.shuffle), isFalse);
     });
   });
+
+  group('自动续播索引对账', () {
+    bool reconcile({
+      int? engineIndex = 8,
+      int currentIndex = 7,
+      int suppressCount = 0,
+      bool restoring = false,
+      int? pendingIndex,
+      Duration pendingAge = Duration.zero,
+    }) => PlayerService.shouldReconcileEngineIndex(
+      engineIndex: engineIndex,
+      currentIndex: currentIndex,
+      queueLength: 20,
+      suppressCount: suppressCount,
+      restoring: restoring,
+      pendingIndex: pendingIndex,
+      pendingAge: pendingAge,
+    );
+
+    test('引擎已自动推进到下一首：认引擎补切歌，元数据跟随', () {
+      // 切歌事件在换源抑制期被吞后，引擎在播第 9 首而
+      // 界面还停在第 8 首：对账必须认引擎。
+      expect(reconcile(), isTrue);
+      // 推进后引擎暂停/报错（位置流停发）同样认，不要求
+      // 引擎 playing——旧对账漏的就是这一路。
+      expect(reconcile(engineIndex: 9), isTrue);
+    });
+
+    test('索引一致/越界/抑制期/恢复期不对账', () {
+      expect(reconcile(engineIndex: 7), isFalse);
+      expect(reconcile(engineIndex: null), isFalse);
+      expect(reconcile(engineIndex: 20), isFalse);
+      expect(reconcile(engineIndex: -1), isFalse);
+      expect(reconcile(suppressCount: 1), isFalse);
+      expect(reconcile(restoring: true), isFalse);
+    });
+
+    test('跳播在飞不把点播索引拽回旧歌，超时后认引擎', () {
+      // 界面已切到点播的第 8 首、引擎还没落点仍报旧索引：
+      // 未超时不对账；超时说明跳播没落地，认引擎真值。
+      expect(
+        reconcile(
+          engineIndex: 3,
+          pendingIndex: 7,
+          pendingAge: const Duration(seconds: 5),
+        ),
+        isFalse,
+      );
+      expect(
+        reconcile(
+          engineIndex: 3,
+          pendingIndex: 7,
+          pendingAge: const Duration(seconds: 31),
+        ),
+        isTrue,
+      );
+      // 旧跳播的 pending 与当前索引无关时不挡对账。
+      expect(reconcile(pendingIndex: 3), isTrue);
+    });
+  });
 }

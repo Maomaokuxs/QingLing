@@ -133,8 +133,14 @@ class LyricsService {
       AppLog.info(
         'lyrics ${lines.isEmpty ? 'none' : 'ok ${lines.length} wordLines=$wordLines'}',
       );
-      if (_cache.length >= 100) _cache.remove(_cache.keys.first);
-      _cache[key] = lines;
+      // 在线歌空结果不缓存：预取时插件/网络瞬时失败或
+      // 暂无歌词，缓存成「确认无歌词」后自动续播切到这首
+      // 就永远暂无歌词；不缓存则切歌时预取/播放页会重试。
+      // 本地歌无歌词是文件事实，照常缓存空列表防闪烁。
+      if (lines.isNotEmpty || !song.isOnline) {
+        if (_cache.length >= 100) _cache.remove(_cache.keys.first);
+        _cache[key] = lines;
+      }
       _inflight.remove(key);
       return lines;
     });
