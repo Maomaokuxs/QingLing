@@ -5215,7 +5215,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                 // 展开动画期间先占位，不预建整页歌词列表。
                                 if (_deferredReady || _page == 1)
                                   _KeepAlivePage(
-                                    child: _lyricsPage(t, song, lyricIndex),
+                                    child: _lyricsPage(t, lyricIndex),
                                   )
                                 else
                                   const SizedBox.shrink(),
@@ -5901,39 +5901,17 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     );
   }
 
-  /// 样式一全屏歌词：小封面在顶（点按回封面页），无框歌词
-  /// 当前行放大居中同步滚动、上下淡出。
-  Widget _lyricsPage(QTokens t, SongFile song, int lyricIndex) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 20),
-        Row(
-          children: [
-            GestureDetector(
-              onTap: () => _pages.animateToPage(
-                0,
-                duration: const Duration(milliseconds: 380),
-                curve: Curves.easeOutCubic,
-              ),
-              child: QSongCover(song: song, size: 64, radius: 10),
-            ),
-            const SizedBox(width: 14),
-            Expanded(child: _titleBlock(t, song, size: 20)),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: _lyricsList(
-            t: t,
-            controller: _lyricScroll,
-            lyricIndex: lyricIndex,
-            cover: false,
-            currentSize: 23,
-            normalSize: 17,
-          ),
-        ),
-      ],
+  /// 样式一全屏歌词：只展示歌词，不显示封面与歌曲信息，
+  /// 歌词区占满整页；无框歌词当前行放大居中同步滚动、
+  /// 上下淡出。点封面进的样式二（封面+歌词）不在此列。
+  Widget _lyricsPage(QTokens t, int lyricIndex) {
+    return _lyricsList(
+      t: t,
+      controller: _lyricScroll,
+      lyricIndex: lyricIndex,
+      cover: false,
+      currentSize: 23,
+      normalSize: 17,
     );
   }
 
