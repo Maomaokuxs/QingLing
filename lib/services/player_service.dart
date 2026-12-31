@@ -97,7 +97,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       if (_suppressIndexEvents > 0 || _restoring) return;
       if (!_intendedPlaying) return;
       _intendedPlaying = false;
-      _userTappedPath = null;
+      _userTappedSong = null;
       _resetUserTappedSkips();
       _broadcastState(_player.playbackEvent);
       _persistSoon();
@@ -325,16 +325,16 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   PlayMode _mode = PlayMode.sequential;
   bool _intendedPlaying = false;
 
-  /// 用户亲手点播的当前曲 path：它失败时停在该曲提示、
+  /// 用户亲手点播的当前曲对象（按身份认，队列里同 path 重复出现不串）：它失败时停在该曲提示、
   /// 不连跳（用户点的就是这首，跳走等于没播）。ready
   /// 不清（占位静音/刚起播就断流都算这首失败）；只在
   /// 这首自然播完切走、或用户改点别的歌时清除/更换。
-  String? _userTappedPath;
+  SongFile? _userTappedSong;
 
-  /// 当前曲播放失败标记：值为失败曲 path，真实源持续
+  /// 当前曲播放失败标记：值为失败曲对象（按身份认），真实源持续
   /// 播起来/改点别的歌即清除。副标题显示「播放失败」，
   /// 原有失败提示照常发。
-  String? _failedPath;
+  SongFile? _failedSong;
 
   /// 播放代次：用户每次点播/手动切歌/暂停/恢复都递增。
   /// 异步解析/换源/失败连跳链启动时记下代次，完成时
@@ -466,11 +466,11 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 到达的引擎错误先记待处理，换源收尾后再走重试，
   /// 免得与换源并发再开一条重试链互相删插源。
   bool _swappingCurrentSource = false;
-  String? _pendingSourceErrorPath;
+  SongFile? _pendingSourceErrorSong;
 
   // 真实源持续播放锚点：从锚点位置往后真实播满
   // [sustainedPlaybackThreshold] 才清连跳计数/重试记录。
-  String? _sustainAnchorPath;
+  SongFile? _sustainAnchorSong;
   Duration _sustainAnchorPos = Duration.zero;
 
   /// 前台解析/换源进行中计数：点播起播、跳播、恢复播放、
@@ -487,7 +487,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_foregroundSwitching > 0) return OnlineResolveState.switching;
     if (resolving) return OnlineResolveState.loading;
     final c = current;
-    if (c != null && _failedPath == c.path) {
+    if (c != null && identical(_failedSong, c)) {
       return OnlineResolveState.failed;
     }
     return OnlineResolveState.none;
@@ -619,7 +619,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   );
 
   void _resetSustainAnchor() {
-    _sustainAnchorPath = current?.path;
+    _sustainAnchorSong = current;
     _sustainAnchorPos = _player.position;
   }
 
@@ -633,12 +633,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (c == null) return;
     if (_needsResolveOrSwap(c)) {
       // 占位静音在播：锚点跟着走，永不累计。
-      _sustainAnchorPath = c.path;
+      _sustainAnchorSong = c;
       _sustainAnchorPos = pos;
       return;
     }
-    if (_sustainAnchorPath != c.path || pos < _sustainAnchorPos) {
-      _sustainAnchorPath = c.path;
+    if (!identical(_sustainAnchorSong, c) || pos < _sustainAnchorPos) {
+      _sustainAnchorSong = c;
       _sustainAnchorPos = pos;
       return;
     }
@@ -646,9 +646,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     _consecutiveAutoFailures = 0;
-    if (_failedPath == c.path) _failedPath = null;
-    final retry = _sourceRetry[c.path];
-    if (retry != null && !retry.handling) _sourceRetry.remove(c.path);
+    if (identical(_failedSong, c)) _failedSong = null;
+    final retry = _sourceRetry[c];
+    if (retry != null && !retry.handling) _sourceRetry.remove(c);
     _sustainAnchorPos = pos;
   }
 
@@ -702,13 +702,14 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_nextIndexUserTapped) {
       // 手动下一首/上一首的落点：认作用户点播，零跳。
       _consumeUserTappedSkip();
-      _userTappedPath = _queue[i].path;
+      _userTappedSong = _queue[i];
       _consecutiveAutoFailures = 0;
-      _failedPath = null;
-      _sourceRetry.remove(_queue[i].path);
-    } else if (_userTappedPath != null && _userTappedPath != _queue[i].path) {
+      _failedSong = null;
+      _sourceRetry.remove(_queue[i]);
+    } else if (_userTappedSong != null &&
+        !identical(_userTappedSong, _queue[i])) {
       // 点播曲自然播完切走：后面是自动续播，恢复连跳封顶口径。
-      _userTappedPath = null;
+      _userTappedSong = null;
     }
     _publishMediaItem(_queue[i]);
     _persistSoon();
@@ -750,9 +751,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 才补走重试入口（同码同索引的重复错误事件会被
   /// errorStream 去重，不补这一下会卡在错误态没人管）。
   void _processPendingSourceError() {
-    final path = _pendingSourceErrorPath;
-    _pendingSourceErrorPath = null;
-    if (path != null && current?.path == path) {
+    final song = _pendingSourceErrorSong;
+    _pendingSourceErrorSong = null;
+    if (song != null && identical(current, song)) {
       _onPlaybackError(PlayerException(0, 'source error', _index));
     }
   }
@@ -856,7 +857,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _fadeVolumeTo(LoudnessService.baseVolume);
     unawaited(
       LoudnessService.gainForSong(song).then((gain) {
-        if (gain == null || current?.path != song.path) return;
+        if (gain == null || !identical(current, song)) return;
         if (!SettingsService.loudnessNormalizationNotifier.value) return;
         _appliedGainDb = gain;
         _fadeVolumeTo(LoudnessService.volumeForGain(gain));
@@ -1001,7 +1002,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _index = index;
       _mode = saved.mode;
       _intendedPlaying = false;
-      _userTappedPath = null;
+      _userTappedSong = null;
       _recordEngineSources(queue, forRestore: true);
       _publishMediaItem(current!);
       // 恢复不加载在线直链（可能已过期/网络慢，会卡住启动白屏）：
@@ -1127,7 +1128,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (LyricsService.cached(s) != null) return;
     try {
       final lines = await LyricsService.load(s);
-      if (current?.path != s.path) return;
+      if (!identical(current, s)) return;
       if (buildLyricInfoJson(s, lines) == null) return;
       mediaItem.add(_mediaItemOf(s, artUri: mediaItem.value?.artUri));
     } catch (e) {
@@ -1148,7 +1149,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
             );
       if (bytes == null || bytes.isEmpty) {
         final uri = await _placeholderCoverUri();
-        if (uri != null && current?.path == s.path) {
+        if (uri != null && identical(current, s)) {
           mediaItem.add(_mediaItemOf(s, artUri: uri));
         }
         return;
@@ -1162,7 +1163,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       if (!await file.exists() || await file.length() != bytes.length) {
         await file.writeAsBytes(bytes, flush: true);
       }
-      if (current?.path != s.path) return;
+      if (!identical(current, s)) return;
       mediaItem.add(_mediaItemOf(s, artUri: file.uri));
     } catch (e) {
       AppLog.warn('player cover attach failed', e);
@@ -1367,13 +1368,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   );
   int _playbackErrorSeq = 0;
 
-  /// 在线歌直链失败的重试记录（按歌曲 path）：已试链接
+  /// 在线歌直链失败的重试记录（按歌曲对象身份，SongFile 未重写 ==）：已试链接
   /// 集合 + 已重解析次数 + 处理中防重入 + 换源期间又来
   /// 错误的待处理标记。记录只在真实源持续播满后清，
   /// ready 不清，否则重解析次数永远到不了上限、无限换源。
   final _sourceRetry =
       <
-        String,
+        SongFile,
         ({Set<String> tried, int reResolves, bool handling, bool pending})
       >{};
 
@@ -1433,20 +1434,20 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
     // 已停下提示过的失败曲/用户已暂停/引擎里还是占位
     // 静音源：不启动重试，免得暂停态自己换源开播。
-    if (!_intendedPlaying || _failedPath == song.path) return;
+    if (!_intendedPlaying || identical(_failedSong, song)) return;
     if (!_engineRealSources.contains(song)) {
       AppLog.warn('player source error on placeholder index=$_index', e);
       return;
     }
     final failedUrl = song.onlineUrl ?? '';
     final state =
-        _sourceRetry[song.path] ??
+        _sourceRetry[song] ??
         (tried: <String>{}, reResolves: 0, handling: false, pending: false);
     if (state.handling) {
       // 重试进行中又来错误：换源窗口内的先记待处理，
       // 收尾补走；解析阶段的重复事件直接忽略。
       if (_swappingCurrentSource && !state.pending) {
-        _sourceRetry[song.path] = (
+        _sourceRetry[song] = (
           tried: state.tried,
           reResolves: state.reResolves,
           handling: true,
@@ -1464,12 +1465,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         'source': song.sourceName ?? '',
         'code': e.code,
         'index': _index,
-        'userTapped': _userTappedPath == song.path,
+        'userTapped': identical(_userTappedSong, song),
         'reResolves': state.reResolves,
       },
       warn: true,
     );
-    _sourceRetry[song.path] = (
+    _sourceRetry[song] = (
       tried: tried,
       reResolves: state.reResolves,
       handling: true,
@@ -1496,7 +1497,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         _index == index &&
         identical(current, song);
     try {
-      final state = _sourceRetry[song.path]!;
+      final state = _sourceRetry[song]!;
       final plan = planSourceRetry(
         failedUrl: failedUrl,
         upgraded: song.onlineUrlUpgraded,
@@ -1510,7 +1511,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         song.onlineUrl = plan.retryUrl;
         song.onlineUrlUpgraded = false;
         song.onlineUrlAtMs = DateTime.now().millisecondsSinceEpoch;
-        _sourceRetry[song.path] = (
+        _sourceRetry[song] = (
           tried: {...state.tried, plan.retryUrl!},
           reResolves: state.reResolves,
           handling: true,
@@ -1529,7 +1530,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         song.onlineUrlAtMs = 0;
         song.onlineUrlUpgraded = false;
         _engineRealSources.remove(song);
-        _sourceRetry[song.path] = (
+        _sourceRetry[song] = (
           tried: state.tried,
           reResolves: state.reResolves + 1,
           handling: true,
@@ -1557,9 +1558,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         await _giveUpSourceError(index, song, generation);
       }
     } finally {
-      final s = _sourceRetry[song.path];
+      final s = _sourceRetry[song];
       if (s != null && s.handling) {
-        _sourceRetry[song.path] = (
+        _sourceRetry[song] = (
           tried: s.tried,
           reResolves: s.reResolves,
           handling: false,
@@ -1633,7 +1634,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         !identical(current, song)) {
       return;
     }
-    final userTapped = _userTappedPath == song.path;
+    final userTapped = identical(_userTappedSong, song);
     if (!userTapped) _consecutiveAutoFailures++;
     final hasNext = index + 1 < _queue.length;
     AppLog.event(
@@ -1656,7 +1657,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await jumpTo(index + 1, userInitiated: false);
       return;
     }
-    _failedPath = song.path;
+    _failedSong = song;
     _intendedPlaying = false;
     // 停在该曲：引擎对齐到该曲暂停（解析失败时引擎里
     // 还是上一队列/上一首），不让引擎自己再推进。
@@ -1674,7 +1675,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     SongFile song,
     int generation,
   ) async {
-    _sourceRetry.remove(song.path);
+    _sourceRetry.remove(song);
     song.onlineUrl = null;
     song.onlineHeaders = null;
     song.onlineUrlAtMs = 0;
@@ -1683,7 +1684,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     await _handleTrackFailure(index, song, generation: generation);
   }
 
-  final _resolving = <String, Future<bool>>{};
+  final _resolving = <SongFile, Future<bool>>{};
 
   /// 解析第 [i] 首在线歌并原位换源；队列已变/解析失败
   /// 返回 false。直链已解析但引擎里还是占位静音源时
@@ -1694,7 +1695,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final song = _queue[i];
     if (!song.isOnline) return Future.value(true);
     if (!_needsResolveOrSwap(song)) return Future.value(true);
-    return _resolving.putIfAbsent(song.path, () async {
+    return _resolving.putIfAbsent(song, () async {
       try {
         if (!_isResolved(song)) {
           await OnlineService.resolveMedia(song);
@@ -1711,7 +1712,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         );
         return false;
       } finally {
-        _resolving.remove(song.path);
+        _resolving.remove(song);
       }
     });
   }
@@ -1767,15 +1768,23 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 先发的解析后完成也作废，不盖掉新点播。
   Future<void> playQueue(List<SongFile> songs, int start) async {
     if (songs.isEmpty) return;
+    // 同一对象在队列里重复出现时克隆后续出现：身份标记
+    // （点播/失败/重试/引擎真实源）按对象认，共用一个
+    // 对象会让第二处占位源被误认已换源、标记互相串。
+    // 同 path 不同对象（歌单重复添加）本就各认各的。
+    final seen = <SongFile>{};
+    songs = [
+      for (final s in songs) seen.add(s) ? s : SongFile.fromJson(s.toJson()),
+    ];
     final generation = ++_generation;
     _resetUserTappedSkips();
     _intendedPlaying = true;
     // 用户点播即新一轮：清换源记录与连跳计数，标记
     // 点播曲——它失败停在该曲，不连跳整队。
     _consecutiveAutoFailures = 0;
-    _failedPath = null;
-    _userTappedPath = songs[start.clamp(0, songs.length - 1)].path;
-    _sourceRetry.remove(songs[start.clamp(0, songs.length - 1)].path);
+    _failedSong = null;
+    _userTappedSong = songs[start.clamp(0, songs.length - 1)];
+    _sourceRetry.remove(songs[start.clamp(0, songs.length - 1)]);
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
     final pendingToken = _markPendingEngine(_index);
@@ -1847,7 +1856,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         // 同一入口换源重试，全失败停在该曲提示；重复的
         // errorStream 事件会被 handling 挡掉。
         if (e is PlayerException && e.code == 0 && _isResolved(c)) {
-          if (_sourceRetry[c.path]?.handling != true) {
+          if (_sourceRetry[c]?.handling != true) {
             _onPlaybackError(e);
           }
           return;
@@ -1855,7 +1864,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         // 点播曲解析失败：停在该曲提示，不连跳、也不再
         // 抛给界面重复提示。引擎对齐到该曲暂停，用户
         // 可点播放重试或手动下一首。
-        _failedPath = c.path;
+        _failedSong = c;
         _intendedPlaying = false;
         await _alignEnginePaused(_index, generation: generation);
         if (generation != _generation) return;
@@ -1953,8 +1962,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (curRemoved) {
       // 当前曲被删：作废在飞的解析/连跳链，点播标记随之清。
       _generation++;
-      if (removedSongs.any((s) => s.path == _userTappedPath)) {
-        _userTappedPath = null;
+      if (removedSongs.any((s) => identical(s, _userTappedSong))) {
+        _userTappedSong = null;
       }
     }
     await _serializedEngine(() async {
@@ -2042,6 +2051,16 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     return from < current ? current : current + 1;
   }
 
+  /// 队列行唯一键（纯逻辑可测）：同 path 重复出现时按
+  /// 出现次序编号，Reorderable/Dismissible 不再撞键。
+  static List<String> queueRowKeys(List<String> paths) {
+    final seen = <String, int>{};
+    return [
+      for (final path in paths)
+        'queue-$path#${seen[path] = (seen[path] ?? 0) + 1}',
+    ];
+  }
+
   /// 搜索点歌的落点：当前曲之后一位；队列空为 0。
   static int insertAfterCurrentTarget({
     required int current,
@@ -2066,9 +2085,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final generation = ++_generation;
     _resetUserTappedSkips();
     _consecutiveAutoFailures = 0;
-    _failedPath = null;
-    _userTappedPath = song.path;
-    _sourceRetry.remove(song.path);
+    _failedSong = null;
+    _userTappedSong = song;
+    _sourceRetry.remove(song);
     if (_mode == PlayMode.repeatOne) {
       _mode = PlayMode.sequential;
       try {
@@ -2091,7 +2110,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       try {
         await _trackResolving(() => OnlineService.resolveMedia(song));
       } catch (_) {
-        if (_userTappedPath == song.path) _userTappedPath = null;
+        if (identical(_userTappedSong, song)) _userTappedSong = null;
         rethrow;
       }
       // 解析期间用户改点了别的歌：这首不再插入。
@@ -2134,12 +2153,12 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _intendedPlaying = true;
     if (userInitiated) {
       _consecutiveAutoFailures = 0;
-      _failedPath = null;
-      _userTappedPath = _queue[i].path;
-      _sourceRetry.remove(_queue[i].path);
-    } else if (_userTappedPath != _queue[i].path) {
+      _failedSong = null;
+      _userTappedSong = _queue[i];
+      _sourceRetry.remove(_queue[i]);
+    } else if (!identical(_userTappedSong, _queue[i])) {
       // 连跳链已离开点播曲，后面按自动续播口径封顶。
-      _userTappedPath = null;
+      _userTappedSong = null;
     }
     _index = i;
     _markPendingEngine(i);
@@ -2252,9 +2271,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final generation = wasCurrent ? ++_generation : _generation;
     if (wasCurrent) {
       _resetUserTappedSkips();
-      if (_userTappedPath == removed.path) _userTappedPath = null;
+      if (identical(_userTappedSong, removed)) _userTappedSong = null;
       _consecutiveAutoFailures = 0;
-      _failedPath = null;
+      _failedSong = null;
     }
     final list = List<SongFile>.of(_queue)..removeAt(i);
     _queue = List.unmodifiable(list);
@@ -2337,10 +2356,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (song == null) return;
     final generation = ++_generation;
     _resetUserTappedSkips();
-    _userTappedPath = song.path;
-    _failedPath = null;
+    _userTappedSong = song;
+    _failedSong = null;
     _consecutiveAutoFailures = 0;
-    _sourceRetry.remove(song.path);
+    _sourceRetry.remove(song);
     _intendedPlaying = true;
     try {
       if (_needsResolveOrSwap(song)) {
@@ -2349,7 +2368,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         if (generation != _generation) return;
         if (!ok) {
           _intendedPlaying = false;
-          _failedPath = song.path;
+          _failedSong = song;
           await _alignEnginePaused(_index, generation: generation);
           if (generation != _generation) return;
           _notifyPlaybackError('这首歌暂时无法播放');
@@ -2450,7 +2469,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _pendingUserTappedSkips++;
     _userTappedSkipAt = DateTime.now();
     _consecutiveAutoFailures = 0;
-    _failedPath = null;
+    _failedSong = null;
     _intendedPlaying = true;
     final generation = _generation;
     try {

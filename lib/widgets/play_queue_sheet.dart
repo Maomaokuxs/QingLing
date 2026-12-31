@@ -76,6 +76,10 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
           final songs = _dragging && _frozenSongs != null
               ? _frozenSongs!
               : player.songs;
+          // 同 path 重复入队时按出现次序编号，行键不撞。
+          final rowKeys = PlayerService.queueRowKeys([
+            for (final s in songs) s.path,
+          ]);
           final height = MediaQuery.sizeOf(context).height * 0.62;
           final key = (
             identityHashCode(songs),
@@ -159,8 +163,15 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                             animation,
                           ),
                       itemBuilder: (context, i) => RepaintBoundary(
-                        key: ValueKey('queue-${songs[i].path}'),
-                        child: _row(context, songs[i], i, player, t),
+                        key: ValueKey(rowKeys[i]),
+                        child: _row(
+                          context,
+                          songs[i],
+                          i,
+                          player,
+                          t,
+                          rowKeys[i],
+                        ),
                       ),
                     ),
                   ),
@@ -181,6 +192,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
     int i,
     PlayerService player,
     QTokens t,
+    String rowKey,
   ) {
     final curIndex = _dragging ? _frozenIndex : player.index;
     final isCurrent = i == curIndex;
@@ -189,7 +201,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
             player.mode == PlayMode.repeatAll) &&
         i == curIndex + 1;
     return Dismissible(
-      key: ValueKey('queue-${song.path}'),
+      key: ValueKey(rowKey),
       direction: DismissDirection.endToStart,
       background: Container(
         height: _rowHeight,

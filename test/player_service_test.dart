@@ -488,4 +488,15 @@ void main() {
       isFalse,
     );
   });
+
+  group('同曲重复入队', () {
+    test('队列行键按出现次序编号不撞键', () {
+      expect(PlayerService.queueRowKeys(['/a.flac', '/b.flac', '/a.flac']), [
+        'queue-/a.flac#1',
+        'queue-/b.flac#1',
+        'queue-/a.flac#2',
+      ]);
+      expect(PlayerService.queueRowKeys([]), isEmpty);
+    });
+  });
 }
