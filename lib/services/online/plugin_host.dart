@@ -530,7 +530,7 @@ class PluginHost {
     final proxy = HttpClient.findProxyFromEnvironment(uri);
     if (proxy != 'DIRECT') {
       final addrs = await InternetAddress.lookup(host).timeout(remain);
-      if (!addressesAllPublic(addrs)) {
+      if (!addressesAllPublic(addrs) && !addressesAllFakeIp(addrs)) {
         throw const OnlineException('音源请求被拦截：不允许访问本地网络');
       }
       return _sharedClient;
@@ -547,6 +547,11 @@ class PluginHost {
     if (pending != null) return pending;
     final future = () async {
       final addrs = await InternetAddress.lookup(host).timeout(remain);
+      if (addressesAllFakeIp(addrs)) {
+        // fake-ip 映射靠系统连接+TUN 还原域名，固定 IP
+        // 直连会绕过映射；走共享池的系统解析连接。
+        return _sharedClient;
+      }
       if (!addressesAllPublic(addrs)) {
         AppLog.warn('online http blocked dns host=$host');
         throw const OnlineException('音源请求被拦截：不允许访问本地网络');
@@ -651,7 +656,8 @@ class PluginHost {
       if (raw.length == 4) return raw[0] == 127;
       if (raw.length != 16) return false;
       if (raw.take(15).every((b) => b == 0) && raw[15] == 1) return true;
-      final mapped = raw.take(10).every((b) => b == 0) &&
+      final mapped =
+          raw.take(10).every((b) => b == 0) &&
           raw[10] == 0xff &&
           raw[11] == 0xff;
       return mapped && raw[12] == 127;
@@ -736,6 +742,17 @@ class PluginHost {
   /// 防公开域名混排私网地址做重绑定。
   static bool addressesAllPublic(List<InternetAddress> addrs) =>
       addrs.isNotEmpty && addrs.every((a) => !_isPrivateAddress(a.rawAddress));
+
+  /// TUN fake-ip 段 198.18/15：域名被本地代理映射成
+  /// 该段地址是正常形态，不是用户内网。仅当解析结果
+  /// 全部落在该段才认；混入真私网/CGNAT 照常拦截，
+  /// 字面量主机写 198.18.x 仍由 isPrivateHost 拦截。
+  static bool addressesAllFakeIp(List<InternetAddress> addrs) =>
+      addrs.isNotEmpty &&
+      addrs.every((a) {
+        final b = a.rawAddress;
+        return b.length == 4 && b[0] == 198 && (b[1] == 18 || b[1] == 19);
+      });
 
   static bool _looksNumericHost(String h) =>
       RegExp(r'^[0-9a-fx.]+$').hasMatch(h) &&

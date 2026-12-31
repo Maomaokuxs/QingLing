@@ -222,6 +222,29 @@ void main() {
       );
       expect(PluginHost.addressesAllPublic(const []), isFalse);
     });
+    test('fake-ip 全段认、混真私网与 CGNAT 不认', () {
+      expect(
+        PluginHost.addressesAllFakeIp([
+          InternetAddress('198.18.0.5'),
+          InternetAddress('198.19.255.1'),
+        ]),
+        isTrue,
+      );
+      expect(
+        PluginHost.addressesAllFakeIp([
+          InternetAddress('198.18.0.5'),
+          InternetAddress('192.168.1.1'),
+        ]),
+        isFalse,
+      );
+      expect(
+        PluginHost.addressesAllFakeIp([InternetAddress('100.64.0.1')]),
+        isFalse,
+      );
+      expect(PluginHost.addressesAllFakeIp(const []), isFalse);
+      // 字面量主机仍拦，不因 fake-ip 放行。
+      expect(PluginHost.isPrivateHost('198.18.0.5'), isTrue);
+    });
   });
 
   group('重定向与直链凭证', () {
