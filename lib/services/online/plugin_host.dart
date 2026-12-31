@@ -69,8 +69,14 @@ class PluginHost {
     Future<String> Function(String channel, dynamic args) bridge,
   ) {
     final random = Random.secure();
-    final seed = [for (var i = 0; i < 16; i++) random.nextInt(256)];
-    runtime.evaluate('globalThis.__ql_random_seed = ${jsonEncode(seed)};');
+    final seed = [for (var i = 0; i < 32; i++) random.nextInt(256)];
+    // 种子只在垫片加载前短暂存在、不可枚举，垫片
+    // 捕获进闭包后立刻删除全局，插件代码读不到。
+    runtime.evaluate(
+      'Object.defineProperty(globalThis, "__ql_random_seed", '
+      '{value: ${jsonEncode(seed)}, configurable: true, '
+      'enumerable: false});',
+    );
     runtime.onMessage('__ql_http', (dynamic args) async {
       try {
         return await bridge('__ql_http', args);
