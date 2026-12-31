@@ -83,6 +83,36 @@ void main() {
       );
     });
 
+    test('软超时后迟到成功只记一次终局，不双记', () async {
+      final events = <String>[];
+      final win = await hedgedRace<String>(
+        [() => Future.delayed(const Duration(milliseconds: 200), () => 'late')],
+        hedgeDelay: const Duration(milliseconds: 50),
+        softTimeout: const Duration(milliseconds: 80),
+        totalCap: const Duration(seconds: 2),
+        onEvent: (e) => events.add('${e.kind}:${e.index}'),
+      );
+      expect(win.value, 'late');
+      expect(events, contains('slow:0'));
+      expect(events.where((e) => e == 'win:0').length, 1);
+      expect(events.where((e) => e == 'fail:0'), isEmpty);
+    });
+
+    test('胜出后落败路收到取消回调一次', () async {
+      final cancelled = <int>[];
+      final win = await hedgedRace<String>(
+        [
+          () => Future.delayed(const Duration(milliseconds: 300), () => 'slow'),
+          () => Future.delayed(const Duration(milliseconds: 30), () => 'fast'),
+        ],
+        hedgeDelay: const Duration(milliseconds: 20),
+        softTimeout: const Duration(seconds: 2),
+        onLoserCancel: [() => cancelled.add(0), () => cancelled.add(1)],
+      );
+      expect(win.value, 'fast');
+      expect(cancelled, [0]);
+    });
+
     test('总上限到点不再等迟到成功', () async {
       await expectLater(
         hedgedRace<String>(
