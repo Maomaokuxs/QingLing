@@ -9,6 +9,7 @@ import '../../models/song_file.dart';
 import '../app_log.dart';
 import '../cache_service.dart';
 import '../data_dir.dart';
+import '../data_safety.dart';
 import 'aggregate_search.dart';
 import 'link_platform.dart';
 import 'lx_runtime.dart';
@@ -1282,6 +1283,45 @@ class OnlineService {
     }
   }
 
+  /// 下载落盘（D9）：目标同名已有同内容文件直接复用；
+  /// 同名不同内容加序号后缀；拷入后校验大小。
+  /// 返回实际落名。先下到临时文件再落盘，崩溃不毁已有文件。
+  static Future<String> saveDownloadedFile(
+    DataStore store,
+    String sub,
+    String desiredName,
+    File tmp,
+  ) async {
+    await store.ensureStructure();
+    final tmpSize = await tmp.length();
+    if (await store.exists(sub, desiredName)) {
+      // 同名先比内容：一样就不重复存一份。
+      final probe = File(
+          '${tmp.path}.probe-${DateTime.now().microsecondsSinceEpoch}');
+      try {
+        if (await store.copyOut(sub, desiredName, probe.path) &&
+            await probe.length() == tmpSize &&
+            await hashFile(probe) == await hashFile(tmp)) {
+          return desiredName;
+        }
+      } finally {
+        try {
+          if (await probe.exists()) await probe.delete();
+        } catch (_) {}
+      }
+    }
+    final name = await nextAvailableNameAsync(
+      desiredName,
+      (c) => store.exists(sub, c),
+    );
+    final ok = await store.copyIn(sub, name, tmp.path);
+    if (!ok || await store.sizeOf(sub, name) != tmpSize) {
+      await store.delete(sub, name);
+      throw const OnlineException('下载保存失败');
+    }
+    return name;
+  }
+
   static Future<String> _downloadSong(
     SongFile song, {
     void Function(int received, int total)? onProgress,
@@ -1323,10 +1363,15 @@ class OnlineService {
         );
       }
       await DataDir.load();
-      final ok = await DataDir.store.copyIn('下载', name, tmp.path);
-      if (!ok) throw const OnlineException('下载保存失败');
+      // 落盘段进全局串行队列：同名判定与写入不与搬移/
+      // 回收站交错；同名不同内容加后缀，绝不静默覆盖（D9）。
+      final savedName = await DataOpQueue.run(
+        'download.save',
+        () => saveDownloadedFile(DataDir.store, '下载', name, tmp),
+      );
       downloadedNotifier.value++;
-      return '${DataDir.displayPath}/下载/$name';
+      // 返回实际落名，界面如实提示（加了后缀也看得见）。
+      return '${DataDir.displayPath}/下载/$savedName';
     } finally {
       // 临时文件用完即删，不占在线缓存 500MB 额度；
       // 删不掉再靠 _trimCache 兜底清理最旧。
