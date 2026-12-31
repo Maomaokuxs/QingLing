@@ -810,6 +810,7 @@ internal class ScanChannel(private val activity: Activity) {
             }
             var sampleRate = 0
             var channels = 0
+            var bitDepth = 0
             var mime = ""
             for (i in 0 until extractor.trackCount) {
                 val f = extractor.getTrackFormat(i)
@@ -822,15 +823,67 @@ internal class ScanChannel(private val activity: Activity) {
                     if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     }
+                    // 位深：优先封装头 bits-per-sample，其次 PCM 编码推导，
+                    // 都拿不到就 0（界面不显示，不编造）。
+                    if (f.containsKey("bits-per-sample")) {
+                        bitDepth = f.getInteger("bits-per-sample")
+                    } else if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        bitDepth = when (f.getInteger(MediaFormat.KEY_PCM_ENCODING)) {
+                            AudioFormat.ENCODING_PCM_8BIT -> 8
+                            AudioFormat.ENCODING_PCM_16BIT -> 16
+                            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+                            AudioFormat.ENCODING_PCM_32BIT -> 32
+                            else -> 0
+                        }
+                    }
                     break
                 }
             }
             extractor.release()
             try { pfd?.close() } catch (_: Exception) {}
+            // 标签里模型没存的几项，详情页逐行展示；读不到给空串。
+            var albumArtist = ""
+            var year = ""
+            var track = ""
+            var genre = ""
+            var composer = ""
+            var disc = ""
+            try {
+                val pfd2 = openAudioFdById(id) ?: openAudioFd(path)
+                if (pfd2 != null) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(pfd2.fileDescriptor)
+                        fun meta(key: Int) =
+                            mmr.extractMetadata(key)?.trim() ?: ""
+                        albumArtist = meta(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                        year = meta(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                        if (year.isEmpty()) {
+                            // DATE 形如 1993-05-14，只取年份部分
+                            year = meta(MediaMetadataRetriever.METADATA_KEY_DATE)
+                                .takeWhile { it.isDigit() }
+                        }
+                        track = meta(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                        genre = meta(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                        composer = meta(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
+                        disc = meta(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                        try { pfd2.close() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) { }
             result.success(mapOf(
                 "sampleRate" to sampleRate,
                 "channels" to channels,
-                "mime" to mime
+                "bitDepth" to bitDepth,
+                "mime" to mime,
+                "albumArtist" to albumArtist,
+                "year" to year,
+                "track" to track,
+                "genre" to genre,
+                "composer" to composer,
+                "disc" to disc
             ))
         } catch (e: Exception) {
             result.error("DETAILS_ERROR", e.message, null)
