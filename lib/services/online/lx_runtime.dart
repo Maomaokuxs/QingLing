@@ -18,9 +18,14 @@ import 'plugin_isolate.dart';
 /// 单次调用超时 [callTimeout]，插件跑在独立 isolate，
 /// 超时硬终止该 isolate 下次重建，同步死循环堵不住应用。
 class LxRuntime {
-  LxRuntime._(this.meta, this._code);
+  LxRuntime._(this.meta, this._code, {this.onUpdateAlert});
 
   final OnlineSourceMeta meta;
+
+  /// 脚本发 updateAlert 时回调（源 id + 更新说明文本），
+  /// 服务层记下来在管理页标记「有更新」，不自动打开/
+  /// 下载，更新渠道由用户自行处理。
+  final void Function(String sourceId, String log)? onUpdateAlert;
   final String _code;
   PluginIsolateRuntime? _runtime;
   Future<void> _chain = Future.value();
@@ -70,9 +75,16 @@ class LxRuntime {
         throw const OnlineException('落雪源没有注册 request 处理，无法导入');
       }
       final inited = map['inited'];
-      return inited is Map
+      final result = inited is Map
           ? Map<String, dynamic>.from(inited)
           : <String, dynamic>{};
+      // 探针期就发了更新提示的，一并带回导入流程记录，
+      // 不等首次解析才在管理页出现。
+      final update = map['updateAlert'];
+      if (update is Map && '${update['log'] ?? ''}'.trim().isNotEmpty) {
+        result['_updateAlertLog'] = '${update['log']}'.trim();
+      }
+      return result;
     } on TimeoutException {
       throw const OnlineException('落雪源初始化超时，无法导入');
     } finally {
@@ -139,13 +151,15 @@ class LxRuntime {
           _initedReady = true;
           final update = decoded['updateAlert'];
           if (update is Map) {
-            // 更新提示只记日志（截断），不弹窗打扰播放；
-            // 脚本的更新渠道由用户自行处理。
-            final log = '${update['log'] ?? ''}';
+            // 更新提示不弹窗打扰播放：记日志并回调服务层，
+            // 管理页标记「有更新」+ 文本查看，不自动打开/
+            // 下载，脚本的更新渠道由用户自行处理。
+            final log = '${update['log'] ?? ''}'.trim();
             AppLog.info(
               'lx updateAlert source=${meta.platform} '
               'log=${log.length > 120 ? log.substring(0, 120) : log}',
             );
+            if (log.isNotEmpty) onUpdateAlert?.call(meta.id, log);
           }
         }
       }
@@ -252,6 +266,9 @@ class LxRuntime {
 
 /// 落雪运行时池：按音源 id 缓存，删音源/停用时失效重建。
 class LxRuntimePool {
+  LxRuntimePool({this.onUpdateAlert});
+
+  final void Function(String sourceId, String log)? onUpdateAlert;
   final _runtimes = <String, LxRuntime>{};
 
   Future<LxRuntime> obtain(
@@ -264,7 +281,7 @@ class LxRuntimePool {
     if (code == null || code.isEmpty) {
       throw OnlineException('落雪源「${meta.platform}」脚本文件不存在');
     }
-    final runtime = LxRuntime._(meta, code);
+    final runtime = LxRuntime._(meta, code, onUpdateAlert: onUpdateAlert);
     _runtimes[meta.id] = runtime;
     return runtime;
   }

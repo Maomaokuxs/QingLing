@@ -169,6 +169,32 @@ void main() {
       expect(sorted.first, 'a');
     });
 
+    test('汇总跨平台合并，带最近失败原因', () {
+      final book = ResolveHealthBook();
+      book.recordOk('a', 'wy', const Duration(seconds: 2));
+      book.recordFail('a', 'tx', '后端 503');
+      book.recordFail('b', 'wy', '不该算进 a');
+      final sum = book.summaryOf('a');
+      expect(sum.ok, 1);
+      expect(sum.fail, 1);
+      expect(sum.successRate, 0.5);
+      expect(sum.lastError, '后端 503');
+      expect(sum.label, '成功率 50%');
+      expect(book.summaryOf('none').label, '暂无调用记录');
+    });
+
+    test('删源清健康、prune 清孤儿，编码往返带失败原因', () {
+      final book = ResolveHealthBook();
+      book.recordFail('a', 'wy', 'x' * 200);
+      book.recordOk('b', 'wy', const Duration(seconds: 1));
+      final restored = ResolveHealthBook()..decode(book.encode());
+      expect(restored.summaryOf('a').lastError.length, 121);
+      restored.removeSource('a');
+      expect(restored.summaryOf('a').hasData, isFalse);
+      restored.pruneTo({'c'});
+      expect(restored.summaryOf('b').hasData, isFalse);
+    });
+
     test('无数据同分时手动顺序兜底', () {
       final book = ResolveHealthBook();
       book.recordOk('c', 'wy', const Duration(seconds: 1));

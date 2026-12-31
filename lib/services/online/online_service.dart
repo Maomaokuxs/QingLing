@@ -104,7 +104,9 @@ class OnlineService {
 
   static final PluginStore _store = PluginStore.instance;
   static final MusicFreeRuntimePool _pool = MusicFreeRuntimePool();
-  static final LxRuntimePool _lxPool = LxRuntimePool();
+  static final LxRuntimePool _lxPool = LxRuntimePool(
+    onUpdateAlert: recordUpdateAlert,
+  );
 
   static ValueNotifier<List<OnlineSourceMeta>> get sourcesNotifier =>
       _store.sources;
@@ -135,6 +137,36 @@ class OnlineService {
   static final ResolveHealthBook _health = ResolveHealthBook();
   static const _healthKey = 'online_resolve_health_v1';
 
+  /// 健康记录版本号：每次记录成败 +1，管理页监听刷新
+  /// 行状态，不用整表重建。
+  static final ValueNotifier<int> healthRevision = ValueNotifier(0);
+
+  /// 脚本更新提示（源 id → 更新说明文本）：管理页标记
+  /// 「有更新」并可查看文本，不自动打开/下载。
+  static final ValueNotifier<Map<String, String>> updateAlerts = ValueNotifier(
+    const {},
+  );
+
+  static void recordUpdateAlert(String sourceId, String log) {
+    final text = log.trim();
+    if (text.isEmpty) return;
+    final clipped = text.length > 2000 ? text.substring(0, 2000) : text;
+    if (updateAlerts.value[sourceId] == clipped) return;
+    updateAlerts.value = {...updateAlerts.value, sourceId: clipped};
+  }
+
+  static String? updateAlertOf(String sourceId) => updateAlerts.value[sourceId];
+
+  /// 某源健康汇总（成功率/最近成败/失败原因），管理页展示。
+  static SourceHealthSummary healthSummaryOf(String sourceId) =>
+      _health.summaryOf(sourceId);
+
+  static void _recordHealth(void Function() record) {
+    record();
+    healthRevision.value++;
+    _saveHealth();
+  }
+
   /// 退出时所在页面（重启恢复口径）：上次停在在线页
   /// 重启直接恢复在线页，停在本地恢复本地；平台/标签
   /// 一并恢复。main 启动已 await 本 load（只读本地
@@ -158,6 +190,8 @@ class OnlineService {
       );
     } catch (_) {}
     await _store.load();
+    // 健康簿与现存源对账，清掉已删源的孤儿记录。
+    _health.pruneTo({for (final m in sources) m.id});
   }
 
   static Future<void> saveLastPageOnline(bool online) async {
@@ -207,6 +241,7 @@ class OnlineService {
       throw const OnlineException('无法识别的音源插件：既不是 MusicFree 插件，也不是落雪源脚本');
     }
     final id = 'src_${DateTime.now().microsecondsSinceEpoch}';
+    String? probeUpdateLog;
     final OnlineSourceMeta meta;
     if (kind == SourceKind.lx) {
       final header = parseLxHeader(code);
@@ -220,6 +255,7 @@ class OnlineService {
         homepage: header.homepage,
       );
       final inited = await LxRuntime.probe(code, probeInfo);
+      probeUpdateLog = inited['_updateAlertLog'] as String?;
       final lxSources = filterLxInitedSources(inited);
       if (lxSources.isEmpty) {
         throw const OnlineException(
@@ -247,6 +283,9 @@ class OnlineService {
     final saved = await _store.save(meta, code);
     _pool.invalidate(saved.id);
     _lxPool.invalidate(saved.id);
+    if (probeUpdateLog != null) {
+      recordUpdateAlert(saved.id, probeUpdateLog);
+    }
     AppLog.info(
       'online source imported kind=${saved.kind.name} '
       'platform=${saved.platform} caps=${saved.capabilities.length}'
@@ -324,6 +363,11 @@ class OnlineService {
     _pool.invalidate(id);
     _lxPool.invalidate(id);
     await _store.delete(id);
+    // 健康记录与更新提示一并清，不留孤儿键。
+    _recordHealth(() => _health.removeSource(id));
+    if (updateAlerts.value.containsKey(id)) {
+      updateAlerts.value = {...updateAlerts.value}..remove(id);
+    }
   }
 
   static Future<void> setUserVariableValues(
@@ -351,8 +395,24 @@ class OnlineService {
     if (meta.isLx) {
       throw OnlineException('落雪源「${meta.platform}」只负责播放解析，没有曲库功能');
     }
-    final runtime = await _pool.obtain(meta, () => _store.readCode(meta.id));
-    return runtime.call(method, args);
+    // 曲库调用统一记健康（加载失败/调用失败都算），
+    // 与落雪竞速记录同一本簿，管理页状态才完整。
+    final watch = Stopwatch()..start();
+    try {
+      final runtime = await _pool.obtain(meta, () => _store.readCode(meta.id));
+      final result = await runtime.call(method, args);
+      _recordHealth(() => _health.recordOk(meta.id, 'library', watch.elapsed));
+      return result;
+    } catch (e) {
+      _recordHealth(
+        () => _health.recordFail(
+          meta.id,
+          'library',
+          e is OnlineException ? e.message : '$e',
+        ),
+      );
+      rethrow;
+    }
   }
 
   static List<Map<String, dynamic>> _mapList(Object? raw) => [
@@ -977,15 +1037,23 @@ class OnlineService {
           final meta = candidates[e.index];
           if (e.kind == 'launch') launchElapsed[e.index] = e.elapsed;
           if (e.kind == 'win') {
-            _health.recordOk(
-              meta.id,
-              lxPlatform,
-              e.elapsed - (launchElapsed[e.index] ?? Duration.zero),
+            _recordHealth(
+              () => _health.recordOk(
+                meta.id,
+                lxPlatform,
+                e.elapsed - (launchElapsed[e.index] ?? Duration.zero),
+              ),
             );
-            _saveHealth();
           } else if (e.kind == 'fail' || e.kind == 'soft_timeout') {
-            _health.recordFail(meta.id, lxPlatform);
-            _saveHealth();
+            _recordHealth(
+              () => _health.recordFail(
+                meta.id,
+                lxPlatform,
+                e.error is OnlineException
+                    ? (e.error! as OnlineException).message
+                    : e.error?.toString(),
+              ),
+            );
           }
           AppLog.event(
             'online',

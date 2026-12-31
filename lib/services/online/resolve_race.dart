@@ -148,13 +148,25 @@ Future<RaceWin<T>> hedgedRace<T>(
 
 /// 单个源在单个平台上的健康记录。
 class SourceHealth {
-  SourceHealth({this.ok = 0, this.fail = 0, this.emaMs, this.lastOkAtMs = 0});
+  SourceHealth({
+    this.ok = 0,
+    this.fail = 0,
+    this.emaMs,
+    this.lastOkAtMs = 0,
+    this.lastFailAtMs = 0,
+    this.lastError = '',
+  });
   int ok;
   int fail;
 
   /// 成功耗时指数滑动平均（毫秒），无成功记录为 null。
   double? emaMs;
   int lastOkAtMs;
+
+  /// 最近一次失败时间与原因（截断后的插件原话，
+  /// 管理页详情展示用；不记链接与歌曲）。
+  int lastFailAtMs;
+  String lastError;
 
   double get successRate {
     final total = ok + fail;
@@ -176,6 +188,8 @@ class SourceHealth {
     'fail': fail,
     'emaMs': emaMs,
     'lastOkAtMs': lastOkAtMs,
+    'lastFailAtMs': lastFailAtMs,
+    'lastError': lastError,
   };
 
   factory SourceHealth.fromJson(Map<dynamic, dynamic> json) => SourceHealth(
@@ -183,6 +197,8 @@ class SourceHealth {
     fail: (json['fail'] as num?)?.toInt() ?? 0,
     emaMs: (json['emaMs'] as num?)?.toDouble(),
     lastOkAtMs: (json['lastOkAtMs'] as num?)?.toInt() ?? 0,
+    lastFailAtMs: (json['lastFailAtMs'] as num?)?.toInt() ?? 0,
+    lastError: json['lastError'] is String ? json['lastError'] as String : '',
   );
 }
 
@@ -206,8 +222,55 @@ class ResolveHealthBook {
     h.lastOkAtMs = DateTime.now().millisecondsSinceEpoch;
   }
 
-  void recordFail(String sourceId, String platform) {
-    of(sourceId, platform).fail++;
+  void recordFail(String sourceId, String platform, [String? error]) {
+    final h = of(sourceId, platform);
+    h.fail++;
+    h.lastFailAtMs = DateTime.now().millisecondsSinceEpoch;
+    final detail = (error ?? '').trim();
+    if (detail.isNotEmpty) {
+      h.lastError = detail.length > 120
+          ? '${detail.substring(0, 120)}…'
+          : detail;
+    }
+  }
+
+  /// 某源全部平台记录的汇总（管理页行状态/详情用）。
+  SourceHealthSummary summaryOf(String sourceId) {
+    var ok = 0, fail = 0, lastOk = 0, lastFail = 0;
+    double? ema;
+    var lastError = '';
+    for (final e in _map.entries) {
+      if (!e.key.startsWith('$sourceId|')) continue;
+      final h = e.value;
+      ok += h.ok;
+      fail += h.fail;
+      if (h.lastOkAtMs > lastOk) lastOk = h.lastOkAtMs;
+      if (h.lastFailAtMs >= lastFail && h.lastError.isNotEmpty) {
+        lastError = h.lastError;
+      }
+      if (h.lastFailAtMs > lastFail) lastFail = h.lastFailAtMs;
+      if (h.emaMs != null) {
+        ema = ema == null ? h.emaMs : (ema + h.emaMs!) / 2;
+      }
+    }
+    return SourceHealthSummary(
+      ok: ok,
+      fail: fail,
+      emaMs: ema,
+      lastOkAtMs: lastOk,
+      lastFailAtMs: lastFail,
+      lastError: lastError,
+    );
+  }
+
+  /// 删源/同名替换后清掉该源的健康记录，不留孤儿键。
+  void removeSource(String sourceId) {
+    _map.removeWhere((key, _) => key.startsWith('$sourceId|'));
+  }
+
+  /// 只保留现存源的记录（启动加载后对账清孤儿）。
+  void pruneTo(Set<String> sourceIds) {
+    _map.removeWhere((key, _) => !sourceIds.contains(key.split('|').first));
   }
 
   /// 按健康分降序排候选；同分保持原顺序（稳定）。
@@ -275,5 +338,34 @@ class ResolveHealthBook {
     } catch (_) {
       _map.clear();
     }
+  }
+}
+
+/// 单个源的健康汇总（跨平台合并，界面展示口径）。
+class SourceHealthSummary {
+  const SourceHealthSummary({
+    this.ok = 0,
+    this.fail = 0,
+    this.emaMs,
+    this.lastOkAtMs = 0,
+    this.lastFailAtMs = 0,
+    this.lastError = '',
+  });
+  final int ok;
+  final int fail;
+  final double? emaMs;
+  final int lastOkAtMs;
+  final int lastFailAtMs;
+  final String lastError;
+
+  bool get hasData => ok + fail > 0;
+  double get successRate => hasData ? ok / (ok + fail) : 0;
+
+  /// 行状态短文案：无记录/成功率/最近全失败。
+  String get label {
+    if (!hasData) return '暂无调用记录';
+    final rate = '${(successRate * 100).round()}%';
+    if (ok == 0) return '最近调用全失败';
+    return '成功率 $rate';
   }
 }

@@ -1896,77 +1896,120 @@ class SourceManageBody extends StatelessWidget {
                       compact: true,
                     )
                   else
-                    ReorderableListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      buildDefaultDragHandles: false,
-                      itemCount: sources.length,
-                      proxyDecorator: (child, index, animation) =>
-                          qReorderProxyDecorator(
-                            context,
-                            child,
-                            index,
-                            animation,
-                          ),
-                      onReorderItem: (oldIndex, newIndex) =>
-                          OnlineService.reorderSource(oldIndex, newIndex),
-                      itemBuilder: (context, si) {
-                        final meta = sources[si];
-                        // 无手柄：长按行任意位置拖动排序。
-                        // key 必须在列表直接子项上，否则构建异常整块灰盒。
-                        return ReorderableDelayedDragStartListener(
-                          key: ValueKey('source-${meta.id}'),
-                          index: si,
-                          child: QRow(
-                            leading: const QIconTile(QIcons.sourcePlugin),
-                            title: meta.platform,
-                            subtitle: [
-                              '手动顺序 ${si + 1}',
-                              meta.kind.label,
-                              if (meta.version.isNotEmpty) 'v${meta.version}',
-                              if (meta.author.isNotEmpty) meta.author,
-                              if (meta.isLx && meta.lxSources.isNotEmpty)
-                                '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
-                              if (!meta.enabled) '已停用',
-                            ].join(' · '),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (meta.userVariables.isNotEmpty)
-                                  IconButton(
-                                    icon: const Icon(QIcons.settings, size: 20),
-                                    tooltip: '插件设置',
-                                    onPressed: () =>
-                                        _editVariables(context, meta),
+                    ValueListenableBuilder<int>(
+                      valueListenable: OnlineService.healthRevision,
+                      builder: (context, _, _) =>
+                          ValueListenableBuilder<Map<String, String>>(
+                            valueListenable: OnlineService.updateAlerts,
+                            builder: (context, _, _) => ReorderableListView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              buildDefaultDragHandles: false,
+                              itemCount: sources.length,
+                              proxyDecorator: (child, index, animation) =>
+                                  qReorderProxyDecorator(
+                                    context,
+                                    child,
+                                    index,
+                                    animation,
                                   ),
-                                QSwitch(
-                                  value: meta.enabled,
-                                  onChanged: (v) =>
-                                      OnlineService.setEnabled(meta.id, v),
-                                ),
-                                IconButton(
-                                  icon: const Icon(QIcons.delete, size: 20),
-                                  tooltip: '删除音源插件',
-                                  onPressed: () async {
-                                    final ok = await qConfirm(
+                              onReorderItem: (oldIndex, newIndex) =>
+                                  OnlineService.reorderSource(
+                                    oldIndex,
+                                    newIndex,
+                                  ),
+                              itemBuilder: (context, si) {
+                                final meta = sources[si];
+                                // 无手柄：长按行任意位置拖动排序。
+                                // key 必须在列表直接子项上，否则构建异常整块灰盒。
+                                final health = OnlineService.healthSummaryOf(
+                                  meta.id,
+                                );
+                                final hasUpdate =
+                                    OnlineService.updateAlertOf(meta.id) !=
+                                    null;
+                                return ReorderableDelayedDragStartListener(
+                                  key: ValueKey('source-${meta.id}'),
+                                  index: si,
+                                  child: QRow(
+                                    leading: const QIconTile(
+                                      QIcons.sourcePlugin,
+                                    ),
+                                    title: meta.platform,
+                                    onTap: () => Navigator.push(
                                       context,
-                                      title: '删除音源插件',
-                                      content:
-                                          '删除「${meta.platform}」？歌单与收藏里的'
-                                          '在线歌曲会保留，但没有音源时无法播放。',
-                                      confirm: '删除',
-                                      danger: true,
-                                    );
-                                    if (ok) {
-                                      await OnlineService.deleteSource(meta.id);
-                                    }
-                                  },
-                                ),
-                              ],
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => _SourceDetailPage(
+                                          meta: meta,
+                                          onEditVariables: () =>
+                                              _editVariables(context, meta),
+                                        ),
+                                      ),
+                                    ),
+                                    subtitle: [
+                                      '手动顺序 ${si + 1}',
+                                      meta.kind.label,
+                                      if (meta.version.isNotEmpty)
+                                        'v${meta.version}',
+                                      if (meta.author.isNotEmpty) meta.author,
+                                      if (meta.isLx &&
+                                          meta.lxSources.isNotEmpty)
+                                        '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
+                                      health.label,
+                                      if (hasUpdate) '有更新',
+                                      if (!meta.enabled) '已停用',
+                                    ].join(' · '),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (meta.userVariables.isNotEmpty)
+                                          IconButton(
+                                            icon: const Icon(
+                                              QIcons.settings,
+                                              size: 20,
+                                            ),
+                                            tooltip: '插件设置',
+                                            onPressed: () =>
+                                                _editVariables(context, meta),
+                                          ),
+                                        QSwitch(
+                                          value: meta.enabled,
+                                          onChanged: (v) =>
+                                              OnlineService.setEnabled(
+                                                meta.id,
+                                                v,
+                                              ),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(
+                                            QIcons.delete,
+                                            size: 20,
+                                          ),
+                                          tooltip: '删除音源插件',
+                                          onPressed: () async {
+                                            final ok = await qConfirm(
+                                              context,
+                                              title: '删除音源插件',
+                                              content:
+                                                  '删除「${meta.platform}」？歌单与收藏里的'
+                                                  '在线歌曲会保留，但没有音源时无法播放。',
+                                              confirm: '删除',
+                                              danger: true,
+                                            );
+                                            if (ok) {
+                                              await OnlineService.deleteSource(
+                                                meta.id,
+                                              );
+                                            }
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
-                        );
-                      },
                     ),
                 ],
               ),
@@ -1992,6 +2035,114 @@ class SourceManageBody extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// 插件详情：健康状态、最近失败原因、更新提示文本、
+/// 元数据（描述/主页只展示文本，不自动打开链接）、
+/// 变量设置入口（与列表行齿轮同一逻辑）。
+class _SourceDetailPage extends StatelessWidget {
+  const _SourceDetailPage({required this.meta, required this.onEditVariables});
+
+  final OnlineSourceMeta meta;
+  final VoidCallback onEditVariables;
+
+  static String _timeText(int ms) {
+    if (ms <= 0) return '无记录';
+    final t = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${t.month}月${t.day}日 ${two(t.hour)}:${two(t.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return QPage(
+      title: meta.platform,
+      child: ValueListenableBuilder<int>(
+        valueListenable: OnlineService.healthRevision,
+        builder: (context, _, _) => ValueListenableBuilder<Map<String, String>>(
+          valueListenable: OnlineService.updateAlerts,
+          builder: (context, _, _) {
+            final health = OnlineService.healthSummaryOf(meta.id);
+            final updateLog = OnlineService.updateAlertOf(meta.id);
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                QCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const QSection('状态'),
+                      QRow(
+                        title: health.label,
+                        subtitle: health.hasData
+                            ? '成功 ${health.ok} 次 · 失败 ${health.fail} 次'
+                                  '${health.emaMs == null ? '' : ' · 平均耗时 ${(health.emaMs! / 1000).toStringAsFixed(1)} 秒'}'
+                            : '调用过后这里会显示成功率与速度',
+                      ),
+                      QRow(
+                        title: '最近成功',
+                        subtitle: _timeText(health.lastOkAtMs),
+                      ),
+                      QRow(
+                        title: '最近失败',
+                        subtitle: health.lastFailAtMs <= 0
+                            ? '无记录'
+                            : '${_timeText(health.lastFailAtMs)}'
+                                  '${health.lastError.isEmpty ? '' : '\n${health.lastError}'}',
+                      ),
+                      if (updateLog != null)
+                        QRow(title: '有更新', subtitle: updateLog),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                QCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const QSection('插件信息'),
+                      QRow(
+                        title: '类型',
+                        subtitle: [
+                          meta.kind.label,
+                          if (meta.version.isNotEmpty) 'v${meta.version}',
+                          if (meta.author.isNotEmpty) meta.author,
+                          if (!meta.enabled) '已停用',
+                        ].join(' · '),
+                      ),
+                      if (meta.description.isNotEmpty)
+                        QRow(title: '描述', subtitle: meta.description),
+                      if (meta.srcUrl.isNotEmpty)
+                        QRow(title: '主页', subtitle: meta.srcUrl),
+                      if (meta.isLx && meta.lxSources.isNotEmpty)
+                        QRow(
+                          title: '支持平台',
+                          subtitle: meta.lxSources.entries
+                              .map(
+                                (e) =>
+                                    '${lxPlatformLabels[e.key] ?? e.key}'
+                                    '${e.value.isEmpty ? '' : '（${e.value.join('/')}）'}',
+                              )
+                              .join('、'),
+                        ),
+                      if (meta.userVariables.isNotEmpty)
+                        QRow(
+                          leading: const QIconTile(QIcons.settings),
+                          title: '插件设置',
+                          subtitle: '填写插件声明的变量',
+                          trailing: const QChevron(),
+                          onTap: onEditVariables,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }
