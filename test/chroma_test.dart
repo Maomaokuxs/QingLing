@@ -65,19 +65,19 @@ void main() {
       expect(sizes, [1, 2]);
     });
 
-    test('missing fingerprint merges into main cluster', () {
+    test('missing fingerprint isolated, not merged into main (M5)', () {
       final s1 = _song('/a.flac');
       final s2 = _song('/b.flac'); // 无指纹
       final clusters = SimilarityService.clusterByChroma(
           [s1, s2], {'/a.flac': _fullVec((s, i) => 1.0)});
-      expect(clusters.length, 1);
-      expect(clusters.first.length, 2);
+      expect(clusters.length, 2);
+      expect(clusters.every((c) => c.length == 1), isTrue);
     });
 
-    test('all missing -> single cluster (no subdivision)', () {
+    test('all missing -> each isolated (M5)', () {
       final songs = [_song('/a.flac'), _song('/b.flac')];
       final clusters = SimilarityService.clusterByChroma(songs, {});
-      expect(clusters.length, 1);
+      expect(clusters.length, 2);
     });
   });
 
