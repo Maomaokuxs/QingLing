@@ -10,12 +10,30 @@ import 'service_error_text.dart';
 /// [automatic] 为启动自动提醒时走节流：只有真有新版本才弹，
 /// 同版本热修复不自动弹；同一远程版本每天最多弹一次，
 /// 累计点「稍后」或关闭 3 次后该版本不再自动弹（手动检查不受影响）。
+bool _updatePromptOpen = false;
+bool _updateDownloading = false;
+
 Future<void> showUpdatePrompt(
   BuildContext context,
   UpdateInfo info, {
   bool automatic = false,
 }) async {
   if (automatic && info.isHotfix) return;
+  // 自动与手动检查撞在一起只弹一个，不叠两层提示。
+  if (_updatePromptOpen) return;
+  _updatePromptOpen = true;
+  try {
+    await _showUpdatePromptInner(context, info, automatic: automatic);
+  } finally {
+    _updatePromptOpen = false;
+  }
+}
+
+Future<void> _showUpdatePromptInner(
+  BuildContext context,
+  UpdateInfo info, {
+  bool automatic = false,
+}) async {
   // 更新日志优先读 changelog.json（GitHub 失败切 Gitee 镜像），
   // 拉不到回退 Release 说明。
   var notes = info.notes;
@@ -118,6 +136,19 @@ Future<void> downloadAndInstallUpdate(
   BuildContext context,
   UpdateInfo info,
 ) async {
+  if (_updateDownloading) return;
+  _updateDownloading = true;
+  try {
+    await _downloadAndInstallInner(context, info);
+  } finally {
+    _updateDownloading = false;
+  }
+}
+
+Future<void> _downloadAndInstallInner(
+  BuildContext context,
+  UpdateInfo info,
+) async {
   final sha = await UpdateService.fetchExpectedSha256(info);
   if (!context.mounted) return;
   if (sha.missing) {
@@ -145,7 +176,10 @@ Future<void> downloadAndInstallUpdate(
 
   Future<String> tryDownload(String url, {bool viaProxy = false}) =>
       UpdateService.downloadApk(url, (received, total) {
-        if (total > 0) progressNotifier.value = received / total;
+        if (total > 0) {
+          final v = received / total;
+          progressNotifier.value = v.isFinite ? v.clamp(0.0, 1.0) : 0;
+        }
       }, viaProxy: viaProxy);
   // 主源失败切镜像源；两源都失败（同走 TUN）再探活本地代理经代理重试。
   final downloadFuture =
@@ -177,51 +211,67 @@ Future<void> downloadAndInstallUpdate(
         return null;
       });
 
+  // 完成回调只挂一次（不在 builder 里重复挂）：下载结束
+  // 只关本弹窗一次，取消后迟到完成不再误关下层。
+  BuildContext? dialogContext;
+  downloadFuture.then((p) {
+    final c = dialogContext;
+    if (dialogOpen && c != null && c.mounted) {
+      dialogOpen = false;
+      Navigator.pop(c, p);
+    }
+  });
   final path = await showDialog<String?>(
     context: context,
     barrierDismissible: false,
     builder: (c) {
+      dialogContext = c;
       dialogOpen = true;
-      // 下载完成（成功或失败）即关掉本弹窗，带回结果
-      downloadFuture.then((p) {
-        if (dialogOpen && c.mounted) {
-          dialogOpen = false;
-          Navigator.pop(c, p);
-        }
-      });
-      return QDialog(
-        title: Text('正在下载 ${info.version}'),
-        content: ValueListenableBuilder<double>(
-          valueListenable: progressNotifier,
-          builder: (c2, p, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              QProgress(value: totalKnown ? p : null),
-              const SizedBox(height: 8),
-              Text(
-                totalKnown ? '已下载 ${(p * 100).toStringAsFixed(0)}%' : '正在下载…',
-                style: const TextStyle(fontSize: 12),
-              ),
-            ],
+      // 返回键不关下载弹窗：误关会被当成下载失败，
+      // 完成回调还会再关一层。取消只走取消按钮。
+      return PopScope(
+        canPop: false,
+        child: QDialog(
+          title: Text('正在下载 ${info.version}'),
+          content: ValueListenableBuilder<double>(
+            valueListenable: progressNotifier,
+            builder: (c2, p, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                QProgress(value: totalKnown ? p.clamp(0.0, 1.0) : null),
+                const SizedBox(height: 8),
+                Text(
+                  totalKnown
+                      ? '已下载 ${(p.clamp(0.0, 1.0) * 100).toStringAsFixed(0)}%'
+                      : '正在下载…',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            QButton(
+              label: '取消',
+              secondary: true,
+              onTap: () {
+                if (cancelled || !dialogOpen) return;
+                cancelled = true;
+                dialogOpen = false;
+                UpdateService.cancelDownload();
+                Navigator.pop(c, null);
+              },
+            ),
+          ],
         ),
-        actions: [
-          QButton(
-            label: '取消',
-            secondary: true,
-            onTap: () {
-              cancelled = true;
-              dialogOpen = false;
-              UpdateService.cancelDownload();
-              Navigator.pop(c, null);
-            },
-          ),
-        ],
       );
     },
   );
-  progressNotifier.dispose();
+  // 退出动画结束后再释放，避免动画期监听已释放对象。
+  Future<void>.delayed(
+    const Duration(milliseconds: 350),
+    progressNotifier.dispose,
+  );
   if (!context.mounted) return;
   if (path == null) {
     if (cancelled) {
@@ -234,15 +284,19 @@ Future<void> downloadAndInstallUpdate(
     }
     return;
   }
-  final okSha = await UpdateService.verifyApkSha256(path, expected);
-  if (!context.mounted) return;
-  if (!okSha) {
-    qSnack(context, '校验不通过，安装包可能损坏，请重新下载');
-    return;
-  }
-  final installed = await UpdateService.installApk(path);
-  if (!context.mounted) return;
-  if (!installed) {
-    qSnack(context, '无法调起安装，请检查存储权限');
+  try {
+    final okSha = await UpdateService.verifyApkSha256(path, expected);
+    if (!context.mounted) return;
+    if (!okSha) {
+      qSnack(context, '校验不通过，安装包可能损坏，请重新下载');
+      return;
+    }
+    final installed = await UpdateService.installApk(path);
+    if (!context.mounted) return;
+    if (!installed) {
+      qSnack(context, '无法调起安装，请检查存储权限');
+    }
+  } catch (_) {
+    if (context.mounted) qSnack(context, '校验或调起安装失败，请重试');
   }
 }
