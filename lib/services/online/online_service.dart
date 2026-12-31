@@ -1210,7 +1210,12 @@ class OnlineService {
   }) async {
     var current = uri;
     for (var hop = 0; ; hop++) {
-      if (!allowLoopbackForTest &&
+      // 测试放行只窄到回环地址：其余私网与非法地址
+      // 照常拦截，重定向每一跳都重查。
+      final loopbackOk = allowLoopbackForTest &&
+          (current.scheme == 'http' || current.scheme == 'https') &&
+          PluginHost.isLoopbackHost(current.host);
+      if (!loopbackOk &&
           PluginHost.validateDirectUrl(current.toString()) == null) {
         AppLog.warn('online direct blocked $kind host=${current.host}');
         throw const OnlineException('直链地址不正确或指向本地网络，已拦截');
@@ -1560,7 +1565,7 @@ class OnlineService {
 
   /// 图片魔数校验：截断/坏图/HTML 错误页不进缓存（M24）。
   static bool isValidCoverImage(Uint8List b) {
-    if (b.length < 12) return false;
+    if (b.length < 12 || b.length > maxCoverBytes) return false;
     bool starts(List<int> magic, [int offset = 0]) {
       for (var i = 0; i < magic.length; i++) {
         if (b[offset + i] != magic[i]) return false;
@@ -1706,8 +1711,14 @@ class OnlineService {
     final name = sha1.convert(utf8.encode(url)).toString();
     final file = File('${coverDir.path}/$name.img');
     if (await file.exists()) {
-      final bytes = await file.readAsBytes();
-      if (isValidCoverImage(bytes)) return bytes;
+      // 磁盘旧缓存先查大小再读：超上限不整图读进内存，
+      // 删掉走重新下载（下载侧同样封顶）。
+      if (await file.length() > maxCoverBytes) {
+        await file.delete().catchError((_) => file);
+      } else {
+        final bytes = await file.readAsBytes();
+        if (isValidCoverImage(bytes)) return bytes;
+      }
       // 坏图/截断图缓存删除后重新下载（M24）
       await file.delete().catchError((_) => file);
     }

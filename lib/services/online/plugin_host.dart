@@ -378,6 +378,31 @@ class PluginHost {
   /// 0x7f000001、八进制段）、IPv6（含 ::ffff: 映射与
   /// 64:ff9b:: 内嵌 v4）。解析不了的数字形态按私网拦，
   /// 宁可误拦插件怪地址，不放行内网。
+  /// 回环判定（测试放行窄化用）：只认 localhost 及其子域、
+  /// 127.0.0.0/8 全形态（含 inet_aton 缩写）与 ::1
+  /// （含 ::ffff:127.x 映射），其余私网一律不算回环。
+  static bool isLoopbackHost(String host) {
+    var h = host.trim().toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) {
+      h = h.substring(1, h.length - 1);
+    }
+    if (h.endsWith('.')) h = h.substring(0, h.length - 1);
+    if (h == 'localhost' || h.endsWith('.localhost')) return true;
+    final addr = InternetAddress.tryParse(h);
+    if (addr != null) {
+      final raw = addr.rawAddress;
+      if (raw.length == 4) return raw[0] == 127;
+      if (raw.length != 16) return false;
+      if (raw.take(15).every((b) => b == 0) && raw[15] == 1) return true;
+      final mapped = raw.take(10).every((b) => b == 0) &&
+          raw[10] == 0xff &&
+          raw[11] == 0xff;
+      return mapped && raw[12] == 127;
+    }
+    final v4 = _parseAtonV4(h);
+    return v4 != null && v4[0] == 127;
+  }
+
   static bool isPrivateHost(String host) {
     var h = host.trim().toLowerCase();
     if (h.startsWith('[') && h.endsWith(']')) {
