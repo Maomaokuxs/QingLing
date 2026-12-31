@@ -5222,9 +5222,8 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                               ],
                             ),
                           ),
-                          // 睡眠定时与收藏：进度条上方左右对称，落在
-                          // 左右四分位（约与上一首/下一首对齐），裸图标
-                          // 不带圆底；进歌词页
+                          // 睡眠定时/收藏/加入歌单：进度条上方横向
+                          // 三等分，裸图标不带圆底；进歌词页
                           // 一起淡出隐藏，高度保留防布局跳变。
                           SizedBox(
                             height: 38,
@@ -5344,6 +5343,37 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                               ),
                                             );
                                           },
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Center(
+                                        child: Semantics(
+                                          button: true,
+                                          label: '加入歌单',
+                                          child: GestureDetector(
+                                            behavior:
+                                                HitTestBehavior.opaque,
+                                            onTap: () =>
+                                                showAddToPlaylistSheet(
+                                                  context,
+                                                  song,
+                                                ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 4,
+                                                  ),
+                                              child: QPress(
+                                                child: Icon(
+                                                  QIcons.playlist,
+                                                  size: 26,
+                                                  color: t.muted,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
