@@ -147,7 +147,22 @@ object DataDir {
 
     fun readText(ctx: Context, root: Root, sub: String, name: String): String? {
         return try {
-            openInput(ctx, root, sub, name)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            // 文本文件（清单/备份元数据）设 32MB 上限流式读：
+            // 整文件 readBytes 遇到异常大文件直接 OOM。
+            openInput(ctx, root, sub, name)?.use { input ->
+                val limit = 32 * 1024 * 1024
+                val buf = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var n: Int
+                while (input.read(buf).also { n = it } != -1) {
+                    if (out.size() + n > limit) {
+                        Log.w(TAG, "datadir readText $sub/$name too large")
+                        return null
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } catch (e: Exception) {
             Log.w(TAG, "datadir readText $sub/$name: ${e.message}")
             null
@@ -342,7 +357,14 @@ object DataDir {
                     val uri = ctx.contentResolver.insert(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
                     ) ?: return null
-                    val out = ctx.contentResolver.openOutputStream(uri) ?: return null
+                    val out = ctx.contentResolver.openOutputStream(uri)
+                    if (out == null) {
+                        // 打开失败要删掉刚 insert 的 pending 记录，
+                        // 否则留一条永远 pending 的残文件。
+                        try { ctx.contentResolver.delete(uri, null, null) }
+                        catch (_: Exception) {}
+                        return null
+                    }
                     // 写完清 IS_PENDING：包一层，close 时更新
                     val stream = PendingOutputStream(out) {
                         try {
@@ -373,7 +395,12 @@ object DataDir {
                     ctx.contentResolver, subUri, mimeFor(name), name
                 ) ?: return null
                 val out = ctx.contentResolver.openOutputStream(created, "wt")
-                    ?: return null
+                if (out == null) {
+                    try {
+                        DocumentsContract.deleteDocument(ctx.contentResolver, created)
+                    } catch (_: Exception) {}
+                    return null
+                }
                 Opened(out, created, safDisplayName(ctx, created) ?: name)
             }
         }
@@ -405,10 +432,15 @@ object DataDir {
         private val inner: OutputStream,
         private val onClose: () -> Unit
     ) : OutputStream() {
+        private var closed = false
         override fun write(b: Int) = inner.write(b)
         override fun write(b: ByteArray, off: Int, len: Int) = inner.write(b, off, len)
         override fun flush() = inner.flush()
         override fun close() {
+            // 防重复 close：onClose（清 IS_PENDING）只跑一次，
+            // 重复清无害但重复关底层流在部分 provider 上抛错。
+            if (closed) return
+            closed = true
             try {
                 inner.close()
             } finally {
