@@ -1,7 +1,12 @@
+import 'dart:convert';
+
 import 'online_models.dart';
+import 'plugin_host.dart';
 
 /// 聚合搜索去重：同歌名+歌手+时长容差合成一条，
-/// 版本词不同不合并；保留多平台来源供播放兜底。
+/// 版本词不同不合并；保留多来源供播放兜底。
+/// 备选数量封顶、字段校验、来源标识形态校验，
+/// 防伪造条目冒充其它来源混进备选。
 class AggregatedSong {
   const AggregatedSong(this.primary, this.alternatives);
   final OnlineSong primary;
@@ -60,13 +65,31 @@ bool sameAggregatedSong(OnlineSong a, OnlineSong b) {
 
 /// 输入按相关度已排序（各平台结果交错合并后传入），
 /// 输出保持首次出现顺序，重复项收进 alternatives。
+const maxAlternatives = 8;
+const _maxAggregateInput = 500;
+
+bool _isValidSourceId(String id) =>
+    id.isNotEmpty &&
+    id.length <= 128 &&
+    RegExp(r'^[A-Za-z0-9_.:-]+$').hasMatch(id);
+
+bool _isValidOnlineId(String id) =>
+    id.isNotEmpty &&
+    id.length <= 512 &&
+    !id.codeUnits.any((u) => u < 0x20 || u == 0x7f);
+
 List<AggregatedSong> aggregateSongs(List<OnlineSong> songs) {
   final groups = <List<OnlineSong>>[];
-  for (final s in songs) {
+  for (final s in songs.take(_maxAggregateInput)) {
+    if (!_isValidSourceId(s.sourceId) || !_isValidOnlineId(s.onlineId)) {
+      continue;
+    }
     var placed = false;
     for (final g in groups) {
       if (sameAggregatedSong(g.first, s)) {
-        if (!g.any((e) => e.path == s.path)) g.add(s);
+        if (g.length <= maxAlternatives && !g.any((e) => e.path == s.path)) {
+          g.add(s);
+        }
         placed = true;
         break;
       }
@@ -81,10 +104,10 @@ List<AggregatedSong> aggregateSongs(List<OnlineSong> songs) {
 List<OnlineSong> interleaveSongs(List<List<OnlineSong>> perPlatform) {
   final out = <OnlineSong>[];
   var i = 0;
-  while (true) {
+  while (out.length < _maxAggregateInput) {
     var any = false;
-    for (final list in perPlatform) {
-      if (i < list.length) {
+    for (final list in perPlatform.take(32)) {
+      if (i < list.length && out.length < _maxAggregateInput) {
         out.add(list[i]);
         any = true;
       }
@@ -99,14 +122,29 @@ List<OnlineSong> interleaveSongs(List<List<OnlineSong>> perPlatform) {
 /// 解析失败仍能换来源（rawJson 随 SongFile 保存）。
 OnlineSong withAlternatives(AggregatedSong agg) {
   final p = agg.primary;
-  // 主来源没封面时借同组其他来源的封面，列表不空白。
-  final cover = (p.artworkUrl != null && p.artworkUrl!.isNotEmpty)
-      ? p.artworkUrl
-      : agg.alternatives
-            .map((a) => a.artworkUrl)
-            .firstWhere((u) => u != null && u.isNotEmpty, orElse: () => null);
-  if (agg.alternatives.isEmpty) {
-    if (cover == p.artworkUrl) return p;
+  // 主条目自带的 __alternatives 不认（可能被伪造），
+  // 只写聚合层校验过的备选。
+  final cleanRaw = Map<String, dynamic>.from(p.raw)..remove('__alternatives');
+  final seen = <String>{p.path};
+  final alternatives = <OnlineSong>[];
+  for (final a in agg.alternatives) {
+    if (alternatives.length >= maxAlternatives) break;
+    if (!_isValidSourceId(a.sourceId) || !_isValidOnlineId(a.onlineId)) {
+      continue;
+    }
+    if (!seen.add(a.path)) continue;
+    alternatives.add(a);
+  }
+  // 主来源没封面时借同组其他来源的封面，列表不空白；
+  // 封面过直链校验，私网/怪形态不用。
+  String? validCover(String? u) =>
+      u == null ? null : PluginHost.validateDirectUrl(u);
+  final cover =
+      validCover(p.artworkUrl) ??
+      alternatives
+          .map((a) => validCover(a.artworkUrl))
+          .firstWhere((u) => u != null, orElse: () => null);
+  if (alternatives.isEmpty) {
     return OnlineSong(
       sourceId: p.sourceId,
       sourceName: p.sourceName,
@@ -116,7 +154,7 @@ OnlineSong withAlternatives(AggregatedSong agg) {
       album: p.album,
       artworkUrl: cover,
       durationMs: p.durationMs,
-      raw: {...p.raw, 'artwork': cover ?? '', 'img': cover ?? ''},
+      raw: {...cleanRaw, 'artwork': cover ?? '', 'img': cover ?? ''},
     );
   }
   return OnlineSong(
@@ -129,11 +167,11 @@ OnlineSong withAlternatives(AggregatedSong agg) {
     artworkUrl: cover,
     durationMs: p.durationMs,
     raw: {
-      ...p.raw,
+      ...cleanRaw,
       'artwork': cover ?? '',
       'img': cover ?? '',
       '__alternatives': [
-        for (final a in agg.alternatives)
+        for (final a in alternatives)
           {
             'sourceId': a.sourceId,
             'sourceName': a.sourceName,
@@ -141,33 +179,80 @@ OnlineSong withAlternatives(AggregatedSong agg) {
             'title': a.title,
             'artist': a.artist,
             'album': a.album,
-            'artworkUrl': a.artworkUrl,
+            'artworkUrl': validCover(a.artworkUrl),
             'durationMs': a.durationMs,
-            'raw': a.raw,
+            'raw': Map<String, dynamic>.from(a.raw)..remove('__alternatives'),
           },
       ],
     },
   );
 }
 
-List<OnlineSong> alternativesOf(OnlineSong song) {
+/// 读回备选：逐字段校验、数量封顶、去重、排除与
+/// 主条目相同者；[allowedSourceIds] 给定时只认
+/// 现存来源，防旧快照/伪造条目冒充已删来源。
+List<OnlineSong> alternativesOf(
+  OnlineSong song, {
+  Set<String>? allowedSourceIds,
+}) {
   final raw = song.raw['__alternatives'];
   if (raw is! List) return const [];
-  return [
-    for (final e in raw)
-      if (e is Map && e['sourceId'] is String && e['onlineId'] is String)
-        OnlineSong(
-          sourceId: e['sourceId'] as String,
-          sourceName: '${e['sourceName'] ?? ''}',
-          onlineId: e['onlineId'] as String,
-          title: '${e['title'] ?? song.title}',
-          artist: '${e['artist'] ?? ''}',
-          album: '${e['album'] ?? ''}',
-          artworkUrl: e['artworkUrl'] as String?,
-          durationMs: (e['durationMs'] as num?)?.toInt() ?? 0,
-          raw: e['raw'] is Map
-              ? Map<String, dynamic>.from(e['raw'] as Map)
-              : const {},
-        ),
-  ];
+  String cap(Object? v, int max) {
+    if (v is! String) return '';
+    final t = v.trim();
+    return t.length > max ? t.substring(0, max) : t;
+  }
+
+  final out = <OnlineSong>[];
+  final seen = <String>{song.path};
+  for (final e in raw) {
+    if (out.length >= maxAlternatives) break;
+    if (e is! Map) continue;
+    final sourceId = e['sourceId'];
+    final onlineId = e['onlineId'];
+    if (sourceId is! String || onlineId is! String) continue;
+    if (!_isValidSourceId(sourceId) || !_isValidOnlineId(onlineId)) {
+      continue;
+    }
+    if (allowedSourceIds != null && !allowedSourceIds.contains(sourceId)) {
+      continue;
+    }
+    final title = cap(e['title'], 500);
+    var durationMs = 0;
+    final duration = e['durationMs'];
+    if (duration is num && duration > 0) {
+      durationMs = duration.round();
+      if (durationMs > 12 * 3600 * 1000) durationMs = 0;
+    }
+    var altRaw = const <String, dynamic>{};
+    if (e['raw'] is Map) {
+      final candidate = Map<String, dynamic>.from(e['raw'] as Map)
+        ..remove('__alternatives');
+      // 备选 raw 过大整份丢弃，只留统一字段。
+      try {
+        if (candidate.length <= 64 &&
+            jsonEncode(candidate).length <= 64 * 1024) {
+          altRaw = candidate;
+        }
+      } catch (_) {
+        altRaw = const {};
+      }
+    }
+    final alt = OnlineSong(
+      sourceId: sourceId,
+      sourceName: cap(e['sourceName'], 200),
+      onlineId: onlineId,
+      title: title.isEmpty ? song.title : title,
+      artist: cap(e['artist'], 500),
+      album: cap(e['album'], 500),
+      artworkUrl: e['artworkUrl'] is String
+          ? PluginHost.validateDirectUrl(e['artworkUrl'] as String)
+          : null,
+      durationMs: durationMs,
+      raw: altRaw,
+    );
+    if (!seen.add(alt.path)) continue;
+    out.add(alt);
+  }
+  return out;
 }
