@@ -75,16 +75,16 @@ class LxRuntime {
         throw const OnlineException('落雪源没有注册 request 处理，无法导入');
       }
       final inited = map['inited'];
-      final result = inited is Map
+      final initedMap = inited is Map
           ? Map<String, dynamic>.from(inited)
           : <String, dynamic>{};
       // 探针期就发了更新提示的，一并带回导入流程记录，
       // 不等首次解析才在管理页出现。
       final update = map['updateAlert'];
       if (update is Map && '${update['log'] ?? ''}'.trim().isNotEmpty) {
-        result['_updateAlertLog'] = '${update['log']}'.trim();
+        initedMap['_updateAlertLog'] = '${update['log']}'.trim();
       }
-      return result;
+      return initedMap;
     } on TimeoutException {
       throw const OnlineException('落雪源初始化超时，无法导入');
     } finally {
