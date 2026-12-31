@@ -38,6 +38,8 @@ jobs:
       # gradlew 不入仓、由 flutter build 生成，故 lint 必须排在其后。
       - name: Build debug APK (native compile)
         run: flutter build apk --debug --target-platform android-arm64
+      # 只查 app 模块：第三方插件的存量 lint 错误不该让 CI 常红，
+      # 那不是本仓库能修的；app 自己的 lint 错误照常拦截。
       - name: Android lint and unit tests
         working-directory: android
-        run: ./gradlew lintDebug testDebugUnitTest --no-daemon
+        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --no-daemon
