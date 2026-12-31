@@ -42,6 +42,9 @@ class DataDir {
   /// 单元测试覆盖数据目录根的钩子；生产代码保持 null。
   static Directory? testRoot;
 
+  /// 单元测试按根描述注入存储的钩子；生产保持 null。
+  static DataStore Function(Map<String, dynamic> desc)? testStoreForDesc;
+
   static bool get isCustom => _mode == 'custom' && _uri != null;
   static String get displayPath =>
       isCustom ? _displayPath : defaultDisplayPath;
@@ -72,14 +75,15 @@ class DataDir {
   }
 
   /// 建齐子目录 + 回收站 .nomedia。失败静默（后续写入会再试）。
-  static Future<void> ensureStructure() async {
-    await load();
-    try {
-      await store.ensureStructure();
-    } catch (e) {
-      AppLog.info('[song_dedup] data dir ensure failed: $e');
-    }
-  }
+  static Future<void> ensureStructure() =>
+      DataOpQueue.run('dataDir.ensureStructure', () async {
+        await load();
+        try {
+          await store.ensureStructure();
+        } catch (e) {
+          AppLog.info('[song_dedup] data dir ensure failed: $e');
+        }
+      });
 
   /// 路径是否落在公共 Music 目录内（回收站歌会被扫回曲库，必须拦）。
   static bool isInMusicDir(String path) {
@@ -110,9 +114,20 @@ class DataDir {
 
   /// 切换数据目录根。[uri] 为 null 表示恢复默认 Download/清聆。
   /// [moveExisting] 为 true 时把旧根三个子目录的文件搬到新根
-  /// （逐个复制、校验大小、全部成功才删旧）；搬移失败返回 false
-  /// 且不切换，旧数据原样保留。
+  /// （Dart 侧逐个复制、哈希校验、冲突改名/日志合并、
+  /// journal 记录，全部成功才删旧，D6）；搬移失败返回 false
+  /// 且不切换，旧数据原样保留。全局串行，与回收站/备份互斥。
   static Future<bool> switchTo({
+    String? uri,
+    String? path,
+    required bool moveExisting,
+  }) =>
+      DataOpQueue.run(
+        'dataDir.switchTo',
+        () => _switchTo(uri: uri, path: path, moveExisting: moveExisting),
+      );
+
+  static Future<bool> _switchTo({
     String? uri,
     String? path,
     required bool moveExisting,
@@ -126,16 +141,17 @@ class DataDir {
       return true;
     }
     try {
-      final newStore = ChannelDataStore(newDesc);
+      final newStore = testStoreForDesc?.call(newDesc) ??
+          ChannelDataStore(newDesc);
       await newStore.ensureStructure();
       if (moveExisting) {
-        final ok = await SystemChannel.channel
-            .invokeMethod<bool>('moveBetween', {
-          'from': oldDesc,
-          'to': newDesc,
-          'subs': subs,
-        });
-        if (ok != true) return false;
+        // 不再用原生 moveBetween（同大小当同内容、列目录
+        // 失败当成功，DataDir.kt 创造者侧）；Dart 侧搬移
+        // 做哈希校验与冲突处理，失败如实传播。
+        final oldStore = testStoreForDesc?.call(oldDesc) ??
+            ChannelDataStore(oldDesc);
+        final ok = await moveBetweenStores(oldStore, newStore);
+        if (!ok) return false;
       }
       final prefs = await SharedPreferences.getInstance();
       if (uri == null) {
@@ -159,6 +175,159 @@ class DataDir {
       AppLog.info('[song_dedup] data dir switch failed: $e');
       return false;
     }
+  }
+
+
+  /// 两根之间搬移三个子目录（D6）：逐文件拷出算哈希、
+  /// 目标已有同内容跳过、不同内容冲突改名（回收站日志/
+  /// pending 例外：合并记录）、拷入后回读哈希校验；
+  /// 全部校验通过才删旧文件。journal 写在目标清单子目录，
+  /// 失败保留供排查/重试，成功删除。任一步失败返回 false，
+  /// 旧文件原样保留（已拷到新位置的副本留着，重试按哈希跳过）。
+  static Future<bool> moveBetweenStores(
+    DataStore from,
+    DataStore to, {
+    Directory? tempDirOverride,
+  }) async {
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final journalName = '.move-journal-$stamp.json';
+    final moved = <Map<String, dynamic>>[];
+    Directory? tempDir;
+    Future<void> writeJournal(String state) async {
+      try {
+        await to.writeTextVerified(
+          listSub,
+          journalName,
+          jsonEncode({
+            'version': 1,
+            'state': state,
+            'time': DateTime.now().toIso8601String(),
+            'moved': moved,
+          }),
+        );
+      } catch (e) {
+        AppLog.warn('data_dir move journal failed', e);
+      }
+    }
+
+    try {
+      await to.ensureStructure();
+      tempDir = tempDirOverride ??
+          await Directory.systemTemp.createTemp('qingling_move');
+      await writeJournal('started');
+      // 先列全部子目录：列失败直接抛、整体中止，不装空目录。
+      final plan = <String, List<DataEntry>>{};
+      for (final sub in subs) {
+        final entries = await from.list(sub);
+        // 原生 list 失败与空目录同为 []（标注见 ChannelDataStore）：
+        // 已知文件探针兜底，日志在却列不出即判失败。
+        if (sub == trashSub &&
+            entries.isEmpty &&
+            await from.exists(sub, 'trash_log.json')) {
+          throw StateError('list trash failed but log exists');
+        }
+        plan[sub] = entries
+            .where((e) =>
+                e.name != '.nomedia' &&
+                !e.name.startsWith('.tmp-') &&
+                !e.name.startsWith('.move-journal-'))
+            .toList();
+      }
+      for (final sub in subs) {
+        for (final entry in plan[sub]!) {
+          final name = entry.name;
+          final srcTmp = File('${tempDir.path}/src-$sub-$name');
+          await srcTmp.parent.create(recursive: true);
+          if (!await from.copyOut(sub, name, srcTmp.path)) {
+            throw StateError('copyOut failed $sub/$name');
+          }
+          final srcHash = await hashFile(srcTmp);
+          if (await srcTmp.length() != entry.size) {
+            throw StateError('size mismatch $sub/$name');
+          }
+          var destName = name;
+          if (await to.exists(sub, name)) {
+            final destTmp = File('${tempDir.path}/dst-$sub-$name');
+            if (!await to.copyOut(sub, name, destTmp.path)) {
+              throw StateError('dest copyOut failed $sub/$name');
+            }
+            final destHash = await hashFile(destTmp);
+            if (destHash == srcHash) {
+              moved.add({'sub': sub, 'name': name, 'dest': name,
+                  'hash': srcHash, 'action': 'already'});
+              continue;
+            }
+            if (sub == trashSub &&
+                (name == 'trash_log.json' || name == 'trash_pending.json')) {
+              // 日志冲突合并记录，不改名（改名等于丢记录）。
+              final mergedOk = await _mergeTrashJson(
+                  to, sub, name, await srcTmp.readAsString());
+              if (!mergedOk) throw StateError('log merge failed $name');
+              moved.add({'sub': sub, 'name': name, 'dest': name,
+                  'hash': srcHash, 'action': 'merged'});
+              continue;
+            }
+            destName = await nextAvailableNameAsync(
+              name,
+              (c) => to.exists(sub, c),
+              tag: '搬移冲突',
+            );
+          }
+          if (!await to.copyIn(sub, destName, srcTmp.path)) {
+            throw StateError('copyIn failed $sub/$destName');
+          }
+          final verifyTmp = File('${tempDir.path}/verify-$sub-$destName');
+          if (!await to.copyOut(sub, destName, verifyTmp.path) ||
+              await hashFile(verifyTmp) != srcHash) {
+            throw StateError('hash verify failed $sub/$destName');
+          }
+          moved.add({'sub': sub, 'name': name, 'dest': destName,
+              'hash': srcHash, 'action': 'copied'});
+        }
+      }
+      await writeJournal('copied');
+      // 全部校验通过才删旧；删不掉判失败，旧数据保留重试。
+      for (final m in moved) {
+        final sub = m['sub'] as String;
+        final name = m['name'] as String;
+        await from.delete(sub, name);
+        if (await from.exists(sub, name)) {
+          throw StateError('delete old failed $sub/$name');
+        }
+      }
+      await to.delete(listSub, journalName);
+      return true;
+    } catch (e) {
+      AppLog.info('[song_dedup] data dir move failed: $e');
+      await writeJournal('failed: $e');
+      return false;
+    } finally {
+      try {
+        if (tempDirOverride == null && tempDir != null) {
+          await tempDir.delete(recursive: true);
+        }
+      } catch (e) {
+        AppLog.warn('data_dir move temp cleanup failed', e);
+      }
+    }
+  }
+
+  /// 回收站日志/pending 合并：按 trashPath+time 并集，
+  /// 校验写回。任一侧损坏判失败（不覆盖、不丢记录）。
+  static Future<bool> _mergeTrashJson(
+      DataStore to, String sub, String name, String incomingRaw) async {
+    final incoming = tryParseTrashLog(incomingRaw);
+    final existingRaw = await to.readText(sub, name);
+    final existing =
+        existingRaw == null ? <Map<String, dynamic>>[] : tryParseTrashLog(existingRaw);
+    if (incoming == null || existing == null) return false;
+    String keyOf(Map<String, dynamic> r) =>
+        '${(r['trashPath'] as String).split('/').last}|${r['time']}';
+    final known = existing.map(keyOf).toSet();
+    for (final r in incoming) {
+      if (known.add(keyOf(r))) existing.add(r);
+    }
+    return to.writeTextVerified(sub, name, encodeTrashLog(existing));
   }
 
   /// 旧回收站位置（Android/data/.../files/trash，回退内部文档 trash）。
@@ -186,10 +355,14 @@ class DataDir {
     Directory? legacyDirOverride,
     DataStore? storeOverride,
   }) {
-    // 并发调用（启动 + 回前台 + 扫描授权后）只跑一份
-    return _migrating ??= _migrateLegacyTrash(
-      legacyDirOverride: legacyDirOverride,
-      storeOverride: storeOverride,
+    // 并发调用（启动 + 回前台 + 扫描授权后）只跑一份，
+    // 且经全局串行队列与回收站/搬移互斥（D2）。
+    return _migrating ??= DataOpQueue.run(
+      'dataDir.migrateLegacyTrash',
+      () => _migrateLegacyTrash(
+        legacyDirOverride: legacyDirOverride,
+        storeOverride: storeOverride,
+      ),
     ).whenComplete(() => _migrating = null);
   }
 
@@ -234,49 +407,96 @@ class DataDir {
           'file(s) in ${legacy.path}');
       if (storeOverride == null) await ensureStructure();
       final s = storeOverride ?? store;
-      // 先搬音频（记录最后搬，记录在新位置出现即代表迁移完成）
-      for (final f in files) {
-        final name = f.path.split('/').last;
-        if (name == 'trash_log.json' || name == '.nomedia') continue;
-        final size = await f.length();
-        final existing = await s.sizeOf(trashSub, name);
-        if (existing == size) continue; // 上次已搬好
-        final ok = await s.copyIn(trashSub, name, f.path);
-        if (!ok || await s.sizeOf(trashSub, name) != size) {
-          legacyTrashFallback = true;
-          await prefs.remove(_prefMigrated);
-          AppLog.info('[song_dedup] trash migration failed at $name, '
-              'keep legacy and retry later');
-          return;
+      // 先搬音频（记录最后搬，记录在新位置出现即代表迁移完成）。
+      // 哈希校验（D6）：同大小不同内容不算已搬好，冲突改名
+      // 搬入并在日志合并时 remap 记录指向新名。
+      final remap = <String, String>{};
+      final tempDir =
+          await Directory.systemTemp.createTemp('qingling_migrate');
+      try {
+        for (final f in files) {
+          final name = f.path.split('/').last;
+          if (name == 'trash_log.json' || name == '.nomedia') continue;
+          final size = await f.length();
+          final srcHash = await hashFile(f);
+          var destName = name;
+          if (await s.exists(trashSub, name)) {
+            final destTmp = File('${tempDir.path}/dst-$name');
+            if (!await s.copyOut(trashSub, name, destTmp.path)) {
+              throw StateError('dest copyOut failed $name');
+            }
+            if (await hashFile(destTmp) == srcHash) continue; // 已搬好
+            destName = await nextAvailableNameAsync(
+              name,
+              (c) => s.exists(trashSub, c),
+              tag: '迁移冲突',
+            );
+            remap[name] = destName;
+          }
+          final ok = await s.copyIn(trashSub, destName, f.path);
+          final verifyTmp = File('${tempDir.path}/verify-$destName');
+          final verified = ok &&
+              await s.sizeOf(trashSub, destName) == size &&
+              await s.copyOut(trashSub, destName, verifyTmp.path) &&
+              await hashFile(verifyTmp) == srcHash;
+          if (!verified) {
+            legacyTrashFallback = true;
+            await prefs.remove(_prefMigrated);
+            AppLog.info('[song_dedup] trash migration failed at $name, '
+                'keep legacy and retry later');
+            return;
+          }
+        }
+      } finally {
+        try {
+          await tempDir.delete(recursive: true);
+        } catch (e) {
+          AppLog.warn('data_dir migrate temp cleanup failed', e);
         }
       }
       // 记录：转换 trashPath 为纯文件名后写新格式（带 version）
       final logFile = File('${legacy.path}/trash_log.json');
       if (await logFile.exists()) {
-        final records = parseTrashLog(await logFile.readAsString());
-        final converted = records.map((r) {
+        final legacyRecords = tryParseTrashLog(await logFile.readAsString());
+        if (legacyRecords == null) {
+          // 旧日志损坏：不覆盖新日志、不删旧文件，保留重试。
+          legacyTrashFallback = true;
+          await prefs.remove(_prefMigrated);
+          AppLog.info('[song_dedup] trash migration legacy log corrupt, '
+              'keep legacy and retry later');
+          return;
+        }
+        final converted = legacyRecords.map((r) {
           final m = Map<String, dynamic>.from(r);
-          m['trashPath'] = (m['trashPath'] as String).split('/').last;
+          final base = (m['trashPath'] as String).split('/').last;
+          m['trashPath'] = remap[base] ?? base;
           return m;
         }).toList();
-        // 与新位置已有记录合并（按 trashPath 去重，新位置优先）
+        // 与新位置已有记录合并（按 trashPath+time 并集，
+        // 任一侧损坏判失败不覆盖，D6）。
         final existingRaw = await s.readText(trashSub, 'trash_log.json');
+        final existing = existingRaw == null
+            ? <Map<String, dynamic>>[]
+            : tryParseTrashLog(existingRaw);
+        if (existing == null) {
+          legacyTrashFallback = true;
+          await prefs.remove(_prefMigrated);
+          AppLog.info('[song_dedup] trash migration dest log corrupt, '
+              'keep legacy and retry later');
+          return;
+        }
+        String keyOf(Map<String, dynamic> r) =>
+            '${(r['trashPath'] as String).split('/').last}|${r['time']}';
         final merged = <String, Map<String, dynamic>>{};
-        for (final r in converted) {
-          merged[r['trashPath'] as String] = r;
+        for (final r in [...existing, ...converted]) {
+          merged[keyOf(r)] = r;
         }
-        if (existingRaw != null) {
-          for (final r in parseTrashLog(existingRaw)) {
-            merged[(r['trashPath'] as String).split('/').last] = r;
-          }
-        }
-        final ok = await s.writeText(
+        // 校验写：临时名+正名回读哈希都过才算成功（D1/D6）。
+        final ok = await s.writeTextVerified(
             trashSub, 'trash_log.json', encodeTrashLog(merged.values.toList()));
-        // 写后回读校验：同名旧属主文件挡路时 MediaStore 会自动改名
-        // 成 trash_log.json (1)，writeText 表面成功但正名下读不到，
-        // 这种情况必须判失败、保留旧记录、下次重试。
         final back = ok ? await s.readText(trashSub, 'trash_log.json') : null;
-        if (!ok || back == null || parseTrashLog(back).length < merged.length) {
+        final backRecords = back == null ? null : tryParseTrashLog(back);
+        if (!ok || backRecords == null || backRecords.length < merged.length) {
           legacyTrashFallback = true;
           await prefs.remove(_prefMigrated);
           AppLog.info('[song_dedup] trash migration log write unverified, '
@@ -284,14 +504,24 @@ class DataDir {
           return;
         }
       }
-      // 全部校验通过才删旧文件
+      // 全部校验通过才删旧文件；删不掉清标记下次重试清理
+      // （重试按哈希跳过已搬文件，不会重复或丢数据）。
+      var allDeleted = true;
       for (final f in files) {
         try {
           await f.delete();
-        } catch (e) { AppLog.warn('data_dir ignored error', e); }
+          if (await f.exists()) allDeleted = false;
+        } catch (e) {
+          AppLog.warn('data_dir ignored error', e);
+          allDeleted = false;
+        }
       }
       legacyTrashFallback = false;
-      await prefs.setBool(_prefMigrated, true);
+      if (allDeleted) {
+        await prefs.setBool(_prefMigrated, true);
+      } else {
+        await prefs.remove(_prefMigrated);
+      }
       AppLog.info('[song_dedup] trash migrated to data dir');
     } catch (e) {
       legacyTrashFallback = true;
