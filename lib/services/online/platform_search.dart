@@ -782,16 +782,25 @@ Future<List<OnlineSong>> fillKwCovers(List<OnlineSong> songs) async {
       for (final i in batch)
         () async {
           try {
-            final resp = await _request(
-              'kw',
-              '封面获取',
-              method: 'GET',
-              url:
-                  'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
-                  '&type=rid_pic&pictype=500&size=500'
-                  '&rid=${out[i].onlineId}',
-            );
-            final url = _s(resp['dataText']);
+            // 部分 rid 的 500 图不存在/接口返空：依次降
+            // 300、120 再放弃，小图也比灰占位强。
+            var url = '';
+            for (final size in [500, 300, 120]) {
+              final resp = await _request(
+                'kw',
+                '封面获取',
+                method: 'GET',
+                url:
+                    'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
+                    '&type=rid_pic&pictype=$size&size=$size'
+                    '&rid=${out[i].onlineId}',
+              );
+              url = _s(resp['dataText']).trim();
+              if (url.startsWith('http')) break;
+              url = '';
+            }
+            // 接口返回只当数据：过直链校验才用，不合规丢弃。
+            url = PluginHost.validateDirectUrl(url) ?? '';
             if (url.startsWith('http')) {
               final o = out[i];
               out[i] = OnlineSong(
@@ -1677,24 +1686,43 @@ Future<List<OnlineSong>> browseRankSongsOf(
       return fillKwCovers(songs);
     case 'kg':
       final rankid = hot ? 8888 : 74534;
-      final resp = await _request(
-        'kg',
-        '排行榜加载',
-        method: 'GET',
-        url:
-            'http://mobilecdn.kugou.com/api/v3/rank/song?version=9108'
+      // 老 http 接口在部分网络下不可达：先走 https 新接口，
+      // 失败再回退老接口；两边条目形状一致（songs.list /
+      // data.info），解析共用下面一段。
+      List<dynamic> rankItems = const [];
+      Object? rankError;
+      for (final url in [
+        'https://m.kugou.com/rank/info/?rankid=$rankid&page=1&json=true',
+        'http://mobilecdn.kugou.com/api/v3/rank/song?version=9108'
             '&ranktype=1&plat=0&pagesize=30&area_code=1&page=1'
             '&rankid=$rankid&with_res_tag=1',
-        headers: _kgHeaders,
-      );
-      var text = _s(resp['dataText']);
-      text = text
-          .replaceAll('<!--KG_TAG_RES_START-->', '')
-          .replaceAll('<!--KG_TAG_RES_END-->', '')
-          .trim();
-      final body = _map(jsonDecode(text));
+      ]) {
+        try {
+          final resp = await _request(
+            'kg',
+            '排行榜加载',
+            method: 'GET',
+            url: url,
+            headers: _kgHeaders,
+          );
+          var text = _s(resp['dataText']);
+          text = text
+              .replaceAll('<!--KG_TAG_RES_START-->', '')
+              .replaceAll('<!--KG_TAG_RES_END-->', '')
+              .trim();
+          final body = _map(jsonDecode(text));
+          rankItems = _list(_map(body['songs'])['list']);
+          if (rankItems.isEmpty) {
+            rankItems = _list(_map(body['data'])['info']);
+          }
+          if (rankItems.isNotEmpty) break;
+        } catch (e) {
+          rankError = e;
+        }
+      }
+      if (rankItems.isEmpty && rankError != null) throw rankError;
       final songs = <OnlineSong>[];
-      for (final raw in _list(_map(body['data'])['info'])) {
+      for (final raw in rankItems) {
         final item = _map(raw);
         final hash = _s(item['hash']);
         if (hash.isEmpty) continue;
@@ -1756,6 +1784,26 @@ Future<List<OnlineSong>> browseRankSongsOf(
     default:
       throw OnlineException('不支持的平台：$platform');
   }
+}
+
+/// 热榜+新歌榜成对取：单榜失败降级为空、另一榜照常，
+/// 两榜都失败才抛第一个错误（不整页陪葬）。
+Future<(List<OnlineSong>, List<OnlineSong>)> _rankPairOrDegrade(
+  String platform,
+) async {
+  Future<(List<OnlineSong>, Object?)> one(bool hot) async {
+    try {
+      return (await browseRankSongsOf(platform, hot: hot), null);
+    } catch (e) {
+      return (<OnlineSong>[], e);
+    }
+  }
+
+  final results = await Future.wait([one(true), one(false)]);
+  if (results[0].$1.isEmpty && results[1].$1.isEmpty) {
+    throw results[0].$2 ?? _fail(platform, '排行榜加载');
+  }
+  return (results[0].$1, results[1].$1);
 }
 
 /// 推荐歌单（mg 无免登录接口，用榜单聚合，界面标注）。
@@ -1843,25 +1891,25 @@ Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
     case 'mg':
       // 无免登录推荐歌单接口：用热歌/新歌榜作可逛列表，
       // 标题与分区如实标注榜单聚合，不冒充推荐歌单。
-      final ranks = await Future.wait([
-        browseRankSongsOf('mg', hot: true),
-        browseRankSongsOf('mg', hot: false),
-      ]);
+      // 单榜失败降级只出另一榜，不整页报错；两榜都挂才抛。
+      final ranks = await _rankPairOrDegrade('mg');
       return [
-        _sheet(
-          'mg',
-          'rank:hot',
-          '热歌榜',
-          img: ranks[0].firstOrNull?.artworkUrl ?? '',
-          songCount: ranks[0].length,
-        ),
-        _sheet(
-          'mg',
-          'rank:new',
-          '新歌榜',
-          img: ranks[1].firstOrNull?.artworkUrl ?? '',
-          songCount: ranks[1].length,
-        ),
+        if (ranks.$1.isNotEmpty)
+          _sheet(
+            'mg',
+            'rank:hot',
+            '热歌榜',
+            img: ranks.$1.firstOrNull?.artworkUrl ?? '',
+            songCount: ranks.$1.length,
+          ),
+        if (ranks.$2.isNotEmpty)
+          _sheet(
+            'mg',
+            'rank:new',
+            '新歌榜',
+            img: ranks.$2.firstOrNull?.artworkUrl ?? '',
+            songCount: ranks.$2.length,
+          ),
       ];
     default:
       throw OnlineException(
@@ -1977,10 +2025,8 @@ Future<List<OnlineArtist>> browseHotArtistsOf(String platform) async {
       ];
     case 'kw':
     case 'mg':
-      final ranks = await Future.wait([
-        browseRankSongsOf(platform, hot: true),
-        browseRankSongsOf(platform, hot: false),
-      ]);
+      final pair = await _rankPairOrDegrade(platform);
+      final ranks = [pair.$1, pair.$2];
       final artists = aggregateArtistsFromSongs(platform, [
         ...ranks[0],
         ...ranks[1],

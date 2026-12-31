@@ -205,4 +205,21 @@ void main() {
       isTrue,
     );
   });
+
+  test("封面地址降级候选：酷我大图降小图，其他原样", () {
+    expect(
+      OnlineService.coverUrlFallbacks(
+        "http://img1.kwcdn.kuwo.cn/star/albumcover/500/a/b.jpg",
+      ),
+      [
+        "http://img1.kwcdn.kuwo.cn/star/albumcover/500/a/b.jpg",
+        "http://img1.kwcdn.kuwo.cn/star/albumcover/300/a/b.jpg",
+        "http://img1.kwcdn.kuwo.cn/star/albumcover/120/a/b.jpg",
+      ],
+    );
+    expect(
+      OnlineService.coverUrlFallbacks("https://cdn.example.com/500/a.jpg"),
+      ["https://cdn.example.com/500/a.jpg"],
+    );
+  });
 }

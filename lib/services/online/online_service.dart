@@ -1259,7 +1259,8 @@ class OnlineService {
     for (var hop = 0; ; hop++) {
       // 测试放行只窄到回环地址：其余私网与非法地址
       // 照常拦截，重定向每一跳都重查。
-      final loopbackOk = allowLoopbackForTest &&
+      final loopbackOk =
+          allowLoopbackForTest &&
           (current.scheme == 'http' || current.scheme == 'https') &&
           PluginHost.isLoopbackHost(current.host);
       if (!loopbackOk &&
@@ -1363,7 +1364,8 @@ class OnlineService {
     if (await store.exists(sub, desiredName)) {
       // 同名先比内容：一样就不重复存一份。
       final probe = File(
-          '${tmp.path}.probe-${DateTime.now().microsecondsSinceEpoch}');
+        '${tmp.path}.probe-${DateTime.now().microsecondsSinceEpoch}',
+      );
       try {
         if (await store.copyOut(sub, desiredName, probe.path) &&
             await probe.length() == tmpSize &&
@@ -1771,10 +1773,30 @@ class OnlineService {
     }
     // 封面同理优先 https；该 CDN 不支持 https 时回退原
     // http 链接，不让升级把本来能显示的封面弄没。
-    final up = upgradeMediaUrl(url);
-    final bytes = await _fetchCover(up.url, file);
-    if (bytes != null || !up.upgraded) return bytes;
-    return _fetchCover(url, file);
+    // 部分专辑图只有小尺寸：500 拿不到依次降 300/120。
+    for (final candidate in coverUrlFallbacks(url)) {
+      final up = upgradeMediaUrl(candidate);
+      final bytes = await _fetchCover(up.url, file);
+      if (bytes != null) return bytes;
+      if (up.upgraded) {
+        final raw = await _fetchCover(candidate, file);
+        if (raw != null) return raw;
+      }
+    }
+    return null;
+  }
+
+  /// 封面地址降级候选（纯逻辑可测）：酷我专辑图
+  /// albumcover/500 部分专辑不存在，降 300/120 再试；
+  /// 其他地址只回原址，不乱改别人的 URL。
+  static List<String> coverUrlFallbacks(String url) {
+    final m = RegExp(
+      r'^(https?://[^/]*\.kuwo\.cn/star/albumcover/)'
+      r'(500|300)(/.*)$',
+    ).firstMatch(url);
+    if (m == null) return [url];
+    final sizes = m.group(2) == '500' ? [500, 300, 120] : [300, 120];
+    return [for (final s in sizes) '${m.group(1)}$s${m.group(3)}'];
   }
 
   static Future<Uint8List?> _fetchCover(String url, File file) async {
