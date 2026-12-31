@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -163,9 +164,10 @@ class PluginHost {
   static Future<Map<String, dynamic>> hostHttp(
     Map<String, dynamic> req, {
     String pluginLabel = 'unknown',
+    Future<void>? cancelSignal,
   }) async {
     try {
-      return await _hostHttp(req, pluginLabel);
+      return await _hostHttp(req, pluginLabel, cancelSignal);
     } catch (e) {
       final host = Uri.tryParse(req['url'] as String? ?? '')?.host ?? '';
       AppLog.warn('online http failed plugin=$pluginLabel host=$host', e);
@@ -176,7 +178,20 @@ class PluginHost {
   static Future<Map<String, dynamic>> _hostHttp(
     Map<String, dynamic> req,
     String pluginLabel,
+    Future<void>? cancelSignal,
   ) async {
+    var cancelled = false;
+    HttpClientRequest? inFlight;
+    cancelSignal?.then((_) {
+      cancelled = true;
+      try {
+        inFlight?.abort();
+      } catch (_) {}
+    });
+    void checkCancelled() {
+      if (cancelled) throw const OnlineException('音源请求已取消');
+    }
+
     var method = (req['method'] as String? ?? 'GET').toUpperCase();
     final url = req['url'] as String? ?? '';
     var uri = Uri.tryParse(url);
@@ -196,6 +211,19 @@ class PluginHost {
       bodyBytes = utf8.encode(body);
     } else if (body is Map && body['__ql_base64'] is String) {
       bodyBytes = base64Decode(body['__ql_base64'] as String);
+    }
+    if (bodyBytes != null && bodyBytes.length > 4 * 1024 * 1024) {
+      throw const OnlineException('音源请求体过大，已拒绝');
+    }
+    final reqHeaders = req['headers'];
+    if (reqHeaders is Map) {
+      var headerBytes = 0;
+      reqHeaders.forEach((k, v) {
+        headerBytes += '$k'.length + '${v ?? ''}'.length + 4;
+      });
+      if (headerBytes > 64 * 1024) {
+        throw const OnlineException('音源请求头过大，已拒绝');
+      }
     }
     var sendBody = bodyBytes != null;
     String? prevHost;
@@ -219,7 +247,10 @@ class PluginHost {
       if (remain <= Duration.zero) {
         throw const OnlineException('音源请求超时');
       }
+      checkCancelled();
       final request = await client.openUrl(method, uri).timeout(remain);
+      inFlight = request;
+      checkCancelled();
       request.followRedirects = false;
       final headers = req['headers'];
       if (headers is Map) {
@@ -238,6 +269,7 @@ class PluginHost {
       final response = await request.close().timeout(
         deadline.difference(DateTime.now()),
       );
+      checkCancelled();
       final redirect = nextRedirect(
         method: method,
         uri: uri,
@@ -268,10 +300,44 @@ class PluginHost {
         continue;
       }
       final bytes = <int>[];
-      await for (final chunk in response) {
-        bytes.addAll(chunk);
-        // 插件响应不该是几十 MB，超限截断防内存爆。
-        if (bytes.length > 16 * 1024 * 1024) break;
+      // 响应体总截止 + 16MiB 截断：慢滴流拖不过 deadline，
+      // 超限立即停读不整包进内存。
+      final bodyDone = Completer<void>();
+      late StreamSubscription<List<int>> sub;
+      final bodyTimer = Timer(deadline.difference(DateTime.now()), () {
+        if (!bodyDone.isCompleted) {
+          bodyDone.completeError(const OnlineException('音源请求超时'));
+        }
+        unawaited(sub.cancel());
+      });
+      sub = response.listen(
+        (chunk) {
+          if (cancelled) {
+            if (!bodyDone.isCompleted) {
+              bodyDone.completeError(const OnlineException('音源请求已取消'));
+            }
+            unawaited(sub.cancel());
+            return;
+          }
+          bytes.addAll(chunk);
+          if (bytes.length > 16 * 1024 * 1024) {
+            bytes.removeRange(16 * 1024 * 1024, bytes.length);
+            if (!bodyDone.isCompleted) bodyDone.complete();
+            unawaited(sub.cancel());
+          }
+        },
+        onError: (Object e) {
+          if (!bodyDone.isCompleted) bodyDone.completeError(e);
+        },
+        onDone: () {
+          if (!bodyDone.isCompleted) bodyDone.complete();
+        },
+        cancelOnError: true,
+      );
+      try {
+        await bodyDone.future;
+      } finally {
+        bodyTimer.cancel();
       }
       final responseHeaders = <String, String>{};
       response.headers.forEach((name, values) {

@@ -25,6 +25,12 @@ class PluginIsolateRuntime {
   final _pending = <int, Completer<({bool isError, String result})>>{};
   int _nextId = 0;
   bool _dead = false;
+  // 每插件宿主请求并发上限 4，超出排队；dispose 时
+  // 取消信号中止全部在途请求，不留孤儿连接。
+  static const _maxHostConcurrent = 4;
+  int _hostActive = 0;
+  final _hostQueue = <Completer<void>>[];
+  final _hostCancel = Completer<void>();
 
   bool get isDead => _dead;
 
@@ -98,14 +104,39 @@ class PluginIsolateRuntime {
     }
   }
 
+  Future<void> _acquireHostSlot() async {
+    if (_hostActive < _maxHostConcurrent) {
+      _hostActive++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _hostQueue.add(waiter);
+    await waiter.future;
+    _hostActive++;
+  }
+
+  void _releaseHostSlot() {
+    _hostActive--;
+    if (_hostQueue.isNotEmpty && !_dead) {
+      _hostQueue.removeAt(0).complete();
+    }
+  }
+
   Future<void> _handleHost(String channel, dynamic args, SendPort reply) async {
+    await _acquireHostSlot();
     try {
       final req = args is String
           ? jsonDecode(args) as Map<String, dynamic>
           : Map<String, dynamic>.from(args as Map);
       if (channel == '__ql_http') {
         reply.send(
-          jsonEncode(await PluginHost.hostHttp(req, pluginLabel: pluginLabel)),
+          jsonEncode(
+            await PluginHost.hostHttp(
+              req,
+              pluginLabel: pluginLabel,
+              cancelSignal: _hostCancel.future,
+            ),
+          ),
         );
       } else if (channel == '__ql_zlib') {
         final op = req['op'] as String? ?? '';
@@ -125,6 +156,8 @@ class PluginIsolateRuntime {
       }
     } catch (e) {
       reply.send(jsonEncode({'__ql_error': '宿主请求失败：$e'}));
+    } finally {
+      _releaseHostSlot();
     }
   }
 
@@ -172,6 +205,11 @@ class PluginIsolateRuntime {
   void dispose() {
     if (_dead) return;
     _dead = true;
+    if (!_hostCancel.isCompleted) _hostCancel.complete();
+    for (final waiter in _hostQueue) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+    _hostQueue.clear();
     _isolate.kill(priority: Isolate.immediate);
     unawaited(_sub.cancel());
     _receivePort.close();
