@@ -102,4 +102,50 @@ void main() {
     final merged = withAlternatives(aggregateSongs([a, b]).single);
     expect(merged.artworkUrl, 'https://example.com/c.jpg');
   });
+
+  test('备选封顶、伪造条目与冒充来源被过滤', () {
+    final many = [
+      s('builtin_wy', '0', '晴天', '周杰伦', 269),
+      for (var i = 1; i <= 20; i++) s('src_$i', '$i', '晴天', '周杰伦', 269),
+    ];
+    final agg = aggregateSongs(many).single;
+    expect(agg.alternatives.length, maxAlternatives);
+    // 主条目自带伪造备选不认。
+    const forged = OnlineSong(
+      sourceId: 'builtin_wy',
+      sourceName: 'a',
+      onlineId: '1',
+      title: '晴天',
+      raw: {
+        '__alternatives': [
+          {'sourceId': 'builtin_tx', 'onlineId': '9', 'title': 'x'},
+        ],
+      },
+    );
+    final merged = withAlternatives(const AggregatedSong(forged, []));
+    expect(alternativesOf(merged), isEmpty);
+    // 读回校验：坏形态、重复、与主条目相同、白名单外全过滤。
+    const song = OnlineSong(
+      sourceId: 'builtin_wy',
+      sourceName: 'a',
+      onlineId: '1',
+      title: '晴天',
+      raw: {
+        '__alternatives': [
+          {'sourceId': 'builtin_wy', 'onlineId': '1'},
+          {'sourceId': 'bad id!', 'onlineId': '2'},
+          {'sourceId': 'builtin_tx', 'onlineId': '3', 'title': 42},
+          {'sourceId': 'builtin_tx', 'onlineId': '3'},
+          {'sourceId': 'src_gone', 'onlineId': '4'},
+          'junk',
+        ],
+      },
+    );
+    final back = alternativesOf(
+      song,
+      allowedSourceIds: {'builtin_wy', 'builtin_tx'},
+    );
+    expect(back.length, 1);
+    expect(back.single.onlineId, '3');
+  });
 }

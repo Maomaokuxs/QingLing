@@ -15,11 +15,24 @@ const String musicFreeShimJs = r'''
   'use strict';
   var g = globalThis;
 
-  // 宿主注入的安全随机种子播种 Math.random：QuickJS 默认
-  // 随机可能可预测，插件的盐值/randomBytes 不该走它。
-  if (Array.isArray(g.__ql_random_seed) && g.__ql_random_seed.length >= 4) {
+  // 宿主注入的安全随机种子：捕获进闭包后立刻删掉
+  // 全局，插件读不到种子。Math.random 用派生状态
+  // （观察输出最多预测 Math.random 本身）；盐值与
+  // randomBytes 走独立密钥的 SHA-256 计数器流，
+  // 密钥只在闭包里，插件拿到输出也推不回密钥。
+  var secureRandomBytes = function (n) {
+    var out = [];
+    for (var i = 0; i < n; i++) out.push(Math.floor(Math.random() * 256));
+    return out;
+  };
+  if (Array.isArray(g.__ql_random_seed) && g.__ql_random_seed.length >= 16) {
+    var seedBytes = g.__ql_random_seed.slice();
+    delete g.__ql_random_seed;
+    var mathKey = sha256Bytes(seedBytes.concat(utf8EncodeTag('math')));
+    var byteKey = sha256Bytes(seedBytes.concat(utf8EncodeTag('bytes')));
+    seedBytes = null;
     var seedState = 0;
-    g.__ql_random_seed.forEach(function (b, i) {
+    mathKey.forEach(function (b, i) {
       seedState = (seedState ^ ((b & 0xff) << ((i % 4) * 8))) >>> 0;
       seedState = (Math.imul(seedState, 2654435761) >>> 0);
     });
@@ -31,6 +44,32 @@ const String musicFreeShimJs = r'''
       t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+    var byteCounter = 0;
+    var bytePool = [];
+    secureRandomBytes = function (n) {
+      var out = [];
+      while (out.length < n) {
+        if (bytePool.length === 0) {
+          byteCounter++;
+          var ctr = [
+            (byteCounter >>> 24) & 0xff, (byteCounter >>> 16) & 0xff,
+            (byteCounter >>> 8) & 0xff, byteCounter & 0xff
+          ];
+          bytePool = sha256Bytes(byteKey.concat(ctr));
+        }
+        var take = Math.min(bytePool.length, n - out.length);
+        out = out.concat(bytePool.slice(0, take));
+        bytePool = bytePool.slice(take);
+      }
+      return out;
+    };
+  } else {
+    delete g.__ql_random_seed;
+  }
+  function utf8EncodeTag(tag) {
+    var out = [];
+    for (var i = 0; i < tag.length; i++) out.push(tag.charCodeAt(i) & 0xff);
+    return out;
   }
 
   // ---------- 基础工具 ----------
@@ -942,8 +981,7 @@ const String musicFreeShimJs = r'''
           dataBytes = raw.slice(16);
         } else dataBytes = raw;
       } else {
-        salt = [];
-        for (var i = 0; i < 8; i++) salt.push(Math.floor(Math.random() * 256));
+        salt = secureRandomBytes(8);
         dataBytes = wordArrayToBytes(toWordArray(message));
       }
       var derived = evpBytesToKey(utf8Encode(key), salt || [], 32, 16);
@@ -1037,9 +1075,7 @@ const String musicFreeShimJs = r'''
           return bytesToWordArray(words || []);
         },
         random: function (n) {
-          var bytes = [];
-          for (var i = 0; i < n; i++) bytes.push(Math.floor(Math.random() * 256));
-          return bytesToWordArray(bytes);
+          return bytesToWordArray(secureRandomBytes(Math.max(0, n | 0)));
         }
       }
     },
@@ -1264,6 +1300,7 @@ const String musicFreeShimJs = r'''
     hostHttp: hostHttp,
     qsStringify: qsStringify,
     md5Bytes: md5Bytes,
+    secureRandomBytes: secureRandomBytes,
     aesKeyExpand: aesKeyExpand,
     aesBlock: aesBlock,
     BN: BN

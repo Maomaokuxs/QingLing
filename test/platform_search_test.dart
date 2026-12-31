@@ -34,7 +34,7 @@ void main() {
                 'al': {
                   'id': 18905,
                   'name': '叶惠美',
-                  'picUrl': 'https://p1.example/a.jpg',
+                  'picUrl': 'https://p1.example.com/a.jpg',
                 },
                 'dt': 269000,
                 'privilege': {'maxbr': 999000, 'maxBrLevel': 'hires'},
@@ -57,7 +57,7 @@ void main() {
       expect(song.title, '晴天');
       expect(song.artist, '周杰伦');
       expect(song.album, '叶惠美');
-      expect(song.artworkUrl, 'https://p1.example/a.jpg');
+      expect(song.artworkUrl, 'https://p1.example.com/a.jpg');
       expect(song.durationMs, 269000);
       expect(song.raw['source'], 'wy');
       expect(song.raw['songmid'], 186016);

@@ -25,7 +25,11 @@ class RaceWin<T> {
 
 class RaceEvent {
   const RaceEvent(this.kind, this.index, this.elapsed, [this.error]);
-  final String kind; // launch / win / fail / soft_timeout
+
+  /// launch / slow（软超时提示，非终局）/ win / fail。
+  /// win 与 fail 是终局事件，每路最多发一次：软超时
+  /// 后迟到成功只记 win，不先记 fail 再记 win 双记。
+  final String kind;
   final int index;
   final Duration elapsed;
   final Object? error;
@@ -46,17 +50,45 @@ Future<RaceWin<T>> hedgedRace<T>(
   Duration softTimeout = const Duration(seconds: 12),
   Duration totalCap = const Duration(seconds: 45),
   void Function(RaceEvent event)? onEvent,
+
+  /// 与 [tasks] 平行的取消回调：胜出/总上限后对仍
+  /// 在跑的落败路逐个调用一次，调用方据此中止底层
+  /// 请求，不让落败路继续占连接与配额。
+  List<void Function()?>? onLoserCancel,
 }) {
   if (tasks.isEmpty) {
     return Future.error(RaceAllFailed(null, const []));
   }
+  if (tasks.length > 16) tasks = tasks.sublist(0, 16);
   final completer = Completer<RaceWin<T>>();
   final watch = Stopwatch()..start();
   final errors = List<Object?>.filled(tasks.length, null);
   var launched = 0;
-  var settled = 0; // 已明确失败或软超时的路数
   var running = 0; // 底层仍在跑（含软超时后迟到中的）
   var done = false;
+  final launchedSet = <int>{};
+  final finishedSet = <int>{};
+  final terminalEmitted = <int>{};
+  final cancelCalled = <int>{};
+
+  void emitTerminal(String kind, int index, [Object? error]) {
+    if (!terminalEmitted.add(index)) return;
+    onEvent?.call(RaceEvent(kind, index, watch.elapsed, error));
+  }
+
+  void cancelLosers({int? except}) {
+    if (onLoserCancel == null) return;
+    for (final index in launchedSet) {
+      if (index == except || finishedSet.contains(index)) continue;
+      if (!cancelCalled.add(index)) continue;
+      if (index < onLoserCancel.length) {
+        try {
+          onLoserCancel[index]?.call();
+        } catch (_) {}
+      }
+    }
+  }
+
   Timer? hedgeTimer;
   Timer? capTimer;
 
@@ -65,6 +97,16 @@ Future<RaceWin<T>> hedgedRace<T>(
     done = true;
     hedgeTimer?.cancel();
     capTimer?.cancel();
+    cancelLosers();
+    for (final index in launchedSet) {
+      if (!finishedSet.contains(index)) {
+        emitTerminal(
+          'fail',
+          index,
+          errors[index] ?? TimeoutException('解析总上限超时', totalCap),
+        );
+      }
+    }
     Object? last;
     for (final e in errors) {
       if (e != null) last = e;
@@ -84,15 +126,17 @@ Future<RaceWin<T>> hedgedRace<T>(
   void launchNext() {
     if (done || launched >= tasks.length) return;
     final index = launched++;
+    launchedSet.add(index);
     running++;
     onEvent?.call(RaceEvent('launch', index, watch.elapsed));
     var softTimedOut = false;
     final softTimer = Timer(softTimeout, () {
-      if (done) return;
+      if (done || finishedSet.contains(index)) return;
       softTimedOut = true;
-      settled++;
       errors[index] ??= TimeoutException('解析软超时', softTimeout);
-      onEvent?.call(RaceEvent('soft_timeout', index, watch.elapsed));
+      // slow 只是提示不是终局：健康只在 win/fail
+      // 终局事件记一次，迟到成功不双记。
+      onEvent?.call(RaceEvent('slow', index, watch.elapsed));
       // 本路太慢：立刻发下一个，不再等对冲间隔。
       launchNext();
       maybeFinishError();
@@ -107,21 +151,23 @@ Future<RaceWin<T>> hedgedRace<T>(
       (value) {
         softTimer.cancel();
         running--;
+        finishedSet.add(index);
         if (done) return;
         done = true;
         hedgeTimer?.cancel();
         capTimer?.cancel();
-        onEvent?.call(RaceEvent('win', index, watch.elapsed));
+        cancelLosers(except: index);
+        emitTerminal('win', index);
         completer.complete(RaceWin(value, index, watch.elapsed));
       },
       onError: (Object e) {
         softTimer.cancel();
         running--;
+        finishedSet.add(index);
         if (done) return;
+        errors[index] = e;
+        emitTerminal('fail', index, e);
         if (!softTimedOut) {
-          settled++;
-          errors[index] = e;
-          onEvent?.call(RaceEvent('fail', index, watch.elapsed, e));
           // 明确失败立刻发下一个，不等对冲间隔。
           launchNext();
         }
@@ -141,8 +187,6 @@ Future<RaceWin<T>> hedgedRace<T>(
     finishError();
   });
   launchNext();
-  // settled 只作可读性保留，避免未用警告时参与判断。
-  assert(settled >= 0);
   return completer.future;
 }
 

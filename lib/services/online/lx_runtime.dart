@@ -28,8 +28,14 @@ class LxRuntime {
   final void Function(String sourceId, String log)? onUpdateAlert;
   final String _code;
   PluginIsolateRuntime? _runtime;
+  Future<PluginIsolateRuntime>? _runtimeFuture;
   Future<void> _chain = Future.value();
   bool _disposed = false;
+  int _queued = 0;
+  int _active = 0;
+  DateTime lastUsedAt = DateTime.now();
+  bool get isDisposed => _disposed;
+  bool get isBusy => _active > 0 || _queued > 0;
 
   // 星海等落雪源首次解析要先拉配置/探活，实测约 12s，
   // 12s 上限会把首次点播判超时；放宽到 30s，
@@ -116,28 +122,57 @@ class LxRuntime {
         '})();\n';
   }
 
-  Future<PluginIsolateRuntime> _ensureRuntime() async {
+  Future<PluginIsolateRuntime> _ensureRuntime() {
     final existing = _runtime;
-    if (existing != null) return existing;
-    final runtime = await PluginIsolateRuntime.spawn(
-      pluginLabel: meta.platform,
-    );
-    final info = parseLxHeader(_code);
-    final load = await runtime.evaluate(
-      asciiEscapeJs(_loadScript(_code, info)),
-    );
-    if (load.isError) {
-      runtime.dispose();
-      throw OnlineException(
-        '落雪源「${meta.platform}」加载失败：${_shortError(load.result)}',
-      );
+    if (existing != null && !existing.isDead) return Future.value(existing);
+    if (existing != null) {
+      _runtime = null;
+      _initedReady = false;
+      _initedWaited = false;
+      _initedFuture = null;
     }
-    _runtime = runtime;
-    return runtime;
+    // 并发首调/预热共用同一建运行时 future，不双建；
+    // 建的过程中被 dispose 的建完立刻销毁不复活。
+    return _runtimeFuture ??= () async {
+      try {
+        final runtime = await PluginIsolateRuntime.spawn(
+          pluginLabel: meta.platform,
+        );
+        if (_disposed) {
+          runtime.dispose();
+          throw OnlineException('落雪源「${meta.platform}」已被移除');
+        }
+        final info = parseLxHeader(_code);
+        final load = await runtime.evaluate(
+          asciiEscapeJs(_loadScript(_code, info)),
+        );
+        if (load.isError) {
+          runtime.dispose();
+          throw OnlineException(
+            '落雪源「${meta.platform}」加载失败：${_shortError(load.result)}',
+          );
+        }
+        if (_disposed) {
+          runtime.dispose();
+          throw OnlineException('落雪源「${meta.platform}」已被移除');
+        }
+        _runtime = runtime;
+        return runtime;
+      } finally {
+        _runtimeFuture = null;
+      }
+    }();
   }
 
   bool _initedReady = false;
   bool _initedWaited = false;
+  Future<void>? _initedFuture;
+
+  Future<void> _waitInitedOnce(PluginIsolateRuntime runtime) {
+    if (_initedReady || _initedWaited) return Future.value();
+    _initedWaited = true;
+    return _initedFuture ??= _waitInited(runtime);
+  }
 
   Future<void> _waitInited(PluginIsolateRuntime runtime) async {
     try {
@@ -166,7 +201,12 @@ class LxRuntime {
     } catch (_) {
       // 初始化等待失败不阻塞：调用时 handler 不在会明确报错。
       // 超时硬终止过的 runtime 清掉引用，下次调用重建。
-      if (runtime.isDead && identical(_runtime, runtime)) _runtime = null;
+      if (runtime.isDead && identical(_runtime, runtime)) {
+        _runtime = null;
+        _initedReady = false;
+        _initedWaited = false;
+        _initedFuture = null;
+      }
     }
   }
 
@@ -180,8 +220,19 @@ class LxRuntime {
     if (_disposed) {
       return Future.error(OnlineException('落雪源「${meta.platform}」已被移除'));
     }
+    if (_queued >= 8) {
+      return Future.error(OnlineException('落雪源「${meta.platform}」调用排队过多，已拒绝'));
+    }
+    _queued++;
+    lastUsedAt = DateTime.now();
     final completer = Completer<Object?>();
     _chain = _chain.then((_) async {
+      _queued--;
+      if (_disposed) {
+        completer.completeError(OnlineException('落雪源「${meta.platform}」已被移除'));
+        return;
+      }
+      _active++;
       try {
         completer.complete(
           await _callNow(
@@ -192,6 +243,9 @@ class LxRuntime {
         );
       } catch (e) {
         completer.completeError(e);
+      } finally {
+        _active--;
+        lastUsedAt = DateTime.now();
       }
     });
     return completer.future;
@@ -203,12 +257,9 @@ class LxRuntime {
     required Map<String, dynamic> musicInfo,
   }) async {
     final runtime = await _ensureRuntime();
-    if (!_initedReady && !_initedWaited) {
-      // 首次调用等初始化完成（上限与探针一致）；
-      // 只等一次，等不到也继续调，handler 在就能解析。
-      _initedWaited = true;
-      await _waitInited(runtime);
-    }
+    // 首次调用等初始化完成（上限与探针一致）；
+    // 只等一次，等不到也继续调，handler 在就能解析。
+    await _waitInitedOnce(runtime);
     try {
       final args = jsonEncode({
         'source': source,
@@ -239,7 +290,15 @@ class LxRuntime {
       _runtime = null;
       _initedReady = false;
       _initedWaited = false;
+      _initedFuture = null;
       throw OnlineException('落雪源「${meta.platform}」响应超时');
+    } finally {
+      if (_runtime?.isDead ?? false) {
+        _runtime = null;
+        _initedReady = false;
+        _initedWaited = false;
+        _initedFuture = null;
+      }
     }
   }
 
@@ -248,12 +307,10 @@ class LxRuntime {
   /// 失败静默：真解析时还会走完整链并明确报错。
   Future<void> prewarm() async {
     if (_disposed) return;
+    lastUsedAt = DateTime.now();
     try {
       final runtime = await _ensureRuntime();
-      if (!_initedReady && !_initedWaited) {
-        _initedWaited = true;
-        await _waitInited(runtime);
-      }
+      await _waitInitedOnce(runtime);
     } catch (_) {}
   }
 
@@ -264,33 +321,107 @@ class LxRuntime {
   }
 }
 
-/// 落雪运行时池：按音源 id 缓存，删音源/停用时失效重建。
+/// 落雪运行时池：按音源 id 缓存，删音源/停用时
+/// 失效重建。并发 obtain 共用同一 future 不双建；
+/// obtain 中途被失效的建完即销毁不复活；空闲
+/// 超时回收，池大小封顶淘汰最久未用且不忙的。
 class LxRuntimePool {
   LxRuntimePool({this.onUpdateAlert});
 
   final void Function(String sourceId, String log)? onUpdateAlert;
   final _runtimes = <String, LxRuntime>{};
+  final _pending = <String, Future<LxRuntime>>{};
+  final _generations = <String, int>{};
+  Timer? _sweepTimer;
+  static const _idleLimit = Duration(minutes: 10);
+  static const _maxRuntimes = 8;
+
+  void _ensureSweep() {
+    _sweepTimer ??= Timer.periodic(const Duration(minutes: 1), (_) {
+      _sweepIdle();
+      if (_runtimes.isEmpty && _pending.isEmpty) {
+        _sweepTimer?.cancel();
+        _sweepTimer = null;
+      }
+    });
+  }
+
+  void _sweepIdle() {
+    final now = DateTime.now();
+    final idle = [
+      for (final e in _runtimes.entries)
+        if (!e.value.isBusy && now.difference(e.value.lastUsedAt) > _idleLimit)
+          e.key,
+    ];
+    for (final id in idle) {
+      invalidate(id);
+    }
+  }
 
   Future<LxRuntime> obtain(
     OnlineSourceMeta meta,
     Future<String?> Function() readCode,
-  ) async {
+  ) {
+    _ensureSweep();
+    _sweepIdle();
     final existing = _runtimes[meta.id];
-    if (existing != null) return existing;
-    final code = await readCode();
-    if (code == null || code.isEmpty) {
-      throw OnlineException('落雪源「${meta.platform}」脚本文件不存在');
+    if (existing != null && !existing.isDisposed) {
+      existing.lastUsedAt = DateTime.now();
+      return Future.value(existing);
     }
-    final runtime = LxRuntime._(meta, code, onUpdateAlert: onUpdateAlert);
-    _runtimes[meta.id] = runtime;
-    return runtime;
+    final pending = _pending[meta.id];
+    if (pending != null) return pending;
+    final generation = _generations[meta.id] ?? 0;
+    late Future<LxRuntime> future;
+    future = () async {
+      try {
+        final code = await readCode();
+        if (code == null || code.isEmpty) {
+          throw OnlineException('落雪源「${meta.platform}」脚本文件不存在');
+        }
+        final runtime = LxRuntime._(meta, code, onUpdateAlert: onUpdateAlert);
+        if ((_generations[meta.id] ?? 0) != generation) {
+          runtime.dispose();
+          throw OnlineException('落雪源「${meta.platform}」已被移除');
+        }
+        _runtimes[meta.id] = runtime;
+        _evictOverflow(keep: meta.id);
+        return runtime;
+      } finally {
+        if (identical(_pending[meta.id], future)) {
+          _pending.remove(meta.id);
+        }
+      }
+    }();
+    _pending[meta.id] = future;
+    return future;
+  }
+
+  void _evictOverflow({required String keep}) {
+    while (_runtimes.length > _maxRuntimes) {
+      String? victim;
+      DateTime? oldest;
+      for (final e in _runtimes.entries) {
+        if (e.key == keep || e.value.isBusy) continue;
+        if (oldest == null || e.value.lastUsedAt.isBefore(oldest)) {
+          oldest = e.value.lastUsedAt;
+          victim = e.key;
+        }
+      }
+      if (victim == null) return;
+      invalidate(victim);
+    }
   }
 
   void invalidate(String id) {
+    _generations[id] = (_generations[id] ?? 0) + 1;
     _runtimes.remove(id)?.dispose();
   }
 
   void invalidateAll() {
+    for (final id in {..._runtimes.keys, ..._pending.keys}) {
+      _generations[id] = (_generations[id] ?? 0) + 1;
+    }
     for (final r in _runtimes.values) {
       r.dispose();
     }
