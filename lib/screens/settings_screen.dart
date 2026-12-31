@@ -991,13 +991,19 @@ class _DataTileState extends State<DataTile> {
   String _safeFileName(String name) =>
       name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
 
-  Future<void> _saveTextFile(String fileName, String content) async {
+  Future<void> _saveTextFile(
+    String fileName,
+    String content, {
+    String? note,
+  }) async {
     final path = await FilePicker.platform.saveFile(
       dialogTitle: '保存文件',
       fileName: fileName,
       bytes: Uint8List.fromList(utf8.encode(content)),
     );
-    if (path != null) _snack('已保存 $fileName');
+    if (path != null) {
+      _snack('已保存 $fileName${note == null ? '' : '（$note）'}');
+    }
   }
 
   Future<void> _exportAllPlaylists() async {
@@ -1042,9 +1048,13 @@ class _DataTileState extends State<DataTile> {
     );
     if (picked == null || !mounted) return;
     try {
+      final result = PlaylistTransferService.exportM3u8Detailed(picked);
       await _saveTextFile(
         '${_safeFileName(picked.name)}.m3u8',
-        PlaylistTransferService.exportM3u8(picked),
+        result.content,
+        note: result.skipped > 0
+            ? '${result.skipped} 首无法写入 M3U8 已跳过'
+            : null,
       );
     } catch (e) {
       AppLog.warn('playlist export one failed', e);
