@@ -119,6 +119,11 @@ class OnlineService {
   /// 已启用的落雪源：只负责播放解析，优先于曲库插件自身解析。
   static List<OnlineSourceMeta> get enabledLxSources => lxSourcesOf(sources);
 
+  /// 插件存储问题提示（索引损坏/文件丢失/保存失败），
+  /// 管理页监听显示，与真空状态区分。
+  static ValueNotifier<String?> get storeLoadIssue => _store.loadIssue;
+  static ValueNotifier<String?> get storeSaveIssue => _store.saveIssue;
+
   static bool get hasAnySource => _store.hasAny;
   static bool get hasLibrarySource => enabledLibrarySources.isNotEmpty;
 

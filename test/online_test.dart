@@ -271,6 +271,53 @@ void main() {
       expect(OnlineService.hasAnySource, isFalse);
     });
 
+    test('索引损坏与真空区分：loadIssue 有提示', () async {
+      final dir = Directory('${tmp.path}/plugins');
+      await dir.create(recursive: true);
+      await File('${dir.path}/index.json').writeAsString('not json');
+      await PluginStore.instance.load();
+      expect(PluginStore.instance.sources.value, isEmpty);
+      expect(PluginStore.instance.loadIssue.value, isNotNull);
+    });
+
+    test('插件文件丢失计数提示，不静默消失', () async {
+      final meta = OnlineSourceMeta.fromProbe(
+        id: 'src_1',
+        fileName: 'src_1.js',
+        probe: {
+          'platform': '测试源',
+          'methods': ['search'],
+        },
+      );
+      await PluginStore.instance.save(meta, 'code');
+      await File('${tmp.path}/plugins/src_1.js').delete();
+      await PluginStore.instance.load();
+      expect(PluginStore.instance.sources.value, isEmpty);
+      expect(PluginStore.instance.loadIssue.value, contains('文件丢失'));
+    });
+
+    test('索引写不进去时导入回滚并抛错，不留半成品', () async {
+      final dir = Directory('${tmp.path}/plugins');
+      await dir.create(recursive: true);
+      // index.json 占成目录，写入必失败。
+      await Directory('${dir.path}/index.json').create();
+      final meta = OnlineSourceMeta.fromProbe(
+        id: 'src_1',
+        fileName: 'src_1.js',
+        probe: {
+          'platform': '测试源',
+          'methods': ['search'],
+        },
+      );
+      await expectLater(
+        PluginStore.instance.save(meta, 'code'),
+        throwsA(isA<OnlineException>()),
+      );
+      expect(PluginStore.instance.sources.value, isEmpty);
+      expect(PluginStore.instance.saveIssue.value, isNotNull);
+      expect(await File('${dir.path}/src_1.js').exists(), isFalse);
+    });
+
     test('同 platform 再导入视为更新替换不堆重复', () async {
       OnlineSourceMeta meta(String id) => OnlineSourceMeta.fromProbe(
         id: id,

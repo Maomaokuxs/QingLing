@@ -1861,6 +1861,24 @@ class SourceManageBody extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const QSection('已导入的音源插件'),
+                  // 存储问题（索引损坏/文件丢失/保存失败）就地
+                  // 提示，与「还没导入」的空状态分开，不静默。
+                  for (final issueNotifier in [
+                    OnlineService.storeLoadIssue,
+                    OnlineService.storeSaveIssue,
+                  ])
+                    ValueListenableBuilder<String?>(
+                      valueListenable: issueNotifier,
+                      builder: (context, issue, _) => issue == null
+                          ? const SizedBox.shrink()
+                          : Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                              child: Text(
+                                issue,
+                                style: QTokens.of(context).caption,
+                              ),
+                            ),
+                    ),
                   if (sources.length > 1)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
