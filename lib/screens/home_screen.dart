@@ -67,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // 调试触发扫描走 SystemChannel 的 startScan 回调（自动化测试用广播）。
   String? _playingPath;
   Timer? _previewTimer;
+  bool _deleting = false; // 删除防重入（D2）
 
   @override
   void initState() {
@@ -374,6 +375,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _confirmDelete() async {
+    if (_deleting) return;
+    _deleting = true;
+    try {
+      await _confirmDeleteInner();
+    } finally {
+      _deleting = false;
+    }
+  }
+
+  Future<void> _confirmDeleteInner() async {
     // 收集待删文件（按分组）
     final toDelete = <DuplicateGroup, List<SongFile>>{};
     for (final gg in groups) {
@@ -458,92 +469,133 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
-    if (ok != true) return;
-    final paths = <String>[];
-    final ids = <int>[];
-    for (final gg in groups) {
-      final sel = selections[gg.key] ?? {};
-      for (final s in gg.songs) {
-        if (sel.contains(s.path)) {
-          paths.add(s.path);
-          ids.add(s.id);
-        }
+    if (ok != true || !mounted) return;
+    // 只用确认时的快照，不重收集勾选（确认期间勾选可能已变）。
+    final snapshot = <String, SongFile>{};
+    for (final songs in toDelete.values) {
+      for (final song in songs) {
+        snapshot[song.path] = song;
       }
     }
-    // 安全删除：先备份到回收站再删除。
-    // 只有成功备份的文件才删——没进回收站的绝不能动，
-    // 否则一旦复制失败就是丢数据。
-    final trashRecords = await TrashService.moveToTrash(paths);
-    final okPaths = trashRecords.map((r) => r.originalPath).toSet();
-    final delPaths = <String>[];
-    final delIds = <int>[];
-    for (var i = 0; i < paths.length; i++) {
-      if (okPaths.contains(paths[i])) {
-        delPaths.add(paths[i]);
-        delIds.add(ids[i]);
-      }
-    }
-    final deleted = await DeleteService.deleteFiles(delPaths, delIds);
-    if (deleted.isEmpty) {
-      // 用户取消了系统删除确认：回滚回收站，
-      // 避免留下"没删掉"的幽灵记录
-      await TrashService.discardRecords(trashRecords);
+    // 删除清单先行保存并验证（D7）：存不下就中止，一个都不删。
+    final ExportList pending;
+    try {
+      pending =
+          await ExportListService.savePendingDelete(snapshot.values.toList());
+    } catch (e) {
+      AppLog.warn('home pending delete list failed', e);
+      if (mounted) qSnack(context, '删除清单保存失败，未删除任何文件');
       return;
     }
-    // 删除成功：先把被删的歌存一份删除备份到删除记录，
-    // 之后可从清单里恢复回收站里的歌。
-    final deletedSongs = toDelete.values
-        .expand((e) => e)
-        .where((s) => deleted.contains(s.path))
-        .toList();
-    await ExportListService.saveSongs(deletedSongs, source: 'delete');
-    if (!mounted) return;
-    // 删掉的文件可能正在试听：停掉播放器并清掉试听状态
-    await _player.stop();
-    _previewTimer?.cancel();
-    _playProgress.value = 0;
-    setState(() => _playingPath = null);
-    coordinator.applyDeletion(deleted.toSet(), deleted.length);
-    await PlayerService.instance.removePaths(deleted.toSet());
-    final exportPath = await TrashService.exportList(trashRecords);
-    if (!mounted) return;
-    final deletedSet = deleted.toSet();
-    final deletedRecords = trashRecords
-        .where((r) => deletedSet.contains(r.originalPath))
-        .toList();
-    final freedBytes = deletedRecords.fold(0, (p, e) => p + e.size);
-    await showDialog(
-      context: context,
-      builder: (c) => QDialog(
-        title: const Text('已移至回收站'),
-        content: Text(
-          '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
-          '${exportPath != null ? '\n清单已导出到 $exportPath。' : ''}'
-          '\n删除备份已保存，可在回收站的删除记录中查看并恢复。',
-        ),
-        actions: [
-          QButton(
-            label: '撤销',
-            secondary: true,
-            onTap: () async {
-              Navigator.pop(c);
-              final n = await TrashService.restoreLastBatch();
-              if (!mounted) return;
-              qSnack(context, n > 0 ? '已撤销 $n 个，请再次整理扫描' : '无可撤销');
-            },
+    try {
+      // 安全删除：先备份到回收站再删除。只有成功备份的
+      // 文件才删——没进回收站的绝不能动，否则就是丢数据。
+      final trashRecords =
+          await TrashService.moveToTrash(snapshot.keys.toList());
+      final recordByPath = {for (final r in trashRecords) r.originalPath: r};
+      final notBackedUp =
+          snapshot.keys.where((path) => !recordByPath.containsKey(path)).length;
+      final targets = [
+        for (final r in trashRecords)
+          DeleteTarget(
+            path: r.originalPath,
+            id: snapshot[r.originalPath]?.id ?? 0,
+            size: r.size,
+            mtimeMs: r.mtimeMs,
           ),
-          QButton(
-            label: '导出报告',
-            secondary: true,
-            onTap: () => ShareService.shareText(
-              _buildDeleteReport(deletedRecords),
-              title: '分享清理报告',
+      ];
+      final result = await DeleteService.deleteTargets(targets);
+      // 只回滚确认没删掉的；unknown 绝不回滚（D4），
+      // 宁可留一份可恢复副本。
+      await TrashService.discardRecords([
+        for (final r in trashRecords)
+          if (result.rollbackSafe.contains(r.originalPath)) r,
+      ]);
+      await ExportListService.finalizePendingDelete(
+        pending.id,
+        {...result.deleted, ...result.unknown},
+      );
+      final deleted = result.deleted;
+      if (!mounted) return;
+      if (deleted.isEmpty) {
+        qSnack(
+          context,
+          result.unknown.isNotEmpty
+              ? '删除结果无法确认，回收站备份已保留'
+              : result.cancelled.isNotEmpty
+                  ? '已取消，文件未动'
+                  : '未删除任何文件',
+        );
+        return;
+      }
+      final keptRecords = trashRecords
+          .where((r) =>
+              deleted.contains(r.originalPath) ||
+              result.unknown.contains(r.originalPath))
+          .toList();
+      final exportPath = await ExportListService.exportDeleteListText([
+        for (final r in keptRecords)
+          (name: r.name, size: r.size, originalPath: r.originalPath),
+      ]);
+      if (!mounted) return;
+      // 删掉的文件可能正在试听：停掉播放器并清掉试听状态
+      await _player.stop();
+      _previewTimer?.cancel();
+      _playProgress.value = 0;
+      setState(() => _playingPath = null);
+      coordinator.applyDeletion(deleted, deleted.length);
+      await PlayerService.instance.removePaths(deleted);
+      if (!mounted) return;
+      final deletedRecords = trashRecords
+          .where((r) => deleted.contains(r.originalPath))
+          .toList();
+      final freedBytes = deletedRecords.fold(0, (p, e) => p + e.size);
+      final partial = notBackedUp + result.failed.length + result.cancelled.length;
+      if (partial > 0 || result.unknown.isNotEmpty) {
+        qSnack(
+          context,
+          '已删 ${deleted.length} 个'
+          '${partial > 0 ? '，$partial 个未删（备份失败/取消/身份变化）' : ''}'
+          '${result.unknown.isNotEmpty ? '，${result.unknown.length} 个结果无法确认、备份已保留' : ''}',
+        );
+      }
+      await showDialog(
+        context: context,
+        builder: (c) => QDialog(
+          title: const Text('已移至回收站'),
+          content: Text(
+            '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
+            '${exportPath != null ? '\n清单已导出到 $exportPath。' : ''}'
+            '\n删除备份已保存，可在回收站的删除记录中查看并恢复。',
+          ),
+          actions: [
+            QButton(
+              label: '撤销',
+              secondary: true,
+              onTap: () async {
+                Navigator.pop(c);
+                final n = await TrashService.restoreLastBatch();
+                if (!mounted) return;
+                qSnack(context, n > 0 ? '已撤销 $n 个，请再次整理扫描' : '无可撤销');
+              },
             ),
-          ),
-          QButton(label: '完成', onTap: () => Navigator.pop(c)),
-        ],
-      ),
-    );
+            QButton(
+              label: '导出报告',
+              secondary: true,
+              onTap: () => ShareService.shareText(
+                _buildDeleteReport(deletedRecords),
+                title: '分享清理报告',
+              ),
+            ),
+            QButton(label: '完成', onTap: () => Navigator.pop(c)),
+          ],
+        ),
+      );
+    } catch (e) {
+      // 异常时状态未知：不回滚任何备份，pending 清单保留。
+      AppLog.warn('home delete failed', e);
+      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
+    }
   }
 
   void _maybeFocusGroup(List<DuplicateGroup> list) {
