@@ -142,8 +142,101 @@ object DataDir {
         }
     }
 
-    fun writeText(ctx: Context, root: Root, sub: String, name: String, content: String): Boolean =
-        writeBytes(ctx, root, sub, name, content.toByteArray(Charsets.UTF_8))
+    /// 原子写文本：先写临时名并验大小，再备份旧文件、改名
+    /// 替换、删备份；任一步失败回滚旧文件，绝不先删后写
+    /// 把唯一副本暴露在写一半的窗口里。
+    fun writeText(ctx: Context, root: Root, sub: String, name: String, content: String): Boolean {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val stamp = System.nanoTime()
+        val tmp = ".tmp-$name-$stamp"
+        val bak = ".tmp-bak-$name-$stamp"
+        return try {
+            if (!writeBytes(ctx, root, sub, tmp, bytes)) return false
+            if (sizeOf(ctx, root, sub, tmp) != bytes.size.toLong()) {
+                delete(ctx, root, sub, tmp)
+                deleteOwnVariants(ctx, root, sub, tmp)
+                return false
+            }
+            val hadOld = exists(ctx, root, sub, name)
+            if (hadOld && !rename(ctx, root, sub, name, bak)) {
+                delete(ctx, root, sub, tmp)
+                return false
+            }
+            if (!rename(ctx, root, sub, tmp, name) ||
+                sizeOf(ctx, root, sub, name) != bytes.size.toLong()
+            ) {
+                delete(ctx, root, sub, name)
+                delete(ctx, root, sub, tmp)
+                if (hadOld) rename(ctx, root, sub, bak, name)
+                return false
+            }
+            if (hadOld) delete(ctx, root, sub, bak)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "datadir writeText atomic $sub/$name: ${e.message}")
+            try { delete(ctx, root, sub, tmp) } catch (_: Exception) {}
+            // 旧文件已改名备份、正名缺失时尝试回滚
+            try {
+                if (!exists(ctx, root, sub, name) && exists(ctx, root, sub, bak)) {
+                    rename(ctx, root, sub, bak, name)
+                }
+            } catch (_: Exception) {}
+            false
+        }
+    }
+
+    /// 同目录改名；只有落名与目标名完全一致才算成功，
+    /// 被 provider 自动改成变体名视为失败并清理变体。
+    private fun rename(
+        ctx: Context, root: Root, sub: String, from: String, to: String
+    ): Boolean {
+        return try {
+            when (root) {
+                is Root.Default -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        val src = defaultFile(sub, from)
+                        val dst = defaultFile(sub, to)
+                        src.exists() && src.renameTo(dst)
+                    } else {
+                        val q = defaultQuery(ctx, sub, from) ?: return false
+                        val v = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, to)
+                        }
+                        if (ctx.contentResolver.update(q.first, v, null, null) <= 0) {
+                            false
+                        } else if (displayNameOf(ctx, q.first) == to) {
+                            true
+                        } else {
+                            // 落成变体名：删掉这份，调用方回滚
+                            try {
+                                ctx.contentResolver.delete(q.first, null, null)
+                            } catch (_: Exception) {}
+                            false
+                        }
+                    }
+                }
+                is Root.Custom -> {
+                    val uri = safFindFile(ctx, root.treeUri, sub, from)
+                        ?: return false
+                    val renamed = DocumentsContract.renameDocument(
+                        ctx.contentResolver, uri, to
+                    ) ?: return false
+                    if (safDisplayName(ctx, renamed) == to) {
+                        true
+                    } else {
+                        try {
+                            DocumentsContract.deleteDocument(
+                                ctx.contentResolver, renamed)
+                        } catch (_: Exception) {}
+                        false
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "datadir rename $sub/$from->$to: ${e.message}")
+            false
+        }
+    }
 
     fun readText(ctx: Context, root: Root, sub: String, name: String): String? {
         return try {
@@ -235,15 +328,15 @@ object DataDir {
         }
     }
 
+    /// 列目录：失败向上抛，绝不装作空目录——清扫/搬移
+    /// 拿空表会误判无文件而删/漏。临时文件不对外列出。
     fun list(ctx: Context, root: Root, sub: String): List<Map<String, Any>> {
-        return try {
-            when (root) {
-                is Root.Default -> defaultList(ctx, sub)
-                is Root.Custom -> safList(ctx, root.treeUri, sub)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "datadir list $sub: ${e.message}")
-            emptyList()
+        val entries = when (root) {
+            is Root.Default -> defaultList(ctx, sub)
+            is Root.Custom -> safList(ctx, root.treeUri, sub)
+        }
+        return entries.filter {
+            !(it["name"] as? String ?: "").startsWith(".tmp-")
         }
     }
 
@@ -497,9 +590,12 @@ object DataDir {
     private fun defaultList(ctx: Context, sub: String): List<Map<String, Any>> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             val dir = defaultFile(sub, "").parentFile
-            return dir?.listFiles()?.filter { it.isFile }?.map {
+            if (dir == null || !dir.exists()) return emptyList()
+            val files = dir.listFiles()
+                ?: throw IllegalStateException("list $sub failed")
+            return files.filter { it.isFile }.map {
                 mapOf("name" to it.name, "size" to it.length())
-            } ?: emptyList()
+            }
         }
         val out = mutableListOf<Map<String, Any>>()
         val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -508,7 +604,10 @@ object DataDir {
         )
         val selection = "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)"
         val args = arrayOf("$DEFAULT_REL/$sub/", "$DEFAULT_REL/$sub")
-        ctx.contentResolver.query(collection, projection, selection, args, null)?.use { c ->
+        val cursor = ctx.contentResolver.query(
+            collection, projection, selection, args, null
+        ) ?: throw IllegalStateException("list $sub query failed")
+        cursor.use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(0) ?: continue
                 val size = if (c.isNull(1)) 0L else c.getLong(1)
@@ -535,7 +634,9 @@ object DataDir {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME
         )
-        ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+        val cursor = ctx.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: throw IllegalStateException("saf list children failed")
+        cursor.use { c ->
             while (c.moveToNext()) {
                 if (c.getString(1) == name) {
                     return DocumentsContract.buildDocumentUriUsingTree(
@@ -586,7 +687,9 @@ object DataDir {
             DocumentsContract.Document.COLUMN_MIME_TYPE
         )
         val out = mutableListOf<Map<String, Any>>()
-        ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+        val cursor = ctx.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: throw IllegalStateException("saf list $sub failed")
+        cursor.use { c ->
             while (c.moveToNext()) {
                 if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
                 val name = c.getString(0) ?: continue

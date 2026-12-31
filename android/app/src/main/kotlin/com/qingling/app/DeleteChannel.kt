@@ -15,6 +15,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /// 删除通道：歌曲与 LRC 删除（系统确认结果经 onActivityResult 回传）。
 ///
@@ -38,6 +39,24 @@ internal class DeleteChannel(private val activity: Activity) {
         val result: MethodChannel.Result,
     )
 
+    private val shutdownFlag = AtomicBoolean(false)
+
+    /// 结果只回一次：shutdown 与系统确认、异常与成功竞态时
+    /// 后到者静默丢弃，避免 MethodChannel 双回崩溃。
+    private class OnceResult(private val inner: MethodChannel.Result) :
+        MethodChannel.Result {
+        private val done = AtomicBoolean(false)
+        override fun success(result: Any?) {
+            if (done.compareAndSet(false, true)) inner.success(result)
+        }
+        override fun error(c: String, m: String?, d: Any?) {
+            if (done.compareAndSet(false, true)) inner.error(c, m, d)
+        }
+        override fun notImplemented() {
+            if (done.compareAndSet(false, true)) inner.notImplemented()
+        }
+    }
+
     // 以下三项只在主线程读写。
     private var activeJob: PendingJob? = null
     private val queuedJobs = ArrayDeque<PendingJob>()
@@ -45,7 +64,7 @@ internal class DeleteChannel(private val activity: Activity) {
     fun register(messenger: BinaryMessenger) {
         MethodChannel(messenger, NativeChannels.DELETE)
             .setMethodCallHandler { call, rawResult ->
-                val result = MainThreadResult(rawResult, mainHandler)
+                val result = OnceResult(MainThreadResult(rawResult, mainHandler))
                 when (call.method) {
                     "deleteSongs" -> {
                         @Suppress("UNCHECKED_CAST")
@@ -65,6 +84,10 @@ internal class DeleteChannel(private val activity: Activity) {
     }
 
     private fun submit(result: MethodChannel.Result, block: () -> Unit) {
+        if (shutdownFlag.get()) {
+            result.error("CANCELLED", "activity destroyed", null)
+            return
+        }
         try {
             ioExecutor.execute {
                 try {
@@ -79,6 +102,7 @@ internal class DeleteChannel(private val activity: Activity) {
     }
 
     fun shutdown() {
+        if (!shutdownFlag.compareAndSet(false, true)) return
         ioExecutor.shutdownNow()
         mainHandler.post {
             activeJob?.result?.error("CANCELLED", "activity destroyed", null)
@@ -110,6 +134,10 @@ internal class DeleteChannel(private val activity: Activity) {
     /// 主线程：把任务入队；没有正在弹的确认框就立刻发下一个。
     private fun enqueue(job: PendingJob) {
         mainHandler.post {
+            if (shutdownFlag.get()) {
+                job.result.error("CANCELLED", "activity destroyed", null)
+                return@post
+            }
             queuedJobs.add(job)
             launchNext()
         }
@@ -217,6 +245,10 @@ internal class DeleteChannel(private val activity: Activity) {
         // 直接用异常给的 IntentSender 弹框，仍占 activeJob 槽位
         // 与其它删除任务互斥。
         mainHandler.post {
+            if (shutdownFlag.get()) {
+                job.result.error("CANCELLED", "activity destroyed", null)
+                return@post
+            }
             queuedJobs.add(job)
             launchNextApi29(sender, job)
         }

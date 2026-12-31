@@ -219,8 +219,8 @@ class DataDir {
       final plan = <String, List<DataEntry>>{};
       for (final sub in subs) {
         final entries = await from.list(sub);
-        // 原生 list 失败与空目录同为 []（标注见 ChannelDataStore）：
-        // 已知文件探针兜底，日志在却列不出即判失败。
+        // 原生 list 失败已向上抛；已知文件探针再兜一层，
+        // 日志在却列不出即判失败。
         if (sub == trashSub &&
             entries.isEmpty &&
             await from.exists(sub, 'trash_log.json')) {
@@ -610,10 +610,8 @@ abstract class DataStore {
 }
 
 /// 校验写：先写临时名并回读比对哈希，再写正名并回读
-/// 比对哈希，两步都过才算成功（D1）。原生通道的写入是
-/// 先删后建、没有原子重命名（DataDir.kt，创造者侧），
-/// 临时副本保证正名写坏时还有一份可核对的内容；
-/// 本地存储的 writeText 本身已是临时文件+原子重命名。
+/// 比对哈希，两步都过才算成功（D1）。原生 writeText
+/// 已是临时名+改名替换的原子写，本地存储同理。
 extension DataStoreVerifiedWrite on DataStore {
   Future<bool> writeTextVerified(
       String sub, String name, String content) async {
@@ -897,13 +895,12 @@ class ChannelDataStore implements DataStore {
     }
   }
 
-  /// 注意（原生侧标注）：DataDir.kt 的 list 失败与空目录
-  /// 都返回空列表，Dart 侧无法区分；调用方靠已知文件探针
-  /// 与事后复查兜底，根治需原生层区分错误（创造者侧）。
+  /// 列目录失败向上抛：原生 list 失败走 error 通道，
+  /// 这里绝不装作空目录，清扫/搬移据此中止。
   @override
   Future<List<DataEntry>> list(String sub) async {
     final r = await _call<List<dynamic>>('list', {'sub': sub});
-    if (r == null) return [];
+    if (r == null) throw StateError('datadir list $sub failed');
     return r.map((e) {
       final m = Map<String, dynamic>.from(e as Map);
       return DataEntry(m['name'] as String, (m['size'] as num).toInt());
