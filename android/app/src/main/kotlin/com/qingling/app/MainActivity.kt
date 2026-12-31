@@ -59,6 +59,9 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onDestroy() {
         systemChannel.unregister()
+        scanChannel.shutdown()
+        deleteChannel.shutdown()
+        updateChannel.shutdown()
         super.onDestroy()
     }
 
