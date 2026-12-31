@@ -109,51 +109,122 @@ class PluginHost {
     }
   }
 
+  /// 重定向决策（纯逻辑可测）：返回下一跳
+  /// (method, uri, 带 body 与否)，不是重定向返回 null。
+  /// 303 一律改 GET 丢 body；301/302 的 POST 同理（浏览器
+  /// 口径）；307/308 方法与 body 原样。相对 Location 用
+  /// 当前 uri 解析。
+  static ({String method, Uri uri, bool sendBody})? nextRedirect({
+    required String method,
+    required Uri uri,
+    required int statusCode,
+    required String? location,
+  }) {
+    if (!const [301, 302, 303, 307, 308].contains(statusCode)) return null;
+    if (location == null || location.trim().isEmpty) return null;
+    final next = uri.resolve(location.trim());
+    if (statusCode == 303 ||
+        ((statusCode == 301 || statusCode == 302) && method == 'POST')) {
+      return (method: 'GET', uri: next, sendBody: false);
+    }
+    return (method: method, uri: next, sendBody: true);
+  }
+
   /// 宿主代发 HTTP：请求 {method,url,headers,body,timeout}，
   /// body 是字符串或 {__ql_base64}；响应 {status, headers,
   /// data, dataText, dataBase64}，data 能 JSON 解析就给
   /// 对象（axios/落雪 callback 口径），解析不了给文本。
+  /// 重定向手动跟随（上限 5 跳）：每一跳都重查 scheme 与
+  /// 私网，公网 302 跳内网同样拦截；日志只记域名。
   static Future<Map<String, dynamic>> hostHttp(Map<String, dynamic> req) async {
-    final method = (req['method'] as String? ?? 'GET').toUpperCase();
+    var method = (req['method'] as String? ?? 'GET').toUpperCase();
     final url = req['url'] as String? ?? '';
-    final uri = Uri.tryParse(url);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    var uri = Uri.tryParse(url);
+    if (uri == null) {
       throw const OnlineException('音源请求地址不正确');
     }
-    // 插件网络由宿主代发：拦本机/局域网地址，插件够不到
-    // 用户内网服务；日志只记域名，不记路径与参数。
-    if (isPrivateHost(uri.host)) {
-      AppLog.warn('online http blocked host=${uri.host}');
-      throw const OnlineException('音源请求被拦截：不允许访问本地网络');
+    // 脚本自带 timeout 常按 10s 写，落雪源首次解析的
+    // 单请求可能更慢：下限抬到 15s、上限 60s 防挂死。
+    final timeoutMs = ((req['timeout'] as num?)?.toInt() ?? 15000).clamp(
+      15000,
+      60000,
+    );
+    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
+    List<int>? bodyBytes;
+    final body = req['body'];
+    if (body is String && body.isNotEmpty) {
+      bodyBytes = utf8.encode(body);
+    } else if (body is Map && body['__ql_base64'] is String) {
+      bodyBytes = base64Decode(body['__ql_base64'] as String);
     }
+    var sendBody = bodyBytes != null;
+    String? prevHost;
     // 共享连接池：落雪源后端 TLS 握手实测可达十余秒，
-    // 每请求新建连接等于每次解析都重付握手，令牌+取链
-    // 两趟就顶穿调用超时。复用连接后同域名后续请求
-    // 只剩服务端响应时间。空闲 60s 后由系统回收。
+    // 每请求新建连接等于每次解析都重付握手。复用连接后
+    // 同域名后续请求只剩服务端响应时间。空闲 60s 回收。
     final client = _sharedClient;
-    try {
-      final request = await client.openUrl(method, uri);
+    for (var hop = 0; ; hop++) {
+      if (uri!.scheme != 'http' && uri.scheme != 'https') {
+        throw const OnlineException('音源请求地址不正确');
+      }
+      // 插件网络由宿主代发：拦本机/局域网地址，插件够不到
+      // 用户内网服务；重定向每一跳都查，不只查初始地址。
+      if (isPrivateHost(uri.host)) {
+        AppLog.warn('online http blocked host=${uri.host} hop=$hop');
+        throw const OnlineException('音源请求被拦截：不允许访问本地网络');
+      }
+      final remain = deadline.difference(DateTime.now());
+      if (remain <= Duration.zero) {
+        throw const OnlineException('音源请求超时');
+      }
+      final request = await client.openUrl(method, uri).timeout(remain);
+      request.followRedirects = false;
       final headers = req['headers'];
       if (headers is Map) {
         headers.forEach((k, v) {
-          if (v != null) request.headers.set('$k', '$v');
+          if (v == null) return;
+          // 跨域重定向不带 Authorization，防凭证被 302 带走。
+          if (prevHost != null &&
+              prevHost != uri!.host &&
+              '$k'.toLowerCase() == 'authorization') {
+            return;
+          }
+          request.headers.set('$k', '$v');
         });
       }
-      final body = req['body'];
-      if (body is String && body.isNotEmpty) {
-        request.add(utf8.encode(body));
-      } else if (body is Map && body['__ql_base64'] is String) {
-        request.add(base64Decode(body['__ql_base64'] as String));
-      }
-      // 脚本自带 timeout 常按 10s 写，落雪源首次解析的
-      // 单请求可能更慢：下限抬到 15s、上限 60s 防挂死。
-      final timeoutMs = ((req['timeout'] as num?)?.toInt() ?? 15000).clamp(
-        15000,
-        60000,
-      );
+      if (sendBody && bodyBytes != null) request.add(bodyBytes);
       final response = await request.close().timeout(
-        Duration(milliseconds: timeoutMs),
+        deadline.difference(DateTime.now()),
       );
+      final redirect = nextRedirect(
+        method: method,
+        uri: uri,
+        statusCode: response.statusCode,
+        location: response.headers.value(HttpHeaders.locationHeader),
+      );
+      if (redirect != null) {
+        // 排空响应体再走下一跳，连接才能回池复用；排空
+        // 本身也受总截止约束，超限直接放弃这条连接。
+        try {
+          await response
+              .fold<int>(0, (n, chunk) => n + chunk.length)
+              .timeout(deadline.difference(DateTime.now()));
+        } catch (_) {
+          // 排空失败不掩盖重定向本身，下一跳新建连接。
+        }
+        if (hop >= 5) {
+          throw const OnlineException('音源请求重定向次数过多');
+        }
+        AppLog.info(
+          'online http redirect host=${uri.host} '
+          'status=${response.statusCode} hop=$hop',
+        );
+        prevHost = uri.host;
+        method = redirect.method;
+        uri = redirect.uri;
+        sendBody = redirect.sendBody && bodyBytes != null;
+        continue;
+      }
       final bytes = <int>[];
       await for (final chunk in response) {
         bytes.addAll(chunk);
@@ -182,8 +253,6 @@ class PluginHost {
         'dataText': text,
         'dataBase64': base64Encode(bytes),
       };
-    } finally {
-      // 不关共享连接池：关掉就失去 keepalive 复用。
     }
   }
 
@@ -194,20 +263,113 @@ class PluginHost {
         'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
         '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
 
+  /// 私网/本机判定：域名形态（localhost、.local、
+  /// .home.arpa、单标签内网名）+ IP 字面量全形态——
+  /// 标准四段、inet_aton 缩写（127.1、2130706433、
+  /// 0x7f000001、八进制段）、IPv6（含 ::ffff: 映射与
+  /// 64:ff9b:: 内嵌 v4）。解析不了的数字形态按私网拦，
+  /// 宁可误拦插件怪地址，不放行内网。
   static bool isPrivateHost(String host) {
-    final h = host.toLowerCase();
-    if (h == 'localhost' || h.endsWith('.local') || h == '::1') return true;
-    final parts = h.split('.');
-    if (parts.length == 4 && parts.every((e) => int.tryParse(e) != null)) {
-      final a = int.parse(parts[0]);
-      final b = int.parse(parts[1]);
-      return a == 0 ||
-          a == 10 ||
-          a == 127 ||
-          (a == 172 && b >= 16 && b <= 31) ||
-          (a == 192 && b == 168) ||
-          (a == 169 && b == 254);
+    var h = host.trim().toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) {
+      h = h.substring(1, h.length - 1);
     }
-    return h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
+    if (h.endsWith('.')) h = h.substring(0, h.length - 1);
+    if (h.isEmpty) return true;
+    if (h == 'localhost' ||
+        h.endsWith('.localhost') ||
+        h.endsWith('.local') ||
+        h.endsWith('.home.arpa') ||
+        h.endsWith('.internal')) {
+      return true;
+    }
+    final addr = InternetAddress.tryParse(h);
+    if (addr != null) return _isPrivateAddress(addr.rawAddress);
+    // inet_aton 缩写形态 InternetAddress 不认，手动解。
+    final v4 = _parseAtonV4(h);
+    if (v4 != null) return _isPrivateV4(v4);
+    if (_looksNumericHost(h)) return true;
+    // 单标签主机名只可能靠内网 DNS/搜索域解析，按私网拦。
+    if (!h.contains('.') && !h.contains(':')) return true;
+    return false;
+  }
+
+  static bool _looksNumericHost(String h) =>
+      RegExp(r'^[0-9a-fx.]+$').hasMatch(h) &&
+      RegExp(r'[0-9]').hasMatch(h) &&
+      h
+          .split('.')
+          .every(
+            (e) => e.isEmpty || RegExp(r'^(0x[0-9a-f]+|[0-9]+)$').hasMatch(e),
+          );
+
+  /// inet_aton 语义：1-4 段，每段十进制/八进制(0 前缀)/
+  /// 十六进制(0x 前缀)；末段吃掉剩余字节。解不出返回
+  /// null（调用方再按数字形态兜底拦截）。
+  static List<int>? _parseAtonV4(String h) {
+    final parts = h.split('.');
+    if (parts.isEmpty || parts.length > 4) return null;
+    final values = <int>[];
+    for (final part in parts) {
+      if (part.isEmpty) return null;
+      int? v;
+      if (part.startsWith('0x')) {
+        v = int.tryParse(part.substring(2), radix: 16);
+      } else if (part.length > 1 && part.startsWith('0')) {
+        v = int.tryParse(part, radix: 8);
+      } else {
+        v = int.tryParse(part);
+      }
+      if (v == null || v < 0) return null;
+      values.add(v);
+    }
+    for (var i = 0; i < values.length - 1; i++) {
+      if (values[i] > 255) return null;
+    }
+    final lastBits = 8 * (4 - (values.length - 1));
+    if (values.last >= (1 << lastBits)) return null;
+    final out = <int>[...values.take(values.length - 1)];
+    var last = values.last;
+    final tail = <int>[];
+    for (var i = 0; i < 4 - out.length; i++) {
+      tail.insert(0, last & 0xff);
+      last >>= 8;
+    }
+    return [...out, ...tail];
+  }
+
+  static bool _isPrivateAddress(List<int> raw) {
+    if (raw.length == 4) return _isPrivateV4(raw);
+    if (raw.length != 16) return true;
+    // ::ffff:a.b.c.d 映射与 64:ff9b::/96 内嵌 v4 按 v4 判。
+    final mapped =
+        raw.take(10).every((b) => b == 0) && raw[10] == 0xff && raw[11] == 0xff;
+    final nat64 =
+        raw[0] == 0x00 &&
+        raw[1] == 0x64 &&
+        raw[2] == 0xff &&
+        raw[3] == 0x9b &&
+        raw.sublist(4, 12).every((b) => b == 0);
+    if (mapped || nat64) return _isPrivateV4(raw.sublist(12));
+    if (raw.every((b) => b == 0)) return true; // ::
+    if (raw.take(15).every((b) => b == 0) && raw[15] == 1) return true;
+    if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return true; // fe80::/10
+    if ((raw[0] & 0xfe) == 0xfc) return true; // fc00::/7
+    if (raw[0] == 0xff) return true; // ff00::/8 组播
+    return false;
+  }
+
+  static bool _isPrivateV4(List<int> b) {
+    final a = b[0], c = b[1];
+    return a == 0 || // 0.0.0.0/8
+        a == 10 ||
+        (a == 100 && c >= 64 && c <= 127) || // CGNAT 100.64/10
+        a == 127 ||
+        (a == 169 && c == 254) ||
+        (a == 172 && c >= 16 && c <= 31) ||
+        (a == 192 && c == 0) || // 192.0.0.0/24 特殊用途
+        (a == 192 && c == 168) ||
+        (a == 198 && (c == 18 || c == 19)) || // 基准测试 198.18/15
+        a >= 224; // 组播 + 保留
   }
 }
