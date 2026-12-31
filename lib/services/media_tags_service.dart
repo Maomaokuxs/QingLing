@@ -40,7 +40,8 @@ class MediaTagsCache {
   static const _fileName = 'media_tags_cache.json';
   final Map<String, Map<String, dynamic>> _map;
   int _generation = 0;
-  Future<void> _writeQueue = Future.value();
+  Future<void>? _writeQueue;
+  int _writesPending = 0;
 
   MediaTagsCache(this._map);
 
@@ -182,25 +183,36 @@ class MediaTagsCache {
   Future<void> flush() => _save();
 
   Future<void> _save() {
-    // 写入串行队列：并发 flush 不互相覆盖半截文件
-    _writeQueue = _writeQueue.then((_) async {
-      final trimmed = CacheService.trimMap(_map);
-      if (trimmed.length != _map.length) {
-        _map
-          ..clear()
-          ..addAll(trimmed);
-      }
-      try {
-        final dir = await CacheService.cacheDir();
-        final f = File('${dir.path}/$_fileName');
-        final tmp = File('${f.path}.tmp');
-        await tmp.writeAsString(json.encode(_map), flush: true);
-        await tmp.rename(f.path);
-      } catch (e) {
-        AppLog.warn('media_tags_service ignored error', e);
-      }
-    });
-    return _writeQueue;
+    // 写入串行：无在途写时直接启动，不链到已完成的旧
+    // future（跨 zone 时回调可能永不触发）；有在途才排队。
+    if (_writesPending == 0) {
+      _writesPending++;
+      _writeQueue = _doSave().whenComplete(() => _writesPending--);
+      return _writeQueue!;
+    }
+    _writesPending++;
+    _writeQueue = _writeQueue!
+        .then((_) => _doSave())
+        .whenComplete(() => _writesPending--);
+    return _writeQueue!;
+  }
+
+  Future<void> _doSave() async {
+    final trimmed = CacheService.trimMap(_map);
+    if (trimmed.length != _map.length) {
+      _map
+        ..clear()
+        ..addAll(trimmed);
+    }
+    try {
+      final dir = await CacheService.cacheDir();
+      final f = File('${dir.path}/$_fileName');
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(json.encode(_map), flush: true);
+      await tmp.rename(f.path);
+    } catch (e) {
+      AppLog.warn('media_tags_service ignored error', e);
+    }
   }
 }
 
