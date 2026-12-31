@@ -16,11 +16,14 @@ String serviceErrorText(ServiceError error) {
     ServiceErrorCode.backupMalformed => '备份文件结构不正确',
     ServiceErrorCode.backupImportFailed => '恢复失败，已还原到恢复前状态',
     ServiceErrorCode.updateCurrentVersionUnreadable => '无法读取当前版本',
-    ServiceErrorCode.updateServerStatus => '服务器返回 ${error.statusCode}',
+    ServiceErrorCode.updateServerStatus =>
+      error.statusCode == null ? '服务器返回异常' : '服务器返回 ${error.statusCode}',
     ServiceErrorCode.updateMalformedData => '返回数据异常',
     ServiceErrorCode.updateNoReleases => '暂无可用更新',
     ServiceErrorCode.updateLatestFetchFailed =>
-      '获取最新版本失败：${serviceErrorText(error.cause!)}',
+      error.cause == null
+          ? '获取最新版本失败，请稍后再试'
+          : '获取最新版本失败：${serviceErrorText(error.cause!)}',
     ServiceErrorCode.updateFetchFailedRetryLater => '获取最新版本失败，请稍后再试',
     ServiceErrorCode.httpRateLimited => '请求太频繁被限流，请稍后再试',
     ServiceErrorCode.httpNotFound => '服务器上没有这个文件',

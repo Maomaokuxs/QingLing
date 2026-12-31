@@ -80,15 +80,21 @@ class _AddSongsSheetState extends State<_AddSongsSheet> {
   Future<void> _confirm() async {
     if (_selected.isEmpty || _saving) return;
     setState(() => _saving = true);
-    final byPath = {for (final s in widget.allSongs) s.path: s};
-    final songs = [
-      for (final path in _selected)
-        if (byPath[path] != null) byPath[path]!,
-    ];
-    final added = await PlaylistService.addSongs(widget.playlist.id, songs);
-    if (!mounted) return;
-    qSnack(context, '已添加 $added 首到「${widget.playlist.name}」');
-    Navigator.pop(context, added);
+    try {
+      final byPath = {for (final s in widget.allSongs) s.path: s};
+      final songs = [
+        for (final path in _selected)
+          if (byPath[path] != null) byPath[path]!,
+      ];
+      final added = await PlaylistService.addSongs(widget.playlist.id, songs);
+      if (!mounted) return;
+      qSnack(context, '已添加 $added 首到「${widget.playlist.name}」');
+      Navigator.pop(context, added);
+    } catch (_) {
+      if (mounted) qSnack(context, '添加失败，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
