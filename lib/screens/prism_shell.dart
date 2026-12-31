@@ -875,6 +875,12 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
   /// 已自愈补过封面的歌单 id（本会话只补一次）。
   final _healedCoverIds = <String>{};
 
+  /// 边栏自建歌单拖动排序：记录拖起索引，松手时若
+  /// 没挪位置（长按不拖）改为弹出重命名/删除菜单，
+  /// 长按拖动与长按菜单不冲突。
+  int? _drawerDragStart;
+  final _drawerItemContexts = <String, BuildContext>{};
+
   void _notifyVisible() {
     final visible = _offset > 0;
     if (visible == _notifiedVisible) return;
@@ -900,6 +906,11 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
   /// 只加号钮，长按自建歌单重命名/删除。
   Widget _drawer(QTokens t) {
     final playlists = PlaylistService.playlists.value;
+    final favorites = PlaylistService.favorites;
+    final custom = [
+      for (final playlist in playlists)
+        if (!playlist.isFavorites) playlist,
+    ];
     // 打开边栏时自愈旧歌单封面：自身没封面但歌里有
     // 封面 URL 的借首曲落盘（每歌单本会话只补一次，
     // 补完 playlists 通知重建、封面即刷新）。
@@ -1006,6 +1017,8 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
             child: ListView(
               padding: const EdgeInsets.only(bottom: 12),
               children: [
+                // 固定三项：全部歌曲 / 我喜欢 / 在线（导入
+                // 音源后才出现），位置不动不参与排序。
                 item(
                   name: '全部歌曲',
                   candidates: all,
@@ -1016,43 +1029,94 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
                   onTap: () => widget.onSelectPlaylist(null),
                   icon: _DrawerGlyph(t: t, kind: 'disc'),
                 ),
-                for (final playlist in playlists) ...[
+                item(
+                  name: favorites.name,
+                  candidates: candidatesOf(favorites),
+                  coverKey:
+                      '${favorites.id}|${favorites.entries.length}|'
+                      '${favorites.entries.isEmpty ? '' : favorites.entries.first.path}|'
+                      '${favorites.entries.isEmpty ? '' : favorites.entries.last.path}',
+                  selected:
+                      !widget.onlineSelected &&
+                      widget.selectedPlaylistId == favorites.id,
+                  onTap: () => widget.onSelectPlaylist(favorites.id),
+                  artworkUrl: favorites.artworkUrl,
+                  icon: _DrawerGlyph(t: t, kind: 'heart'),
+                ),
+                if (OnlineService.hasAnySource)
                   item(
-                    name: playlist.name,
-                    candidates: candidatesOf(playlist),
-                    coverKey:
-                        '${playlist.id}|${playlist.entries.length}|'
-                        '${playlist.entries.isEmpty ? '' : playlist.entries.first.path}|'
-                        '${playlist.entries.isEmpty ? '' : playlist.entries.last.path}',
-                    selected:
-                        !widget.onlineSelected &&
-                        widget.selectedPlaylistId == playlist.id,
-                    onTap: () => widget.onSelectPlaylist(playlist.id),
-                    onLongPress: (itemContext) =>
-                        showPlaylistDrawerMenu(itemContext, playlist),
-                    artworkUrl: playlist.artworkUrl,
-                    icon: playlist.isFavorites
-                        ? _DrawerGlyph(t: t, kind: 'heart')
-                        : null,
+                    name: '在线',
+                    candidates: const [],
+                    coverKey: 'online',
+                    selected: widget.onlineSelected,
+                    onTap: () {
+                      if (widget.onlineSelected) {
+                        close();
+                      } else {
+                        widget.onSelectOnline();
+                      }
+                    },
+                    icon: _DrawerGlyph(t: t, kind: 'online'),
                   ),
-                  // 「在线」只在导入音源插件后出现，位于我喜欢
-                  // 之下；没导入/删光时全应用无在线入口。
-                  if (playlist.isFavorites && OnlineService.hasAnySource)
-                    item(
-                      name: '在线',
-                      candidates: const [],
-                      coverKey: 'online',
-                      selected: widget.onlineSelected,
-                      onTap: () {
-                        if (widget.onlineSelected) {
-                          close();
-                        } else {
-                          widget.onSelectOnline();
-                        }
-                      },
-                      icon: _DrawerGlyph(t: t, kind: 'online'),
-                    ),
-                ],
+                // 自建/手动添加（含在线加入主页）的歌单：
+                // 长按拖动改位置，顺序落盘；长按不拖松手
+                // 弹重命名/删除菜单。key 必须在列表直接
+                // 子项上，否则构建异常整块灰盒。
+                if (custom.isNotEmpty)
+                  ReorderableListView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    buildDefaultDragHandles: false,
+                    proxyDecorator: (child, index, animation) =>
+                        qReorderProxyDecorator(
+                          context,
+                          child,
+                          index,
+                          animation,
+                        ),
+                    onReorderStart: (index) => _drawerDragStart = index,
+                    onReorderEnd: (endIndex) {
+                      final start = _drawerDragStart;
+                      _drawerDragStart = null;
+                      if (start == null || start != endIndex) return;
+                      if (endIndex < 0 || endIndex >= custom.length) {
+                        return;
+                      }
+                      final playlist = custom[endIndex];
+                      final itemContext = _drawerItemContexts[playlist.id];
+                      if (itemContext != null && itemContext.mounted) {
+                        showPlaylistDrawerMenu(itemContext, playlist);
+                      }
+                    },
+                    onReorderItem: (oldIndex, newIndex) =>
+                        PlaylistService.reorderPlaylists(oldIndex, newIndex),
+                    itemCount: custom.length,
+                    itemBuilder: (context, index) {
+                      final playlist = custom[index];
+                      return ReorderableDelayedDragStartListener(
+                        key: ValueKey('drawer-${playlist.id}'),
+                        index: index,
+                        child: Builder(
+                          builder: (itemContext) {
+                            _drawerItemContexts[playlist.id] = itemContext;
+                            return item(
+                              name: playlist.name,
+                              candidates: candidatesOf(playlist),
+                              coverKey:
+                                  '${playlist.id}|${playlist.entries.length}|'
+                                  '${playlist.entries.isEmpty ? '' : playlist.entries.first.path}|'
+                                  '${playlist.entries.isEmpty ? '' : playlist.entries.last.path}',
+                              selected:
+                                  !widget.onlineSelected &&
+                                  widget.selectedPlaylistId == playlist.id,
+                              onTap: () => widget.onSelectPlaylist(playlist.id),
+                              artworkUrl: playlist.artworkUrl,
+                            );
+                          },
+                        ),
+                      );
+                    },
+                  ),
                 item(
                   name: '新建歌单',
                   candidates: const [],

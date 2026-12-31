@@ -494,6 +494,26 @@ class PlaylistService {
     await _replace(target.copyWith(entries: entries));
   }
 
+  /// 边栏歌单排序：只动自建/手动添加的歌单（我喜欢
+  /// 固定置顶不参与），[oldIndex]/[newIndex] 是自建
+  /// 歌单列表内的索引，[newIndex] 为移动后最终索引
+  /// （ReorderableListView.onReorderItem 口径）。顺序
+  /// 即 playlists 列表顺序，落盘后重启保持，曲库与
+  /// 在线页边栏共用同一份。
+  static Future<void> reorderPlaylists(int oldIndex, int newIndex) async {
+    final custom = [
+      for (final p in playlists.value)
+        if (!p.isFavorites) p,
+    ];
+    if (oldIndex < 0 || oldIndex >= custom.length) return;
+    final to = newIndex.clamp(0, custom.length - 1);
+    if (to == oldIndex) return;
+    final moved = custom.removeAt(oldIndex);
+    custom.insert(to, moved);
+    playlists.value = [favorites, ...custom];
+    await _save();
+  }
+
   /// 清理失效项：[isMissing] 判定为失效的条目整批移除，
   /// 返回清掉的条数。判定口径由界面给（曲库+文件存在性），
   /// 服务层不自己猜，免得曲库没扫完时误删。

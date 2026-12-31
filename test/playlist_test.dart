@@ -235,4 +235,23 @@ void main() {
     expect(await PlaylistService.addSongs(created.id, [a, b]), 0);
     expect(await PlaylistService.addSongs('不存在', [a]), 0);
   });
+
+  test('边栏歌单排序只动自建歌单且落盘保持', () async {
+    await PlaylistService.create('甲');
+    await PlaylistService.create('乙');
+    await PlaylistService.create('丙');
+    List<String> names() =>
+        PlaylistService.playlists.value.map((p) => p.name).toList();
+    expect(names(), ['我喜欢', '甲', '乙', '丙']);
+    // 自建列表内 0 -> 2：甲移到丙之后，我喜欢不动。
+    await PlaylistService.reorderPlaylists(0, 2);
+    expect(names(), ['我喜欢', '乙', '丙', '甲']);
+    // 重启重读落盘顺序不丢。
+    await PlaylistService.load();
+    expect(names(), ['我喜欢', '乙', '丙', '甲']);
+    // 越界/原地不动不改顺序。
+    await PlaylistService.reorderPlaylists(9, 0);
+    await PlaylistService.reorderPlaylists(1, 1);
+    expect(names(), ['我喜欢', '乙', '丙', '甲']);
+  });
 }
