@@ -21,15 +21,27 @@ class PluginIsolateRuntime {
   final SendPort _sendPort;
   final ReceivePort _receivePort;
   final StreamSubscription<dynamic> _sub;
+  final ReceivePort _exitPort;
+  final ReceivePort _errorPort;
+  final List<StreamSubscription<dynamic>> _auxSubs;
   final String pluginLabel;
   final _pending = <int, Completer<({bool isError, String result})>>{};
   int _nextId = 0;
   bool _dead = false;
-  // 每插件宿主请求并发上限 4，超出排队；dispose 时
-  // 取消信号中止全部在途请求，不留孤儿连接。
+  // 每插件宿主请求并发上限 4、等待队列上限 16 且
+  // 等待超时；全局再设总预算，防多插件一起把宿主
+  // 连接与内存吃满。dispose 时排队者直接报错，
+  // 不全量放行执行。
   static const _maxHostConcurrent = 4;
+  static const _maxHostQueue = 16;
+  static const _hostQueueTimeout = Duration(seconds: 20);
+  static const _maxGlobalHostConcurrent = 12;
+  static const _maxGlobalHostQueue = 48;
+  static int _globalHostActive = 0;
+  static final _globalHostQueue = <_SlotWaiter>[];
   int _hostActive = 0;
-  final _hostQueue = <Completer<void>>[];
+  final _hostQueue = <_SlotWaiter>[];
+  final _myGlobalWaiters = <_SlotWaiter>{};
   final _hostCancel = Completer<void>();
 
   bool get isDead => _dead;
@@ -41,36 +53,70 @@ class PluginIsolateRuntime {
     String pluginLabel = 'unknown',
   }) async {
     final receivePort = ReceivePort();
+    final exitPort = ReceivePort();
+    final errorPort = ReceivePort();
     final isolate = await Isolate.spawn(
       entry ?? _pluginIsolateMain,
       receivePort.sendPort,
       errorsAreFatal: false,
+      onExit: exitPort.sendPort,
+      onError: errorPort.sendPort,
     );
     final handshake = Completer<SendPort>();
-    late PluginIsolateRuntime runtime;
+    PluginIsolateRuntime? runtime;
+    var spawnFailed = false;
+    void onDead(String why) {
+      if (runtime != null) {
+        runtime._onIsolateDead(why);
+      } else {
+        spawnFailed = true;
+        if (!handshake.isCompleted) {
+          handshake.completeError(OnlineException('运行时启动失败：$why'));
+        }
+      }
+    }
+
+    final auxSubs = <StreamSubscription<dynamic>>[
+      exitPort.listen((_) => onDead('exit')),
+      errorPort.listen((msg) {
+        AppLog.warn('online plugin isolate error label=$pluginLabel $msg');
+        onDead('error');
+      }),
+    ];
     final sub = receivePort.listen((msg) {
       if (!handshake.isCompleted && msg is SendPort) {
         handshake.complete(msg);
         return;
       }
-      runtime._onMessage(msg);
+      runtime?._onMessage(msg);
     });
     try {
       final sendPort = await handshake.future.timeout(
         const Duration(seconds: 10),
       );
+      if (spawnFailed) {
+        throw const OnlineException('运行时启动失败');
+      }
       runtime = PluginIsolateRuntime._withSub(
         isolate,
         sendPort,
         receivePort,
         sub,
+        exitPort,
+        errorPort,
+        auxSubs,
         pluginLabel,
       );
       return runtime;
     } catch (_) {
       isolate.kill(priority: Isolate.immediate);
       await sub.cancel();
+      for (final aux in auxSubs) {
+        await aux.cancel();
+      }
       receivePort.close();
+      exitPort.close();
+      errorPort.close();
       rethrow;
     }
   }
@@ -80,8 +126,20 @@ class PluginIsolateRuntime {
     this._sendPort,
     this._receivePort,
     this._sub,
+    this._exitPort,
+    this._errorPort,
+    this._auxSubs,
     this.pluginLabel,
   );
+
+  /// isolate 自己退出/未捕获错误：标记死亡、在途命令
+  /// 与排队宿主请求全部报错，上层据 isDead 重建，
+  /// 不带病继续用。
+  void _onIsolateDead(String why) {
+    if (_dead) return;
+    AppLog.warn('online plugin isolate dead label=$pluginLabel why=$why');
+    dispose();
+  }
 
   void _onMessage(dynamic msg) {
     if (msg is! Map) return;
@@ -105,26 +163,106 @@ class PluginIsolateRuntime {
   }
 
   Future<void> _acquireHostSlot() async {
-    if (_hostActive < _maxHostConcurrent) {
-      _hostActive++;
+    if (_dead) throw const OnlineException('运行时已终止');
+    await _acquire(
+      active: () => _hostActive,
+      bump: (d) => _hostActive += d,
+      queue: _hostQueue,
+      maxConcurrent: _maxHostConcurrent,
+      maxQueue: _maxHostQueue,
+    );
+    try {
+      await _acquire(
+        active: () => _globalHostActive,
+        bump: (d) => _globalHostActive += d,
+        queue: _globalHostQueue,
+        maxConcurrent: _maxGlobalHostConcurrent,
+        maxQueue: _maxGlobalHostQueue,
+        register: _myGlobalWaiters.add,
+      );
+    } catch (_) {
+      _release(
+        active: () => _hostActive,
+        bump: (d) => _hostActive += d,
+        queue: _hostQueue,
+      );
+      rethrow;
+    }
+    if (_dead) {
+      _releaseHostSlot();
+      throw const OnlineException('运行时已终止');
+    }
+  }
+
+  Future<void> _acquire({
+    required int Function() active,
+    required void Function(int) bump,
+    required List<_SlotWaiter> queue,
+    required int maxConcurrent,
+    required int maxQueue,
+    void Function(_SlotWaiter)? register,
+  }) async {
+    if (active() < maxConcurrent && queue.isEmpty) {
+      bump(1);
       return;
     }
-    final waiter = Completer<void>();
-    _hostQueue.add(waiter);
-    await waiter.future;
-    _hostActive++;
+    if (queue.length >= maxQueue) {
+      throw const OnlineException('宿主请求排队过多，已拒绝');
+    }
+    final waiter = _SlotWaiter();
+    register?.call(waiter);
+    queue.add(waiter);
+    waiter.timer = Timer(_hostQueueTimeout, () {
+      if (queue.remove(waiter) && !waiter.completer.isCompleted) {
+        waiter.completer.completeError(const OnlineException('宿主请求排队超时'));
+      }
+    });
+    try {
+      await waiter.completer.future;
+    } finally {
+      waiter.timer?.cancel();
+    }
+    bump(1);
+  }
+
+  void _release({
+    required int Function() active,
+    required void Function(int) bump,
+    required List<_SlotWaiter> queue,
+  }) {
+    bump(-1);
+    while (queue.isNotEmpty) {
+      final waiter = queue.removeAt(0);
+      waiter.timer?.cancel();
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.complete();
+        return;
+      }
+    }
   }
 
   void _releaseHostSlot() {
-    _hostActive--;
-    if (_hostQueue.isNotEmpty && !_dead) {
-      _hostQueue.removeAt(0).complete();
-    }
+    _release(
+      active: () => _globalHostActive,
+      bump: (d) => _globalHostActive += d,
+      queue: _globalHostQueue,
+    );
+    _release(
+      active: () => _hostActive,
+      bump: (d) => _hostActive += d,
+      queue: _hostQueue,
+    );
   }
 
   Future<void> _handleHost(String channel, dynamic args, SendPort reply) async {
-    await _acquireHostSlot();
     try {
+      await _acquireHostSlot();
+    } catch (e) {
+      reply.send(jsonEncode({'__ql_error': '宿主请求失败：$e'}));
+      return;
+    }
+    try {
+      if (_dead) throw const OnlineException('运行时已终止');
       final req = args is String
           ? jsonDecode(args) as Map<String, dynamic>
           : Map<String, dynamic>.from(args as Map);
@@ -167,14 +305,21 @@ class PluginIsolateRuntime {
     Duration timeout,
   ) async {
     if (_dead) throw const OnlineException('音源运行时已终止');
+    if (_pending.length >= 16) {
+      throw const OnlineException('运行时命令排队过多，已拒绝');
+    }
     final id = _nextId++;
     final completer = Completer<({bool isError, String result})>();
     _pending[id] = completer;
     _sendPort.send({'id': id, 'type': type, 'code': code});
     try {
       final result = await completer.future.timeout(timeout);
+      final lower = result.result.toLowerCase();
       if (result.isError &&
-          result.result.toLowerCase().contains('out of memory')) {
+          (lower.contains('out of memory') ||
+              lower.contains('outofmemory') ||
+              lower.contains('allocation failed') ||
+              lower.contains('memory limit'))) {
         // 堆超限后 runtime 状态不可信，同超时口径销毁，
         // 下次调用重建，不带病继续跑。
         AppLog.warn('online plugin isolate killed on oom type=$type');
@@ -206,13 +351,32 @@ class PluginIsolateRuntime {
     if (_dead) return;
     _dead = true;
     if (!_hostCancel.isCompleted) _hostCancel.complete();
+    // 排队者直接报错，不放行全量执行；全局队列里
+    // 本运行时的等待者由其超时/完成路径自行清理，
+    // 这里只清本插件队列。
     for (final waiter in _hostQueue) {
-      if (!waiter.isCompleted) waiter.complete();
+      waiter.timer?.cancel();
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.completeError(const OnlineException('运行时已终止'));
+      }
     }
     _hostQueue.clear();
+    for (final waiter in _myGlobalWaiters) {
+      waiter.timer?.cancel();
+      _globalHostQueue.remove(waiter);
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.completeError(const OnlineException('运行时已终止'));
+      }
+    }
+    _myGlobalWaiters.clear();
     _isolate.kill(priority: Isolate.immediate);
     unawaited(_sub.cancel());
+    for (final aux in _auxSubs) {
+      unawaited(aux.cancel());
+    }
     _receivePort.close();
+    _exitPort.close();
+    _errorPort.close();
     for (final c in _pending.values) {
       if (!c.isCompleted) {
         c.completeError(const OnlineException('音源运行时已终止'));
@@ -273,4 +437,9 @@ void _pluginIsolateMain(SendPort mainPort) {
       mainPort.send({'id': id, 'isError': true, 'result': '$e'});
     }
   });
+}
+
+class _SlotWaiter {
+  final completer = Completer<void>();
+  Timer? timer;
 }
