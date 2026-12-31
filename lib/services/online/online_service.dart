@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -1148,8 +1149,21 @@ class OnlineService {
       await for (final e in dir.list()) {
         await e.delete(recursive: true);
       }
-      _coverCache.clear();
     } catch (_) {}
+    // 封面磁盘目录与内存/失败记录同步清（M24）
+    _coverCache.clear();
+    _coverCacheBytes = 0;
+    _coverFailAt.clear();
+    try {
+      final dir = await _coverDir();
+      if (await dir.exists()) {
+        await for (final e in dir.list()) {
+          await e.delete(recursive: true);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('cover cache clear failed', e);
+    }
   }
 
   static Future<void> _trimCache() async {
@@ -1524,8 +1538,102 @@ class OnlineService {
 
   // ---- 在线封面下载缓存（列表/播放页/通知栏共用） ----
   static final _coverCache = <String, Uint8List>{};
+  static int _coverCacheBytes = 0;
   static final _coverInflight = <String, Future<Uint8List?>>{};
   static final _coverFailAt = <String, DateTime>{};
+
+  /// 封面单图/磁盘总量/内存总量上限（M24）。
+  static const maxCoverBytes = 4 * 1024 * 1024;
+  static const maxCoverDiskBytes = 50 * 1024 * 1024;
+  static const maxCoverMemoryBytes = 24 * 1024 * 1024;
+
+  /// 测试注入封面目录（null 走缓存目录）。
+  static Directory? debugCoverDir;
+
+  static int get coverCacheBytesForTest => _coverCacheBytes;
+
+  static void debugResetCoverCache() {
+    _coverCache.clear();
+    _coverCacheBytes = 0;
+    _coverFailAt.clear();
+  }
+
+  /// 图片魔数校验：截断/坏图/HTML 错误页不进缓存（M24）。
+  static bool isValidCoverImage(Uint8List b) {
+    if (b.length < 12) return false;
+    bool starts(List<int> magic, [int offset = 0]) {
+      for (var i = 0; i < magic.length; i++) {
+        if (b[offset + i] != magic[i]) return false;
+      }
+      return true;
+    }
+
+    if (starts([0xFF, 0xD8, 0xFF])) return true;
+    if (starts([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) {
+      return true;
+    }
+    if (starts('GIF8'.codeUnits)) return true;
+    if (starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8)) {
+      return true;
+    }
+    if (starts('BM'.codeUnits)) return true;
+    if (starts('ftyp'.codeUnits, 4)) {
+      final brand = String.fromCharCodes(b.sublist(8, 12));
+      if (brand.startsWith('avif') ||
+          brand.startsWith('avis') ||
+          brand.startsWith('heic') ||
+          brand.startsWith('heix') ||
+          brand.startsWith('mif1')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Future<Directory> _coverDir() async {
+    if (debugCoverDir != null) {
+      if (!await debugCoverDir!.exists()) {
+        await debugCoverDir!.create(recursive: true);
+      }
+      return debugCoverDir!;
+    }
+    final dir = await CacheService.cacheDir();
+    final coverDir = Directory('${dir.path}/online_cover');
+    if (!await coverDir.exists()) await coverDir.create(recursive: true);
+    return coverDir;
+  }
+
+  /// 磁盘封面总量淘汰：超上限按修改时间最旧删到 90%。
+  static Future<int> pruneCoverDisk(Directory dir) async {
+    final files = <File>[];
+    var total = 0;
+    await for (final e in dir.list()) {
+      if (e is File) {
+        files.add(e);
+        total += await e.length().catchError((_) => 0);
+      }
+    }
+    if (total <= maxCoverDiskBytes) return 0;
+    final stats = <(File, DateTime, int)>[];
+    for (final f in files) {
+      try {
+        final st = await f.stat();
+        stats.add((f, st.modified, st.size));
+      } catch (_) {}
+    }
+    stats.sort((a, b) => a.$2.compareTo(b.$2));
+    final target = (maxCoverDiskBytes * 0.9).round();
+    var deleted = 0;
+    for (final (f, _, size) in stats) {
+      if (total <= target) break;
+      try {
+        await f.delete();
+        total -= size;
+        deleted++;
+      } catch (_) {}
+    }
+    return deleted;
+  }
 
   /// 封面下载失败后的重试间隔：失败不永久缓存成无图，
   /// 过间隔下次显示自动重试；间隔内不反复打网络。
@@ -1541,8 +1649,11 @@ class OnlineService {
   /// 口径同本地封面。
   static (bool, Uint8List?) peekCoverSync(String? artworkUrl) {
     if (artworkUrl == null || artworkUrl.isEmpty) return (true, null);
-    final cached = _coverCache[artworkUrl];
-    if (cached != null) return (true, cached);
+    final cached = _coverCache.remove(artworkUrl);
+    if (cached != null) {
+      _coverCache[artworkUrl] = cached;
+      return (true, cached);
+    }
     if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
       return (true, null);
     }
@@ -1553,8 +1664,11 @@ class OnlineService {
     if (artworkUrl == null || artworkUrl.isEmpty) {
       return Future.value(null);
     }
-    final cached = _coverCache[artworkUrl];
-    if (cached != null) return Future.value(cached);
+    final cached = _coverCache.remove(artworkUrl);
+    if (cached != null) {
+      _coverCache[artworkUrl] = cached;
+      return Future.value(cached);
+    }
     if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
       return Future.value(null);
     }
@@ -1565,11 +1679,17 @@ class OnlineService {
       } catch (e) {
         AppLog.warn('online cover failed', e);
       }
-      if (bytes != null && bytes.isNotEmpty) {
-        if (_coverCache.length >= 300) {
-          _coverCache.remove(_coverCache.keys.first);
-        }
+      if (bytes != null && isValidCoverImage(bytes)) {
+        final old = _coverCache.remove(artworkUrl);
+        if (old != null) _coverCacheBytes -= old.length;
         _coverCache[artworkUrl] = bytes;
+        _coverCacheBytes += bytes.length;
+        while (_coverCache.length > 300 ||
+            _coverCacheBytes > maxCoverMemoryBytes) {
+          final evicted = _coverCache.remove(_coverCache.keys.first);
+          if (evicted == null) break;
+          _coverCacheBytes -= evicted.length;
+        }
         _coverFailAt.remove(artworkUrl);
       } else {
         // 失败只记时间不缓存无图，过重试间隔自动再试。
@@ -1582,14 +1702,14 @@ class OnlineService {
   }
 
   static Future<Uint8List?> _downloadCover(String url) async {
-    final dir = await CacheService.cacheDir();
-    final coverDir = Directory('${dir.path}/online_cover');
-    if (!await coverDir.exists()) await coverDir.create(recursive: true);
+    final coverDir = await _coverDir();
     final name = sha1.convert(utf8.encode(url)).toString();
     final file = File('${coverDir.path}/$name.img');
     if (await file.exists()) {
       final bytes = await file.readAsBytes();
-      if (bytes.isNotEmpty) return bytes;
+      if (isValidCoverImage(bytes)) return bytes;
+      // 坏图/截断图缓存删除后重新下载（M24）
+      await file.delete().catchError((_) => file);
     }
     // 封面同理优先 https；该 CDN 不支持 https 时回退原
     // http 链接，不让升级把本来能显示的封面弄没。
@@ -1610,15 +1730,24 @@ class OnlineService {
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return null;
       }
-      final chunks = <int>[];
+      // 超限整图拒绝：不截断落盘、不缓存残图（M24）
+      final declared = response.contentLength;
+      if (declared > maxCoverBytes) return null;
+      final builder = BytesBuilder(copy: false);
+      var total = 0;
       await for (final chunk in response) {
-        chunks.addAll(chunk);
-        if (chunks.length > 4 * 1024 * 1024) break;
+        total += chunk.length;
+        if (total > maxCoverBytes) return null;
+        builder.add(chunk);
       }
-      if (chunks.isEmpty) return null;
-      final bytes = Uint8List.fromList(chunks);
+      if (declared >= 0 && total != declared) return null;
+      final bytes = builder.takeBytes();
+      if (!isValidCoverImage(bytes)) return null;
       try {
-        await file.writeAsBytes(bytes, flush: true);
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(file.path);
+        await pruneCoverDisk(file.parent);
       } catch (_) {
         // 缓存写失败不丢已下载的封面，本次照常显示。
       }
