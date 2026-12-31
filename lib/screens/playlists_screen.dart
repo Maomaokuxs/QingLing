@@ -188,8 +188,60 @@ class PlaylistDetailScreen extends StatefulWidget {
   State<PlaylistDetailScreen> createState() => _PlaylistDetailScreenState();
 }
 
+/// 纯逻辑：条目是否判失效。exists 为 null 表示异步 stat
+/// 尚未确认——未知不判失效、不给清理（M26），确认缺失
+/// 且曲库非空才判失效。
+bool playlistEntryMissing({
+  required bool inLibrary,
+  required bool isOnline,
+  required bool? exists,
+  required bool libraryEmpty,
+}) {
+  if (inLibrary || isOnline) return false;
+  if (exists == null || exists) return false;
+  return !libraryEmpty;
+}
+
 class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   static const _rowHeight = 68.0;
+
+  // 曲库 map 按 allSongs 身份缓存，不每帧重建全库（M26）
+  List<SongFile>? _librarySource;
+  Map<String, SongFile> _libraryCache = const {};
+  // 文件存在性异步 stat 缓存 + 代次守卫防旧结果覆盖
+  final _existsCache = <String, bool>{};
+  final _existsPending = <String>{};
+  int _existsGeneration = 0;
+
+  Map<String, SongFile> _library() {
+    final songs = widget.coordinator.allSongs;
+    if (!identical(_librarySource, songs)) {
+      _librarySource = songs;
+      _libraryCache = {for (final s in songs) s.path: s};
+      _existsCache.clear();
+      _existsPending.clear();
+      _existsGeneration++;
+    }
+    return _libraryCache;
+  }
+
+  void _scheduleExistsCheck(String path) {
+    if (_existsCache.containsKey(path) || !_existsPending.add(path)) {
+      return;
+    }
+    final generation = _existsGeneration;
+    File(path).exists().then((exists) {
+      if (!mounted || generation != _existsGeneration) return;
+      _existsPending.remove(path);
+      _existsCache[path] = exists;
+      setState(() {});
+    }).catchError((_) {
+      if (!mounted || generation != _existsGeneration) return;
+      _existsPending.remove(path);
+      _existsCache[path] = false;
+      setState(() {});
+    });
+  }
 
   @override
   void initState() {
@@ -216,11 +268,27 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   ) {
     final inLibrary = library[entry.path];
     if (inLibrary != null) return (song: inLibrary, missing: false);
-    if (entry.isOnline || File(entry.path).existsSync()) {
+    if (entry.isOnline) {
       return (song: entry.toSongFile(), missing: false);
     }
+    // 异步 stat（M26）：build 里不再 existsSync 卡帧；
+    // 未确认前按快照可播、不判失效，确认缺失后才标失效。
+    final exists = _existsCache[entry.path];
+    if (exists == null) {
+      _scheduleExistsCheck(entry.path);
+      return (song: entry.toSongFile(), missing: false);
+    }
+    if (exists) return (song: entry.toSongFile(), missing: false);
     // 曲库为空可能只是还没扫完，不判失效、不给清理，免得误删收藏。
-    return (song: null, missing: library.isNotEmpty);
+    return (
+      song: null,
+      missing: playlistEntryMissing(
+        inLibrary: false,
+        isOnline: false,
+        exists: exists,
+        libraryEmpty: library.isEmpty,
+      ),
+    );
   }
 
   Future<void> _playAll(List<SongFile> valid) async {
@@ -296,9 +364,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
             child: QEmpty('歌单已删除', icon: QIcons.playlist),
           );
         }
-        final library = {
-          for (final s in widget.coordinator.allSongs) s.path: s,
-        };
+        final library = _library();
         final resolved = [
           for (final e in playlist.entries) _resolve(e, library),
         ];
