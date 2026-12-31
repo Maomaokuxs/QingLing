@@ -32,6 +32,9 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
   /// 再同步真实队列。被拖行全程跟手、其余行平滑让位
   /// 由 ReorderableListView 本体动画完成。
   bool _dragging = false;
+
+  /// 点歌关闭防重入：连点不二次 pop 误关下层。
+  bool _closing = false;
   List<SongFile>? _frozenSongs;
   int _frozenIndex = -1;
 
@@ -53,16 +56,40 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
     super.dispose();
   }
 
-  Future<void> _onTapSong(int i) async {
-    await PlayerService.instance.jumpTo(i);
+  /// 按行键在当前队列重定位：构建时捕获的下标在队列
+  /// 变化后会指错歌，动作时以行键（路径+出现次序）为准。
+  int _indexOfRowKey(String rowKey) {
+    final songs = PlayerService.instance.songs;
+    final keys = PlayerService.queueRowKeys([for (final s in songs) s.path]);
+    return keys.indexOf(rowKey);
+  }
+
+  Future<void> _onTapSong(String rowKey) async {
+    if (_closing) return;
+    final i = _indexOfRowKey(rowKey);
+    if (i < 0) return;
+    _closing = true;
+    try {
+      await PlayerService.instance.jumpTo(i);
+    } catch (_) {
+      _closing = false;
+      return;
+    }
     if (mounted) Navigator.pop(context);
   }
 
-  Future<void> _onLongPressSong(int i) async {
+  Future<void> _onLongPressSong(String rowKey) async {
+    if (_closing) return;
     final player = PlayerService.instance;
-    if (i == player.index || i == player.index + 1) return;
+    final i = _indexOfRowKey(rowKey);
+    if (i < 0 || i == player.index || i == player.index + 1) return;
     await player.playNextInQueue(i);
     // 反馈靠行移动 +「下一首」徽章，弹层内不叠提示条。
+  }
+
+  void _onDismissed(String rowKey) {
+    final i = _indexOfRowKey(rowKey);
+    if (i >= 0) PlayerService.instance.removeFromQueue(i);
   }
 
   @override
@@ -213,7 +240,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
         ),
         child: const Icon(QIcons.delete, color: Colors.white, size: 22),
       ),
-      onDismissed: (_) => player.removeFromQueue(i),
+      onDismissed: (_) => _onDismissed(rowKey),
       // 点按/长按只覆盖内容区，拖手柄在手势区外：此前手柄
       // 嵌在长按手势里，拖动中停顿会触发长按设为下一首，
       // 列表在手下重排、被拖行脱手自动落位。
@@ -228,8 +255,8 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
           children: [
             Expanded(
               child: GestureDetector(
-                onTap: () => _onTapSong(i),
-                onLongPress: () => _onLongPressSong(i),
+                onTap: () => _onTapSong(rowKey),
+                onLongPress: () => _onLongPressSong(rowKey),
                 behavior: HitTestBehavior.opaque,
                 child: Row(
                   children: [
