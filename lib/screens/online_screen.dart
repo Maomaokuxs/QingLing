@@ -1,0 +1,2101 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/song_file.dart';
+import '../services/online/aggregate_search.dart';
+import '../services/online/lx_source.dart';
+import '../services/online/online_models.dart';
+import '../services/online/online_service.dart';
+import '../services/online/platform_search.dart';
+import '../services/player_service.dart';
+import '../services/playlist_service.dart';
+import '../services/scan_coordinator.dart';
+import '../ui/qingling_ui.dart';
+import '../widgets/add_to_playlist_sheet.dart';
+import 'prism_shell.dart' show QMiniPlayer;
+
+/// 在线页（边栏「在线」，仅导入音源插件后出现）：
+/// 五标签（歌曲/歌单/歌手/排行/音源）套曲库顶栏胶囊；
+/// 浏览分平台（标题旁下拉，选择落盘保持），搜索聚合
+/// 五平台（右下搜索浮钮点开，底部升起搜索框）。
+/// 嵌入曲库页同一歌单边栏层下切换（与进入歌单同
+/// 动画：内容原地换、边栏 280ms 收回），底部用外壳
+/// 完整一体底栏（播放行+选项卡合一，与曲库同款），
+/// 本页不自带边栏/播放器。不设返回箭头；切换不丢
+/// 本页状态（平台、标签、搜索、浏览缓存静态保活）。
+class OnlineHomePage extends StatefulWidget {
+  const OnlineHomePage({
+    super.key,
+    this.onExitOnline,
+    this.onSearchOpenChanged,
+  });
+
+  /// 系统返回（搜索未开）/音源删光时回本地。
+  final VoidCallback? onExitOnline;
+
+  /// 搜索开合通知外层：边栏手势开关 + 底栏下沉同步。
+  final ValueChanged<bool>? onSearchOpenChanged;
+
+  @override
+  State<OnlineHomePage> createState() => _OnlineHomePageState();
+}
+
+class _OnlineHomePageState extends State<OnlineHomePage> {
+  static const _tabs = ['歌曲', '歌单', '歌手', '排行', '音源'];
+
+  // 切回本地再进在线不丢状态：标签、平台、浏览缓存、
+  // 搜索词与结果静态保活（音源删光时清空）。
+  static int _tab = OnlineService.restoreBrowseTab;
+  static String _platform = OnlineService.restoreBrowsePlatform;
+  static final _hotCache = <String, List<OnlineSong>>{};
+  static final _sheetCache = <String, List<OnlinePlaylist>>{};
+  static final _artistCache = <String, List<OnlineArtist>>{};
+  static final _rankCache = <String, List<OnlineSong>>{};
+  static final _browseError = <String, String>{};
+  bool _browseLoading = false;
+
+  // 聚合搜索
+  static bool _searchOpen = false;
+  bool _searchClosing = false;
+  bool _searchEntering = false;
+  final _searchController = TextEditingController();
+  final _searchFocus = FocusNode();
+  Timer? _searchCloseTimer;
+  Timer? _searchDebounce;
+  static String _query = '';
+  bool _searching = false;
+  static String? _searchError;
+  static List<AggregatedSong> _aggSongs = const [];
+  static List<OnlinePlaylist> _aggSheets = const [];
+  static List<OnlineArtist> _aggArtists = const [];
+
+  /// 搜索顶部标签（与曲库搜索同逻辑）：0 歌曲 / 1 歌手 /
+  /// 2 歌单，独立于浏览标签；一次聚合搜三类，标签带
+  /// 命中数，切标签不重搜。打开搜索时按当前浏览标签
+  /// 落到对应类型，之后自由切换。
+  int _searchTab = 0;
+  int _searchTabDirection = 1;
+
+  /// 结果对应的搜索词与搜索代次：输入变化后旧结果不
+  /// 冒充新结果，迟到的旧搜索不覆盖新搜索。
+  static String _resultQuery = '';
+  int _searchSeq = 0;
+
+  /// 最近搜索与曲库共用同一份记录（同键），两边互通。
+  List<String> _recentSearches = const [];
+  static const _recentKey = 'search_history_v1';
+
+  // 已加入主页的在线歌单：sheetKey -> {playlistId,title,sourceId,onlineId}
+  static Map<String, Map<String, String>> _joined = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (_query.isNotEmpty) _searchController.text = _query;
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) {
+        setState(
+          () => _recentSearches = prefs.getStringList(_recentKey) ?? const [],
+        );
+      }
+    });
+    OnlineService.prewarmLx();
+    OnlineService.sourcesNotifier.addListener(_sourcesChanged);
+    _init();
+  }
+
+  Future<void> _init() async {
+    _platform = await OnlineService.loadBrowsePlatform();
+    await _loadJoined();
+    if (!mounted) return;
+    setState(() {});
+    _loadBrowse();
+  }
+
+  @override
+  void dispose() {
+    OnlineService.sourcesNotifier.removeListener(_sourcesChanged);
+    _searchDebounce?.cancel();
+    _searchCloseTimer?.cancel();
+    _searchController.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  void _sourcesChanged() {
+    if (!mounted) return;
+    if (!OnlineService.hasAnySource) {
+      _hotCache.clear();
+      _sheetCache.clear();
+      _artistCache.clear();
+      _rankCache.clear();
+      _browseError.clear();
+      _searchOpen = false;
+      _query = '';
+      _aggSongs = const [];
+      _aggSheets = const [];
+      _aggArtists = const [];
+      widget.onExitOnline?.call();
+      return;
+    }
+    setState(() {});
+  }
+
+  String get _cacheKey => '$_platform:$_tab';
+
+  Future<void> _loadBrowse({bool force = false}) async {
+    if (_tab == 4) return;
+    final key = _cacheKey;
+    if (!force &&
+        ((_tab == 0 && _hotCache.containsKey(_platform)) ||
+            (_tab == 1 && _sheetCache.containsKey(_platform)) ||
+            (_tab == 2 && _artistCache.containsKey(_platform)) ||
+            (_tab == 3 && _rankCache.containsKey('$_platform:hot')))) {
+      return;
+    }
+    setState(() {
+      _browseLoading = true;
+      _browseError.remove(key);
+    });
+    try {
+      switch (_tab) {
+        case 0:
+          _hotCache[_platform] = await OnlineService.browseHotSongs(_platform);
+        case 1:
+          _sheetCache[_platform] = await OnlineService.browseRecommendPlaylists(
+            _platform,
+          );
+        case 2:
+          _artistCache[_platform] = await OnlineService.browseHotArtists(
+            _platform,
+          );
+        case 3:
+          final results = await Future.wait([
+            OnlineService.browseRankSongs(_platform, hot: true),
+            OnlineService.browseRankSongs(_platform, hot: false),
+          ]);
+          _rankCache['$_platform:hot'] = results[0];
+          _rankCache['$_platform:new'] = results[1];
+      }
+    } catch (e) {
+      _browseError[key] = e is OnlineException ? e.message : '加载失败';
+    }
+    if (mounted) setState(() => _browseLoading = false);
+  }
+
+  void _setPlatform(String platform) {
+    setState(() => _platform = platform);
+    OnlineService.saveBrowsePlatform(platform);
+    _loadBrowse();
+  }
+
+  void _setTab(int i) {
+    setState(() => _tab = i);
+    OnlineService.saveBrowseTab(i);
+    if (i >= 3) _closeSearch();
+    _loadBrowse();
+  }
+
+  // ---------- 聚合搜索 ----------
+
+  /// 搜索在当前标签页内升起（不开新页）：动画与曲库同款——
+  /// 面板 260ms 淡入、搜索框贴键盘升起、收回先收键盘下沉
+  /// 再卸载，浮钮同步淡出。
+  void _openSearch() {
+    _searchCloseTimer?.cancel();
+    widget.onSearchOpenChanged?.call(true);
+    setState(() {
+      _searchOpen = true;
+      _searchClosing = false;
+      _searchEntering = true;
+      // 入口在哪个浏览标签就先搜哪类，之后标签独立切换。
+      _searchTab = switch (_tab) {
+        1 => 2,
+        2 => 1,
+        _ => 0,
+      };
+      _searchTabDirection = 1;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _searchEntering = false);
+      _searchFocus.requestFocus();
+    });
+  }
+
+  void _closeSearch() {
+    if (!_searchOpen || _searchClosing) return;
+    widget.onSearchOpenChanged?.call(false);
+    _searchFocus.unfocus();
+    setState(() {
+      _searchClosing = true;
+      _searchEntering = false;
+    });
+    _searchCloseTimer?.cancel();
+    _searchCloseTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      setState(() {
+        _searchOpen = false;
+        _searchClosing = false;
+        _query = '';
+        _searchController.clear();
+        _aggSongs = const [];
+        _aggSheets = const [];
+        _aggArtists = const [];
+        _searchError = null;
+        _resultQuery = '';
+      });
+    });
+  }
+
+  void _onQueryChanged(String value) {
+    // 与曲库一样输入即时反映（高亮/空状态立刻跟随）；
+    // 在线是网络搜索，请求防抖 400ms 再发（曲库本地
+    // 搜索无请求所以零延迟，这是唯一节奏差异）。
+    final q = value.trim();
+    setState(() => _query = q);
+    _searchDebounce?.cancel();
+    if (q.isEmpty) {
+      _searchSeq++;
+      setState(() {
+        _searching = false;
+        _aggSongs = const [];
+        _aggSheets = const [];
+        _aggArtists = const [];
+        _searchError = null;
+        _resultQuery = '';
+      });
+      return;
+    }
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 400),
+      () => _runSearch(q),
+    );
+  }
+
+  /// 一次聚合搜歌曲/歌手/歌单三类（与曲库一次出全部
+  /// 标签命中数同逻辑），切标签不重发请求。单类失败
+  /// 不拖垮其余类；三类全空才报搜索失败。
+  Future<void> _runSearch(String query) async {
+    final seq = ++_searchSeq;
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    OnlineException? songError;
+    final songsFuture = OnlineService.searchAggregated(query).catchError((
+      Object e,
+    ) {
+      if (e is OnlineException) songError = e;
+      return <AggregatedSong>[];
+    });
+    final results = await Future.wait<Object>([
+      songsFuture,
+      OnlineService.searchAggregatedArtists(
+        query,
+      ).catchError((_) => <OnlineArtist>[]),
+      OnlineService.searchAggregatedPlaylists(
+        query,
+      ).catchError((_) => <OnlinePlaylist>[]),
+    ]);
+    if (!mounted || seq != _searchSeq || _query != query) return;
+    setState(() {
+      _aggSongs = results[0] as List<AggregatedSong>;
+      _aggArtists = results[1] as List<OnlineArtist>;
+      _aggSheets = results[2] as List<OnlinePlaylist>;
+      _resultQuery = query;
+      _searching = false;
+      if (_aggSongs.isEmpty &&
+          _aggArtists.isEmpty &&
+          _aggSheets.isEmpty &&
+          songError != null) {
+        _searchError = songError!.message;
+      }
+    });
+  }
+
+  Future<void> _recordSearch(String q) async {
+    final query = q.trim();
+    if (query.isEmpty) return;
+    final next = [
+      query,
+      ..._recentSearches.where((e) => e != query),
+    ].take(10).toList();
+    setState(() => _recentSearches = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_recentKey, next);
+  }
+
+  Future<void> _clearRecentSearches() async {
+    setState(() => _recentSearches = const []);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_recentKey);
+  }
+
+  /// 搜索点歌（与曲库同逻辑）：留在搜索页，插入当前
+  /// 播放之后立即播放，不清空原队列。点播失败停在
+  /// 该曲提示，绝不往列表下跳播别的歌。
+  Future<void> _playSearchSong(OnlineSong song) async {
+    await _recordSearch(_query);
+    try {
+      await PlayerService.instance.insertAndPlay(song.toSongFile());
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '无法播放这首歌');
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  // ---------- 播放 / 歌单 ----------
+
+  Future<void> _playSongs(List<OnlineSong> songs, int index) async {
+    try {
+      await PlayerService.instance.playQueue([
+        for (final s in songs) s.toSongFile(),
+      ], index);
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '无法播放');
+      }
+    }
+  }
+
+  void _openSheet(OnlinePlaylist sheet) {
+    Navigator.push(
+      context,
+      QSlidePageRoute(builder: (_) => OnlineSongListPage(sheet: sheet)),
+    );
+  }
+
+  Future<void> _openArtist(OnlineArtist artist) async {
+    final sheet = OnlinePlaylist(
+      sourceId: artist.sourceId,
+      sourceName: artist.sourceName,
+      onlineId: artist.onlineId,
+      title: artist.name,
+      artworkUrl: artist.artworkUrl,
+      raw: {'artist': true},
+    );
+    Navigator.push(
+      context,
+      QSlidePageRoute(
+        builder: (_) => OnlineSongListPage(sheet: sheet, artist: artist),
+      ),
+    );
+  }
+
+  String _sheetKey(OnlinePlaylist s) => '${s.sourceId}:${s.onlineId}';
+
+  Future<void> _loadJoined() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('online_joined_sheets');
+    if (raw == null) return;
+    try {
+      final decoded = jsonDecode(raw) as Map;
+      _joined = {
+        for (final e in decoded.entries)
+          '${e.key}': {
+            for (final kv in (e.value as Map).entries)
+              '${kv.key}': '${kv.value}',
+          },
+      };
+    } catch (_) {
+      _joined = {};
+    }
+  }
+
+  Future<void> _saveJoined() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('online_joined_sheets', jsonEncode(_joined));
+  }
+
+  /// 在线歌单加入主页歌单列表：变普通歌单，点播走音源解析。
+  Future<void> _joinSheet(OnlinePlaylist sheet) async {
+    if (_joined.containsKey(_sheetKey(sheet))) {
+      qSnack(context, '已在主页歌单列表');
+      return;
+    }
+    try {
+      final songs = (await OnlineService.sheetSongs(sheet)).items;
+      if (songs.isEmpty) throw const OnlineException('歌单没有歌曲');
+      // 歌单封面一并落盘：歌单自身封面优先，缺失借首曲封面。
+      final coverUrl =
+          (sheet.artworkUrl != null && sheet.artworkUrl!.isNotEmpty)
+          ? sheet.artworkUrl
+          : songs
+                .map((s) => s.artworkUrl)
+                .firstWhere(
+                  (u) => u != null && u.isNotEmpty,
+                  orElse: () => null,
+                );
+      final playlist = await PlaylistService.create(
+        sheet.title,
+        artworkUrl: coverUrl,
+      );
+      if (playlist == null) throw const OnlineException('歌单名不能为空');
+      await PlaylistService.addSongs(playlist.id, [
+        for (final s in songs) s.toSongFile(),
+      ]);
+      _joined[_sheetKey(sheet)] = {
+        'playlistId': playlist.id,
+        'title': sheet.title,
+        'sourceId': sheet.sourceId,
+        'onlineId': sheet.onlineId,
+        if (coverUrl != null && coverUrl.isNotEmpty) 'artworkUrl': coverUrl,
+      };
+      await _saveJoined();
+      if (mounted) {
+        setState(() {});
+        qSnack(context, '已加入主页歌单「${sheet.title}」');
+      }
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '加入失败');
+      }
+    }
+  }
+
+  /// 同步已加入歌单：拉最新歌曲，缺的补进主页歌单。
+  Future<void> _syncJoined(Map<String, String> info) async {
+    try {
+      final sheet = OnlinePlaylist(
+        sourceId: info['sourceId']!,
+        sourceName: '',
+        onlineId: info['onlineId']!,
+        title: info['title'] ?? '',
+        artworkUrl: info['artworkUrl'],
+      );
+      final songs = (await OnlineService.sheetSongs(sheet)).items;
+      final added = await PlaylistService.addSongs(info['playlistId']!, [
+        for (final s in songs) s.toSongFile(),
+      ]);
+      // 同步时自愈补封面：已记录封面优先，缺失借首曲封面。
+      final coverUrl =
+          (info['artworkUrl'] != null && info['artworkUrl']!.isNotEmpty)
+          ? info['artworkUrl']
+          : songs
+                .map((s) => s.artworkUrl)
+                .firstWhere(
+                  (u) => u != null && u.isNotEmpty,
+                  orElse: () => null,
+                );
+      if (coverUrl != null && coverUrl.isNotEmpty) {
+        await PlaylistService.setArtworkUrl(info['playlistId']!, coverUrl);
+        if (info['artworkUrl'] != coverUrl) {
+          info['artworkUrl'] = coverUrl;
+          await _saveJoined();
+        }
+      } else {
+        await PlaylistService.healArtworkUrl(info['playlistId']!);
+      }
+      if (mounted) qSnack(context, added > 0 ? '同步新增 $added 首' : '已是最新');
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '同步失败');
+      }
+    }
+  }
+
+  /// 完整一体底栏占位（与曲库同公式）：列表底部留白
+  /// 与搜索浮钮位置都按它算，不写死像素。
+  double get _dockInset =>
+      MediaQuery.paddingOf(context).bottom +
+      QTokens.dockCardHeightPlaying +
+      QTokens.dockBottomMargin +
+      14;
+
+  // ---------- 界面 ----------
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final hasEnabled = OnlineService.enabledSources.isNotEmpty;
+    // 系统返回：搜索开着先退搜索，否则回本地（与边栏
+    // 点本地歌单同一去向），不设返回入口。整页不被
+    // 键盘顶起由外壳 Scaffold 保证（与曲库一致），
+    // 搜索框自己贴键盘升起。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_searchOpen) {
+          _closeSearch();
+        } else {
+          widget.onExitOnline?.call();
+        }
+      },
+      child: ColoredBox(
+        color: t.page,
+        child: Stack(
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Stack(
+                children: [
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
+                        child: SizedBox(
+                          height: 44,
+                          child: Row(
+                            children: [
+                              Text('在线', style: t.pageTitle),
+                              const SizedBox(width: 12),
+                              if (_tab < 4)
+                                QDropdown<String>(
+                                  value: _platform,
+                                  options: {
+                                    for (final p in builtinPlatformKeys)
+                                      p: builtinPlatformLabel(p),
+                                  },
+                                  onChanged: _setPlatform,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      // 标签栏背景框与曲库完全同款：外边距
+                      // 12/0/12/10、内衬 4、accentSofter 底、
+                      // 全圆角，胶囊 card 色高 38 同一组件。
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: t.accentSofter,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: QElasticTabs(
+                            labels: _tabs,
+                            index: _tab,
+                            capsuleColor: t.card,
+                            height: 38,
+                            onChanged: _setTab,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        // 结果就在当前标签页列表里出现，动画套曲库同款：
+                        // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
+                        child: QTabContentTransition(
+                          switchKey: '$_tab',
+                          direction: 1,
+                          child: !hasEnabled && _tab != 4
+                              ? const QEmpty(
+                                  '还没有启用的音源插件\n在「音源」标签导入后，这里会出现在线内容',
+                                  icon: QIcons.online,
+                                )
+                              : _tabBody(t),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_tab < 3)
+                    Positioned(
+                      right: 48,
+                      bottom: _dockInset + 12,
+                      child: AnimatedOpacity(
+                        opacity: _searchOpen ? 0 : 1,
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        child: IgnorePointer(
+                          ignoring: _searchOpen,
+                          child: Semantics(
+                            button: true,
+                            label: '搜索',
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _openSearch,
+                              child: Container(
+                                width: 52,
+                                height: 52,
+                                decoration: BoxDecoration(
+                                  color: t.card,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: t.divider),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      blurRadius: 18,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: Icon(
+                                  QIcons.search,
+                                  size: 26,
+                                  color: t.muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            // 搜索面板与曲库同款：整页覆盖含状态栏区域，
+            // 顶部悬浮玻璃标签（歌曲/歌手/歌单），列表只在
+            // 标签下方滚动裁切，底部搜索框同组件同公式，
+            // 外壳底栏同步下沉只露播放行。
+            if (_searchOpen) _searchPanel(t),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tabBody(QTokens t) {
+    if (_tab == 4) return const SourceManageBody();
+    if (_browseLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final error = _browseError[_cacheKey];
+    if (error != null) {
+      return QEmpty(
+        error,
+        icon: QIcons.online,
+        actionLabel: '重试',
+        onAction: () => _loadBrowse(force: true),
+      );
+    }
+    switch (_tab) {
+      case 0:
+        final songs = _hotCache[_platform] ?? const <OnlineSong>[];
+        return _songList(t, '热门歌曲', songs);
+      case 1:
+        return _sheetList(
+          t,
+          _sheetCache[_platform] ?? const [],
+          // mg 无推荐歌单接口，榜单聚合如实标注。
+          title: _platform == 'mg' ? '榜单聚合' : '推荐歌单',
+        );
+      case 2:
+        return _artistList(
+          t,
+          _artistCache[_platform] ?? const [],
+          // kw/mg 无热门歌手接口，榜单聚合如实标注。
+          title: (_platform == 'kw' || _platform == 'mg') ? '榜单聚合歌手' : '热门歌手',
+        );
+      default:
+        final hot = _rankCache['$_platform:hot'] ?? const <OnlineSong>[];
+        final fresh = _rankCache['$_platform:new'] ?? const <OnlineSong>[];
+        return ListView(
+          padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
+          children: [
+            const QSection('热歌榜'),
+            QCard(
+              child: Column(
+                children: [
+                  for (var i = 0; i < hot.length; i++)
+                    OnlineSongRow(
+                      song: hot[i],
+                      rank: i + 1,
+                      onTap: () => _playSongs(hot, i),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            const QSection('新歌榜'),
+            QCard(
+              child: Column(
+                children: [
+                  for (var i = 0; i < fresh.length; i++)
+                    OnlineSongRow(
+                      song: fresh[i],
+                      rank: i + 1,
+                      onTap: () => _playSongs(fresh, i),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+    }
+  }
+
+  Widget _songList(QTokens t, String title, List<OnlineSong> songs) {
+    if (songs.isEmpty) {
+      return const QEmpty('暂时没有歌曲', icon: QIcons.music);
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
+      children: [
+        QSection(title),
+        QCard(
+          child: Column(
+            children: [
+              for (var i = 0; i < songs.length; i++)
+                OnlineSongRow(
+                  song: songs[i],
+                  onTap: () => _playSongs(songs, i),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sheetRow(QTokens t, OnlinePlaylist sheet, {String highlight = ''}) {
+    // 菜单锚定这一行（Builder 的 context），不能用整页
+    // context，否则菜单会按整屏算位置跑到右上压状态栏。
+    return Builder(
+      builder: (rowContext) => QRow(
+        leading: OnlineCover(artworkUrl: sheet.artworkUrl, size: 44),
+        title: sheet.title,
+        subtitle: [
+          sheet.sourceName,
+          if (sheet.songCount != null && sheet.songCount! > 0)
+            '${sheet.songCount}首',
+          if (sheet.playCount != null)
+            '${formatPlayCount(sheet.playCount!)}次播放',
+        ].join(' · '),
+        trailing: IconButton(
+          icon: Icon(QIcons.more, size: 20, color: t.muted),
+          tooltip: '歌单操作',
+          onPressed: () => _sheetMenu(rowContext, sheet),
+        ),
+        highlightQuery: highlight,
+        onTap: () {
+          if (highlight.isNotEmpty) _recordSearch(_query);
+          _openSheet(sheet);
+        },
+        onLongPress: () => _sheetMenu(rowContext, sheet),
+      ),
+    );
+  }
+
+  Future<void> _sheetMenu(
+    BuildContext anchorContext,
+    OnlinePlaylist sheet,
+  ) async {
+    final joined = _joined.containsKey(_sheetKey(sheet));
+    final action = await qShowMenu<String>(
+      anchorContext,
+      items: [
+        const QMenuItem('open', '打开歌单'),
+        QMenuItem('join', joined ? '已加入主页歌单' : '加入主页歌单'),
+      ],
+    );
+    if (!mounted) return;
+    if (action == 'open') _openSheet(sheet);
+    if (action == 'join' && !joined) _joinSheet(sheet);
+  }
+
+  Widget _sheetList(
+    QTokens t,
+    List<OnlinePlaylist> sheets, {
+    String title = '推荐歌单',
+  }) {
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
+      children: [
+        QSection(title),
+        if (sheets.isEmpty)
+          const QEmpty('暂时没有推荐歌单', icon: QIcons.playlist, compact: true)
+        else
+          QCard(
+            child: Column(children: [for (final s in sheets) _sheetRow(t, s)]),
+          ),
+        if (_joined.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          const QSection('已加入主页'),
+          QCard(
+            child: Column(
+              children: [
+                for (final info in _joined.values)
+                  QRow(
+                    leading: QArtworkCover(
+                      artworkUrl:
+                          PlaylistService.byId(
+                            info['playlistId'] ?? '',
+                          )?.effectiveArtworkUrl ??
+                          info['artworkUrl'],
+                      size: 44,
+                    ),
+                    title: info['title'] ?? '',
+                    subtitle: '主页歌单 · 可同步更新',
+                    trailing: QButton(
+                      label: '同步',
+                      secondary: true,
+                      compact: true,
+                      onTap: () => _syncJoined(info),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _artistList(
+    QTokens t,
+    List<OnlineArtist> artists, {
+    String title = '热门歌手',
+    String highlight = '',
+  }) {
+    if (artists.isEmpty) {
+      return const QEmpty('暂时没有歌手', icon: QIcons.artist);
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
+      children: [
+        QSection(title),
+        QCard(
+          child: Column(
+            children: [
+              for (final a in artists)
+                QRow(
+                  leading: ClipOval(
+                    child: OnlineCover(artworkUrl: a.artworkUrl, size: 44),
+                  ),
+                  title: a.name,
+                  subtitle: [
+                    a.sourceName,
+                    if (a.songCount != null && a.songCount! > 0)
+                      '${a.songCount}首',
+                  ].join(' · '),
+                  trailing: Icon(QIcons.more, size: 20, color: t.muted),
+                  highlightQuery: highlight,
+                  onTap: () {
+                    if (highlight.isNotEmpty) _recordSearch(_query);
+                    _openArtist(a);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 搜索顶部悬浮玻璃层（与曲库同款）：半透明高斯
+  /// 模糊，列表视口裁切在标签栏下方。
+  Widget _searchGlass(QTokens t, {required Widget child}) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(26),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: t.dark ? 0.28 : 0.10),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: ColoredBox(
+            color: t.card.withValues(alpha: t.dark ? 0.72 : 0.78),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 搜索面板（全面套曲库搜索逻辑）：顶部标签歌曲/
+  /// 歌手/歌单带命中数，空输入最近搜索+我喜欢，
+  /// 命中高亮，点歌留在搜索页，返回先退搜索，
+  /// 底部搜索框同组件同位置公式、底栏下沉。
+  /// 在线特有：聚合五平台、平台小标记、网络防抖。
+  Widget _searchPanel(QTokens t) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final restBottom = QTokens.dockBottomMargin + QTokens.dockPlayHeight + 10;
+    final barBottom = _searchClosing
+        ? restBottom
+        : (keyboard + 10 > restBottom ? keyboard + 10 : restBottom);
+    final query = _query.trim();
+    final hasResults = query.isNotEmpty && _resultQuery == query;
+    final counts = <int?>[
+      if (!hasResults) ...[
+        null,
+        null,
+        null,
+      ] else ...[
+        _aggSongs.length,
+        _aggArtists.length,
+        _aggSheets.length,
+      ],
+    ];
+    const labels = ['歌曲', '歌手', '歌单'];
+
+    List<Widget> tabChildren() {
+      if (query.isEmpty) {
+        // 空输入（与曲库同）：歌曲标签显示最近搜索 +
+        // 我喜欢快捷；歌手/歌单在线无全量列表可列，
+        // 给输入提示（曲库能列全部分组，在线做不到）。
+        if (_searchTab != 0) {
+          return [
+            SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.35,
+              child: QEmpty(
+                _searchTab == 1 ? '输入歌手名搜索' : '输入歌单名搜索',
+                icon: QIcons.search,
+              ),
+            ),
+          ];
+        }
+        final favorites = PlaylistService.favorites.entries;
+        return [
+          if (_recentSearches.isNotEmpty) ...[
+            Row(
+              children: [
+                const Expanded(child: QSection('最近搜索')),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _clearRecentSearches,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 18, 12, 6),
+                    child: Text(
+                      '清空',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: t.muted,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final r in _recentSearches)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        _searchController.text = r;
+                        _searchController.selection = TextSelection.collapsed(
+                          offset: r.length,
+                        );
+                        _onQueryChanged(r);
+                        _searchDebounce?.cancel();
+                        _runSearch(r);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: t.accentSofter,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          r,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: t.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (favorites.isNotEmpty) ...[
+            const QSection('我喜欢'),
+            QCard(
+              child: Column(
+                children: [
+                  for (final e in favorites.take(20))
+                    QRow(
+                      leading: e.artworkUrl != null && e.artworkUrl!.isNotEmpty
+                          ? OnlineCover(artworkUrl: e.artworkUrl, size: 44)
+                          : const QIconTile(QIcons.music),
+                      title: e.displayTitle,
+                      subtitle: e.subtitle,
+                      onTap: () async {
+                        try {
+                          await PlayerService.instance.insertAndPlay(
+                            e.toSongFile(),
+                          );
+                        } catch (_) {
+                          if (mounted) qSnack(context, '无法播放这首歌');
+                        }
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (_recentSearches.isEmpty && favorites.isEmpty)
+            SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.35,
+              child: const QEmpty('输入歌名、歌手或歌单', icon: QIcons.search),
+            ),
+        ];
+      }
+      if (_searching || !hasResults) {
+        return [
+          SizedBox(
+            height: MediaQuery.sizeOf(context).height * 0.35,
+            child: const Center(child: CircularProgressIndicator()),
+          ),
+        ];
+      }
+      if (_searchError != null) {
+        return [
+          SizedBox(
+            height: MediaQuery.sizeOf(context).height * 0.35,
+            child: QEmpty(
+              _searchError!,
+              icon: QIcons.warning,
+              actionLabel: '重试',
+              onAction: () => _runSearch(query),
+            ),
+          ),
+        ];
+      }
+      switch (_searchTab) {
+        case 1:
+          if (_aggArtists.isEmpty) {
+            return [
+              SizedBox(
+                height: MediaQuery.sizeOf(context).height * 0.35,
+                child: const QEmpty('没有找到相关歌手', icon: QIcons.search),
+              ),
+            ];
+          }
+          return [
+            QCard(
+              child: Column(
+                children: [
+                  for (final a in _aggArtists)
+                    QRow(
+                      leading: ClipOval(
+                        child: OnlineCover(artworkUrl: a.artworkUrl, size: 44),
+                      ),
+                      title: a.name,
+                      subtitle: [
+                        a.sourceName,
+                        if (a.songCount != null && a.songCount! > 0)
+                          '${a.songCount}首',
+                      ].join(' · '),
+                      trailing: Icon(QIcons.more, size: 20, color: t.muted),
+                      highlightQuery: query,
+                      onTap: () {
+                        _recordSearch(query);
+                        _openArtist(a);
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ];
+        case 2:
+          if (_aggSheets.isEmpty) {
+            return [
+              SizedBox(
+                height: MediaQuery.sizeOf(context).height * 0.35,
+                child: const QEmpty('没有找到相关歌单', icon: QIcons.search),
+              ),
+            ];
+          }
+          return [
+            QCard(
+              child: Column(
+                children: [
+                  for (final sh in _aggSheets)
+                    _sheetRow(t, sh, highlight: query),
+                ],
+              ),
+            ),
+          ];
+        default:
+          if (_aggSongs.isEmpty) {
+            return [
+              SizedBox(
+                height: MediaQuery.sizeOf(context).height * 0.35,
+                child: const QEmpty('没有找到相关歌曲', icon: QIcons.search),
+              ),
+            ];
+          }
+          final songs = [for (final a in _aggSongs) withAlternatives(a)];
+          return [
+            QCard(
+              child: Column(
+                children: [
+                  for (var i = 0; i < songs.length; i++)
+                    OnlineSongRow(
+                      song: songs[i],
+                      highlightQuery: query,
+                      onTap: () => _playSearchSong(songs[i]),
+                    ),
+                ],
+              ),
+            ),
+          ];
+      }
+    }
+
+    return Positioned.fill(
+      child: AnimatedOpacity(
+        opacity: (_searchClosing || _searchEntering) ? 0 : 1,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Container(
+                color: t.card,
+                // 列表视口从标签栏下方开始并在此裁切，
+                // 面板背景铺满状态栏区域，内容避开状态栏。
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    top: MediaQuery.paddingOf(context).top + 12 + 52,
+                  ),
+                  child: QTabContentTransition(
+                    switchKey: _searchTab,
+                    direction: _searchTabDirection,
+                    child: ListView(
+                      padding: EdgeInsets.fromLTRB(8, 8, 8, barBottom + 84),
+                      children: tabChildren(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 12,
+              left: 12,
+              right: 12,
+              child: _searchGlass(
+                t,
+                child: QElasticTabs(
+                  labels: [
+                    for (var i = 0; i < labels.length; i++)
+                      counts[i] == null
+                          ? labels[i]
+                          : '${labels[i]} ${counts[i]}',
+                  ],
+                  index: _searchTab,
+                  capsuleColor: t.accentSofter,
+                  height: 40,
+                  fontSize: 15,
+                  onChanged: (i) => setState(() {
+                    _searchTabDirection = i >= _searchTab ? 1 : -1;
+                    _searchTab = i;
+                  }),
+                ),
+              ),
+            ),
+            QBottomSearchBar(
+              hint: '搜索歌曲、歌手、歌单',
+              controller: _searchController,
+              focusNode: _searchFocus,
+              closing: _searchClosing,
+              restBottom: restBottom,
+              onChanged: _onQueryChanged,
+              onSubmitted: (v) {
+                _recordSearch(v);
+                final q = v.trim();
+                if (q.isNotEmpty) {
+                  _searchDebounce?.cancel();
+                  _runSearch(q);
+                }
+              },
+              onCancel: _closeSearch,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 在线封面图：共用 QArtworkCover（下载缓存/失败重试）。
+class OnlineCover extends StatelessWidget {
+  const OnlineCover({super.key, required this.artworkUrl, this.size = 54});
+  final String? artworkUrl;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) =>
+      QArtworkCover(artworkUrl: artworkUrl, size: size);
+}
+
+/// 在线歌曲行：封面/歌名/歌手，排行榜带名次；
+/// 行尾收藏心与加入歌单，在线歌与本地歌同口径进收藏/歌单。
+class OnlineSongRow extends StatelessWidget {
+  const OnlineSongRow({
+    super.key,
+    required this.song,
+    required this.onTap,
+    this.rank,
+    this.badge,
+    this.highlightQuery = '',
+  });
+  final OnlineSong song;
+  final VoidCallback onTap;
+  final int? rank;
+
+  /// 额外标注（如链接导入预览的「本地已有」）。
+  final String? badge;
+
+  /// 搜索命中高亮词（搜索结果行传，浏览行不传）。
+  final String highlightQuery;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final songFile = song.toSongFile();
+    return ValueListenableBuilder<List<Playlist>>(
+      valueListenable: PlaylistService.playlists,
+      builder: (context, _, _) {
+        final fav = PlaylistService.isFavorite(songFile.path);
+        // 菜单锚点用条目自身的 Builder context，与
+        // 在线歌单行同口径（传整页 context 位置全错）。
+        return Builder(
+          builder: (rowContext) => QRow(
+            leading: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (rank != null)
+                  SizedBox(
+                    width: 28,
+                    child: Text(
+                      '$rank',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: rank! <= 3 ? 17 : 15,
+                        fontWeight: FontWeight.w900,
+                        color: rank! <= 3 ? t.primary : t.muted,
+                      ),
+                    ),
+                  ),
+                OnlineCover(artworkUrl: song.artworkUrl, size: 44),
+              ],
+            ),
+            title: song.title,
+            subtitle: [
+              if (song.artist.isNotEmpty) song.artist,
+              if (song.album.isNotEmpty) song.album,
+            ].join(' · '),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (badge != null) ...[
+                  QBadge(badge!),
+                  const SizedBox(width: 4),
+                ],
+                IconButton(
+                  icon: Icon(QIcons.more, size: 20, color: t.muted),
+                  tooltip: '歌曲操作',
+                  onPressed: () => _menu(rowContext, fav),
+                ),
+              ],
+            ),
+            highlightQuery: highlightQuery,
+            onTap: onTap,
+            onLongPress: () => _menu(rowContext, fav),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _menu(BuildContext context, bool fav) async {
+    final songFile = song.toSongFile();
+    final action = await qShowMenu<String>(
+      context,
+      items: [
+        const QMenuItem('play', '播放'),
+        const QMenuItem('playlist', '加入主页歌单'),
+        QMenuItem('fav', fav ? '取消收藏' : '收藏'),
+        const QMenuItem('download', '下载到本地'),
+        const QMenuItem('source', '查看来源'),
+      ],
+    );
+    if (!context.mounted || action == null) return;
+    switch (action) {
+      case 'play':
+        onTap();
+      case 'playlist':
+        showAddToPlaylistSheet(context, songFile);
+      case 'fav':
+        final added = await PlaylistService.toggleFavorite(songFile);
+        if (context.mounted) {
+          qSnack(context, added ? '已收藏到「我喜欢」' : '已取消收藏');
+        }
+      case 'download':
+        qSnack(context, '开始下载「${song.title}」');
+        var lastPercent = -1;
+        try {
+          final where = await OnlineService.downloadSong(
+            songFile,
+            onProgress: (received, total) {
+              if (!context.mounted) return;
+              if (total <= 0) {
+                // 总长未知：每满 1MB 报一次已下载量。
+                final mb = received ~/ (1024 * 1024);
+                if (mb <= lastPercent) return;
+                lastPercent = mb;
+                qSnack(context, '正在下载「${song.title}」已下载 $mb MB');
+                return;
+              }
+              final percent = received * 100 ~/ total;
+              // 每 10% 更新一次提示，不刷屏。
+              if (percent < lastPercent + 10 && percent < 100) return;
+              lastPercent = percent;
+              qSnack(context, '正在下载「${song.title}」$percent%');
+            },
+          );
+          if (context.mounted) qSnack(context, '已下载到 $where');
+        } catch (e) {
+          if (context.mounted) {
+            qSnack(context, e is OnlineException ? e.message : '下载失败');
+          }
+        }
+      case 'source':
+        qSnack(context, '来源：${song.sourceName}');
+    }
+  }
+}
+
+/// 在线歌单/排行榜详情：歌曲列表下钻，点歌整单进队列。
+class OnlineSongListPage extends StatefulWidget {
+  const OnlineSongListPage({
+    super.key,
+    required this.sheet,
+    this.isTopList = false,
+    this.artist,
+  });
+  final OnlinePlaylist sheet;
+  final bool isTopList;
+  final OnlineArtist? artist;
+
+  @override
+  State<OnlineSongListPage> createState() => _OnlineSongListPageState();
+}
+
+class _OnlineSongListPageState extends State<OnlineSongListPage> {
+  List<OnlineSong> _songs = const [];
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _isEnd = true;
+  int _page = 1;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load(page: 1);
+  }
+
+  Future<void> _load({required int page}) async {
+    setState(() {
+      if (page == 1) {
+        _loading = true;
+      } else {
+        _loadingMore = true;
+      }
+      _error = null;
+    });
+    try {
+      final result = widget.artist != null
+          ? OnlinePage(
+              items: await OnlineService.browseArtistSongs(widget.artist!),
+              isEnd: true,
+            )
+          : widget.isTopList
+          ? await OnlineService.topListSongs(widget.sheet, page: page)
+          : await OnlineService.sheetSongs(widget.sheet, page: page);
+      if (!mounted) return;
+      setState(() {
+        _songs = page == 1 ? result.items : [..._songs, ...result.items];
+        _isEnd = result.isEnd;
+        _page = page;
+        _loading = false;
+        _loadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _error = e is OnlineException ? e.message : '加载失败';
+      });
+    }
+  }
+
+  Future<void> _play(int index) async {
+    try {
+      await PlayerService.instance.playQueue([
+        for (final s in _songs) s.toSongFile(),
+      ], index);
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '无法播放');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final sheet = widget.sheet;
+    return QPage(
+      title: sheet.title,
+      bottom: Padding(
+        padding: EdgeInsets.fromLTRB(
+          QTokens.dockHorizontalMargin,
+          8,
+          QTokens.dockHorizontalMargin,
+          MediaQuery.paddingOf(context).bottom + QTokens.dockBottomMargin,
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: t.card,
+            borderRadius: BorderRadius.circular(QTokens.dockRadius),
+            border: Border.all(color: t.divider),
+          ),
+          child: const QMiniPlayer(),
+        ),
+      ),
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+          ? QEmpty(
+              _error!,
+              icon: QIcons.warning,
+              actionLabel: '重试',
+              onAction: () => _load(page: 1),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              children: [
+                Row(
+                  children: [
+                    OnlineCover(artworkUrl: sheet.artworkUrl, size: 84),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            [
+                              sheet.sourceName,
+                              if (sheet.playCount != null)
+                                '${formatPlayCount(sheet.playCount!)}次播放',
+                              '${_songs.length}首',
+                            ].join(' · '),
+                            style: t.caption,
+                          ),
+                          if (sheet.description.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              sheet.description,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.rowSub,
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          QButton(
+                            label: '播放全部',
+                            icon: QIcons.play,
+                            compact: true,
+                            onTap: _songs.isEmpty ? null : () => _play(0),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (_songs.isEmpty)
+                  const QEmpty('这个歌单暂时没有歌曲', icon: QIcons.music)
+                else
+                  QCard(
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < _songs.length; i++)
+                          OnlineSongRow(
+                            song: _songs[i],
+                            rank: widget.isTopList ? i + 1 : null,
+                            onTap: () => _play(i),
+                          ),
+                        if (!_isEnd)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: QButton(
+                              label: _loadingMore ? '加载中…' : '加载更多',
+                              secondary: true,
+                              onTap: _loadingMore
+                                  ? null
+                                  : () => _load(page: _page + 1),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+/// 歌单链接导入：粘贴链接 → 已导入插件解析 → 预览
+/// （本地已有标注并对上本地文件）→ 保存为歌单。
+class LinkImportPage extends StatefulWidget {
+  const LinkImportPage({super.key, required this.coordinator});
+  final ScanCoordinator coordinator;
+
+  @override
+  State<LinkImportPage> createState() => _LinkImportPageState();
+}
+
+class _LinkImportPageState extends State<LinkImportPage> {
+  final _controller = TextEditingController();
+  final _nameController = TextEditingController();
+  bool _parsing = false;
+  bool _saving = false;
+  String? _error;
+  List<OnlineSong> _songs = const [];
+  List<SongFile?> _localMatches = const [];
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _parse() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty) {
+      qSnack(context, '先粘贴歌单链接');
+      return;
+    }
+    setState(() {
+      _parsing = true;
+      _error = null;
+    });
+    try {
+      final result = await OnlineService.importSheetByLink(text);
+      if (!mounted) return;
+      final matches = OnlineService.matchLocal(
+        result.songs,
+        widget.coordinator.allSongs,
+      );
+      setState(() {
+        _songs = result.songs;
+        _localMatches = matches;
+        _parsing = false;
+        if (_nameController.text.trim().isEmpty) {
+          _nameController.text = '导入歌单';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _parsing = false;
+        _error = e is OnlineException ? e.message : '链接解析失败';
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    if (_songs.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    try {
+      final name = _nameController.text.trim().isEmpty
+          ? '导入歌单'
+          : _nameController.text.trim();
+      final playlist = await PlaylistService.create(name);
+      if (playlist == null) throw const OnlineException('歌单名不能为空');
+      final files = <SongFile>[
+        for (var i = 0; i < _songs.length; i++)
+          _localMatches[i] ?? _songs[i].toSongFile(),
+      ];
+      final added = await PlaylistService.addSongs(playlist.id, files);
+      if (!mounted) return;
+      qSnack(context, '已保存到歌单「${playlist.name}」，共 $added 首');
+      Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        qSnack(context, e is OnlineException ? e.message : '保存失败');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final localCount = _localMatches.where((e) => e != null).length;
+    return QPage(
+      title: '链接导入歌单',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('歌单链接'),
+                TextField(
+                  controller: _controller,
+                  maxLines: 3,
+                  style: TextStyle(fontSize: 14, color: t.text),
+                  decoration: const InputDecoration(
+                    hintText: '粘贴歌单分享链接或整段分享文字',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                QButton(
+                  label: _parsing ? '解析中…' : '解析链接',
+                  icon: QIcons.search,
+                  expand: true,
+                  onTap: _parsing ? null : _parse,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  OnlineService.hasResolverForPlatform('wy') ||
+                          OnlineService.enabledLxSources.isNotEmpty
+                      ? '歌单由平台公开接口或已导入插件解析，'
+                            '播放地址仍走落雪源解析。'
+                      : '歌单由平台公开接口或已导入插件解析；'
+                            '没有播放解析源时导入后只能看不能播，'
+                            '导入落雪源后可播放。',
+                  style: t.caption,
+                ),
+              ],
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 14),
+            QCard(child: QEmpty(_error!, icon: QIcons.warning, compact: true)),
+          ],
+          if (_songs.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            QCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  QSection(
+                    '预览 · ${_songs.length} 首'
+                    '${localCount > 0 ? ' · 本地已有 $localCount 首' : ''}',
+                  ),
+                  TextField(
+                    controller: _nameController,
+                    style: TextStyle(fontSize: 14, color: t.text),
+                    decoration: const InputDecoration(hintText: '歌单名称'),
+                  ),
+                  const SizedBox(height: 12),
+                  QButton(
+                    label: _saving ? '保存中…' : '保存为歌单',
+                    icon: QIcons.check,
+                    expand: true,
+                    onTap: _saving ? null : _save,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            QCard(
+              child: Column(
+                children: [
+                  for (var i = 0; i < _songs.length; i++)
+                    OnlineSongRow(
+                      song: _songs[i],
+                      badge: _localMatches[i] != null ? '本地已有' : null,
+                      onTap: () async {
+                        try {
+                          await PlayerService.instance.playQueue([
+                            for (var j = 0; j < _songs.length; j++)
+                              _localMatches[j] ?? _songs[j].toSongFile(),
+                          ], i);
+                        } catch (e) {
+                          if (context.mounted) {
+                            qSnack(
+                              context,
+                              e is OnlineException ? e.message : '无法播放',
+                            );
+                          }
+                        }
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 设置 → 音源：只保留导入入口，管理在在线页「音源」标签。
+class SourceSettingsPage extends StatelessWidget {
+  const SourceSettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return QPage(
+      title: '音源',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          QCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSection('导入'),
+                QRow(
+                  leading: const QIconTile(QIcons.download),
+                  title: '导入音源插件',
+                  subtitle: '选择插件文件（.js），导入后边栏出现「在线」，管理在在线页「音源」标签',
+                  trailing: const QChevron(),
+                  onTap: () => importSourcePlugin(context),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 音源管理主体（在线页「音源」标签）：已导入列表、
+/// 启用/停用/删除、支持平台、导入入口。
+/// 不内置、不推荐、不托管任何具体音源插件。
+class SourceManageBody extends StatelessWidget {
+  const SourceManageBody({super.key});
+
+  Future<void> _import(BuildContext context) => importSourcePlugin(context);
+
+  Future<void> _editVariables(
+    BuildContext context,
+    OnlineSourceMeta meta,
+  ) async {
+    final controllers = {
+      for (final v in meta.userVariables)
+        v.key: TextEditingController(
+          text: meta.userVariableValues[v.key] ?? '',
+        ),
+    };
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => QDialog(
+        title: Text('${meta.platform} 设置'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final v in meta.userVariables) ...[
+                TextField(
+                  controller: controllers[v.key],
+                  decoration: InputDecoration(
+                    labelText: v.name.isEmpty ? v.key : v.name,
+                    hintText: v.hint,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          QButton(
+            label: '取消',
+            secondary: true,
+            onTap: () => Navigator.pop(c, false),
+          ),
+          QButton(label: '保存', onTap: () => Navigator.pop(c, true)),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await OnlineService.setUserVariableValues(meta.id, {
+        for (final e in controllers.entries) e.key: e.value.text.trim(),
+      });
+      if (context.mounted) qSnack(context, '已保存');
+    }
+    for (final c in controllers.values) {
+      c.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<List<OnlineSourceMeta>>(
+      valueListenable: OnlineService.sourcesNotifier,
+      builder: (context, sources, _) {
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
+            QCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const QSection('已导入的音源插件'),
+                  if (sources.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      child: Text(
+                        '排序主要由软件按成功率与速度自动完成；'
+                        '长按任意一行拖动可手动调整，手动顺序作兜底，'
+                        '调整后短期优先。',
+                        style: QTokens.of(context).caption,
+                      ),
+                    ),
+                  if (sources.isEmpty)
+                    const QEmpty(
+                      '还没有导入音源插件\n导入后曲库边栏会出现「在线」入口',
+                      icon: QIcons.sourcePlugin,
+                      compact: true,
+                    )
+                  else
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      itemCount: sources.length,
+                      proxyDecorator: (child, index, animation) =>
+                          qReorderProxyDecorator(
+                            context,
+                            child,
+                            index,
+                            animation,
+                          ),
+                      onReorderItem: (oldIndex, newIndex) =>
+                          OnlineService.reorderSource(oldIndex, newIndex),
+                      itemBuilder: (context, si) {
+                        final meta = sources[si];
+                        // 无手柄：长按行任意位置拖动排序。
+                        // key 必须在列表直接子项上，否则构建异常整块灰盒。
+                        return ReorderableDelayedDragStartListener(
+                          key: ValueKey('source-${meta.id}'),
+                          index: si,
+                          child: QRow(
+                            leading: const QIconTile(QIcons.sourcePlugin),
+                            title: meta.platform,
+                            subtitle: [
+                              '手动顺序 ${si + 1}',
+                              meta.kind.label,
+                              if (meta.version.isNotEmpty) 'v${meta.version}',
+                              if (meta.author.isNotEmpty) meta.author,
+                              if (meta.isLx && meta.lxSources.isNotEmpty)
+                                '支持 ${meta.lxSources.keys.map((k) => lxPlatformLabels[k] ?? k).join('、')}',
+                              if (!meta.enabled) '已停用',
+                            ].join(' · '),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (meta.userVariables.isNotEmpty)
+                                  IconButton(
+                                    icon: const Icon(QIcons.settings, size: 20),
+                                    tooltip: '插件设置',
+                                    onPressed: () =>
+                                        _editVariables(context, meta),
+                                  ),
+                                QSwitch(
+                                  value: meta.enabled,
+                                  onChanged: (v) =>
+                                      OnlineService.setEnabled(meta.id, v),
+                                ),
+                                IconButton(
+                                  icon: const Icon(QIcons.delete, size: 20),
+                                  tooltip: '删除音源插件',
+                                  onPressed: () async {
+                                    final ok = await qConfirm(
+                                      context,
+                                      title: '删除音源插件',
+                                      content:
+                                          '删除「${meta.platform}」？歌单与收藏里的'
+                                          '在线歌曲会保留，但没有音源时无法播放。',
+                                      confirm: '删除',
+                                      danger: true,
+                                    );
+                                    if (ok) {
+                                      await OnlineService.deleteSource(meta.id);
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            const _QualityCacheCard(),
+            const SizedBox(height: 14),
+            QCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const QSection('导入'),
+                  QRow(
+                    leading: const QIconTile(QIcons.download),
+                    title: '导入音源插件',
+                    subtitle: '可多选插件文件（.js）批量导入，导入后可在边栏进入「在线」',
+                    trailing: const QChevron(),
+                    onTap: () => _import(context),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 导入音源插件（设置与在线页共用同一入口逻辑）。
+Future<void> importSourcePlugin(BuildContext context) async {
+  final result = await FilePicker.platform.pickFiles(
+    type: FileType.custom,
+    allowedExtensions: ['js'],
+    allowMultiple: true,
+  );
+  final paths = [
+    for (final f in result?.files ?? const <PlatformFile>[])
+      if (f.path != null) f.path!,
+  ];
+  if (paths.isEmpty || !context.mounted) return;
+  final ok = await qConfirm(
+    context,
+    title: '导入音源插件',
+    content:
+        '音源插件是 JavaScript 代码，运行时可以联网请求数据。'
+        '清聆会把它放在受限环境里运行（不能访问你的文件与曲库），'
+        '但仍请只导入你信任来源的插件。',
+    confirm: '导入',
+  );
+  if (!ok || !context.mounted) return;
+  final outcomes = await OnlineService.importPluginFiles(paths);
+  if (!context.mounted) return;
+  final summary = summarizePluginImports(outcomes);
+  if (outcomes.length == 1 && outcomes.single.ok) {
+    qSnack(context, '已导入音源插件「${outcomes.single.importedName}」');
+  } else {
+    await qConfirm(context, title: '导入结果', content: summary, confirm: '知道了');
+  }
+}
+
+/// 默认音质与在线缓存（音源页）：音质落盘保持，
+/// 缓存与下载隔离存放，可清理、设上限。
+class _QualityCacheCard extends StatefulWidget {
+  const _QualityCacheCard();
+
+  @override
+  State<_QualityCacheCard> createState() => _QualityCacheCardState();
+}
+
+class _QualityCacheCardState extends State<_QualityCacheCard> {
+  String _quality = '320k';
+  String _downloadQuality = '320k';
+  int _cacheBytes = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    _quality = await OnlineService.loadQuality();
+    _downloadQuality = await OnlineService.loadDownloadQuality();
+    _cacheBytes = await OnlineService.cacheSizeBytes();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return QCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const QSection('音质与缓存'),
+          QRow(
+            leading: const QIconTile(QIcons.music),
+            title: '默认音质',
+            subtitle: '按插件支持解析，失败自动降档',
+            trailing: QDropdown<String>(
+              value: _quality,
+              options: const {
+                '128k': '标准 128k',
+                '320k': '高品质 320k',
+                'flac': '无损',
+              },
+              onChanged: (v) async {
+                await OnlineService.saveQuality(v);
+                if (mounted) setState(() => _quality = v);
+              },
+            ),
+          ),
+          QRow(
+            leading: const QIconTile(QIcons.download),
+            title: '下载音质',
+            subtitle: '下载到本地时按此档解析，与播放音质分开，失败自动降档',
+            trailing: QDropdown<String>(
+              value: _downloadQuality,
+              options: const {
+                '128k': '标准 128k',
+                '320k': '高品质 320k',
+                'flac': '无损',
+              },
+              onChanged: (v) async {
+                await OnlineService.saveDownloadQuality(v);
+                if (mounted) setState(() => _downloadQuality = v);
+              },
+            ),
+          ),
+          QRow(
+            leading: const QIconTile(QIcons.download),
+            title: '在线缓存',
+            subtitle:
+                '${(_cacheBytes / 1024 / 1024).toStringAsFixed(1)} MB / 500 MB，与下载隔离存放',
+            trailing: QButton(
+              label: '清理',
+              secondary: true,
+              compact: true,
+              onTap: () async {
+                await OnlineService.clearCache();
+                await _load();
+                if (context.mounted) qSnack(context, '在线缓存已清理');
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

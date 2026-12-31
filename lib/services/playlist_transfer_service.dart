@@ -113,7 +113,10 @@ class PlaylistTransferService {
       final seen = <String>{};
       final entries = <PlaylistEntry>[];
       for (final e in p.entries) {
-        var aligned = _align(e, byPath, byName, byStem, byTitleArtist);
+        // 在线歌不与曲库对齐、不查文件，原样保留快照往返。
+        var aligned = e.isOnline
+            ? e
+            : _align(e, byPath, byName, byStem, byTitleArtist);
         if (aligned == null && e.path.startsWith('/')) {
           // 曲库没扫到但文件还在：保留原条目，播放走快照兜底。
           if (await File(e.path).exists()) aligned = e;

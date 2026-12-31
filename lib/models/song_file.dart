@@ -22,6 +22,44 @@ class SongFile {
   /// MediaStore 读到的真实码率（kbps），取不到时为 0
   final int realBitrateKbps;
 
+  // ---- 在线歌曲（音源插件）----
+  // 在线歌与本地歌共用同一模型进队列/歌单/收藏，靠 [isOnline]
+  // 区分来源：path 用 online://<sourceId>/<onlineId> 作唯一键，
+  // 播放前由音源解析出真实 URL 再交给引擎。本地歌这些字段全空。
+
+  /// 音源 id（插件存储 id）；本地歌为空。
+  final String? sourceId;
+
+  /// 音源显示名（插件 platform）；本地歌为空。
+  final String? sourceName;
+
+  /// 歌曲在音源内的 id（插件媒体项 id 原样字符串化）。
+  final String? onlineId;
+
+  /// 在线封面图 URL；本地歌为空（封面走内嵌图）。
+  final String? artworkUrl;
+
+  /// 插件媒体项原始 JSON：后续 getMediaSource/getLyric 调用
+  /// 必须把扩展字段原样传回插件，所以整项快照存这里。
+  final String? rawJson;
+
+  /// 已解析的播放 URL 缓存与请求头、解析时刻（毫秒）。
+  /// URL 多数有时效，过期由播放层重新解析，不写进歌单快照。
+  String? onlineUrl;
+  Map<String, String>? onlineHeaders;
+  int onlineUrlAtMs = 0;
+
+  /// [onlineUrl] 是否由 http 直链升级 https 而来：升级后的
+  /// 链接播放失败时，播放层可回退原 http 再试（明文兜底
+  /// 已放行），而不是直接判死整首歌。
+  bool onlineUrlUpgraded = false;
+
+  bool get isOnline => sourceId != null && sourceId!.isNotEmpty;
+
+  /// 在线歌唯一键 path 的拼法（队列/歌单/收藏共用）。
+  static String onlinePath(String sourceId, String onlineId) =>
+      'online://$sourceId/${Uri.encodeComponent(onlineId)}';
+
   // 计算得出
   late final int bitrateKbps; // 真实码率优先，取不到则按大小/时长估算
   late final int qualityScore; // 0-1000 分数越高音质越好
@@ -83,6 +121,11 @@ class SongFile {
     required this.extension,
     this.realBitrateKbps = 0,
     this.dateModified = 0,
+    this.sourceId,
+    this.sourceName,
+    this.onlineId,
+    this.artworkUrl,
+    this.rawJson,
     String? fingerprint,
     String? fullFingerprint,
   }) {
@@ -111,24 +154,60 @@ class SongFile {
     'fullFingerprint': fullFingerprint,
     'spectralCutoffHz': spectral?.cutoffHz,
     'spectralSampleRate': spectral?.sampleRate,
+    // 在线字段只在在线歌写出，旧版本读到多余键直接忽略，
+    // 旧数据没有这些键也照常读（播放状态/备份双向兼容）。
+    if (isOnline) ...{
+      'sourceId': sourceId,
+      'sourceName': sourceName,
+      'onlineId': onlineId,
+      'artworkUrl': artworkUrl,
+      'rawJson': rawJson,
+      'onlineUrl': onlineUrl,
+      'onlineHeaders': onlineHeaders,
+      'onlineUrlAtMs': onlineUrlAtMs,
+      'onlineUrlUpgraded': onlineUrlUpgraded,
+    },
   };
 
   factory SongFile.fromJson(Map<String, dynamic> j) {
+    String str(String k) => j[k] is String ? j[k] as String : '';
+    int num_(String k) => (j[k] as num?)?.toInt() ?? 0;
     final s = SongFile(
-      id: j['id'] as int,
-      path: j['path'] as String,
-      displayName: j['displayName'] as String,
-      title: j['title'] as String,
-      artist: j['artist'] as String,
-      album: j['album'] as String,
-      durationMs: j['durationMs'] as int,
-      sizeBytes: j['sizeBytes'] as int,
-      extension: j['extension'] as String,
-      realBitrateKbps: j['realBitrateKbps'] as int? ?? 0,
-      dateModified: j['dateModified'] as int? ?? 0,
-      fingerprint: j['fingerprint'] as String?,
-      fullFingerprint: j['fullFingerprint'] as String?,
+      id: num_('id'),
+      path: str('path'),
+      displayName: str('displayName'),
+      title: str('title'),
+      artist: str('artist'),
+      album: str('album'),
+      durationMs: num_('durationMs'),
+      sizeBytes: num_('sizeBytes'),
+      extension: str('extension'),
+      realBitrateKbps: num_('realBitrateKbps'),
+      dateModified: num_('dateModified'),
+      sourceId: j['sourceId'] is String ? j['sourceId'] as String : null,
+      sourceName: j['sourceName'] is String ? j['sourceName'] as String : null,
+      onlineId: j['onlineId'] is String ? j['onlineId'] as String : null,
+      artworkUrl: j['artworkUrl'] is String ? j['artworkUrl'] as String : null,
+      rawJson: j['rawJson'] is String ? j['rawJson'] as String : null,
+      fingerprint: j['fingerprint'] is String
+          ? j['fingerprint'] as String
+          : null,
+      fullFingerprint: j['fullFingerprint'] is String
+          ? j['fullFingerprint'] as String
+          : null,
     );
+    if (s.isOnline) {
+      s.onlineUrl = j['onlineUrl'] is String ? j['onlineUrl'] as String : null;
+      final headers = j['onlineHeaders'];
+      if (headers is Map) {
+        s.onlineHeaders = {
+          for (final e in headers.entries)
+            if (e.value is String) '${e.key}': e.value as String,
+        };
+      }
+      s.onlineUrlAtMs = num_('onlineUrlAtMs');
+      s.onlineUrlUpgraded = j['onlineUrlUpgraded'] == true;
+    }
     final cutoff = (j['spectralCutoffHz'] as num?)?.toDouble();
     final sr = (j['spectralSampleRate'] as num?)?.toInt();
     if (cutoff != null && sr != null && cutoff > 0 && sr > 0) {
@@ -214,5 +293,7 @@ class SongFile {
 
   String get formattedBitrate => bitrateKbps > 0 ? '${bitrateKbps}kbps' : '未知';
 
-  bool existsSync() => File(path).existsSync();
+  /// 在线歌不查本地文件（path 是 online:// 键），视为存在；
+  /// 是否还能播由音源解析结果决定，解析失败播放层跳过不崩。
+  bool existsSync() => isOnline || File(path).existsSync();
 }

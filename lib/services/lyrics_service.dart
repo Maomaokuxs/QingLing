@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import '../models/song_file.dart';
 import 'app_log.dart';
 import 'native_channels.dart';
+import 'online/online_service.dart';
 
 /// 逐字歌词的一个词（或字）：[time] 为开始唱的时间，
 /// [end] 为唱完的时间（格式带时长时才有，如 TTML/YRC/ASS）。
@@ -102,14 +103,28 @@ class LyricsService {
     return _inflight.putIfAbsent(key, () async {
       var lines = const <LyricLine>[];
       try {
-        final text = await ScanChannel.channel
-            .invokeMethod<String>('lyricsText', {
-              'id': song.id,
-              'path': song.path,
-            })
-            .timeout(const Duration(seconds: 15));
-        if (text != null && text.trim().isNotEmpty) {
-          lines = parseLyrics(text);
+        if (song.isOnline) {
+          // 在线歌歌词走音源插件 getLyric，rawLrc 与译文
+          // 合并成组后与本地同一套逐字渲染/lyricInfo。
+          final lyric = await OnlineService.lyricOf(song);
+          if (lyric.rawLrc.trim().isNotEmpty) {
+            lines = mergeTranslation(
+              parseLyrics(lyric.rawLrc),
+              lyric.translation.trim().isEmpty
+                  ? const []
+                  : parseLyrics(lyric.translation),
+            );
+          }
+        } else {
+          final text = await ScanChannel.channel
+              .invokeMethod<String>('lyricsText', {
+                'id': song.id,
+                'path': song.path,
+              })
+              .timeout(const Duration(seconds: 15));
+          if (text != null && text.trim().isNotEmpty) {
+            lines = parseLyrics(text);
+          }
         }
       } catch (e) {
         AppLog.warn('lyrics load failed', e);
@@ -118,11 +133,63 @@ class LyricsService {
       AppLog.info(
         'lyrics ${lines.isEmpty ? 'none' : 'ok ${lines.length} wordLines=$wordLines'}',
       );
-      if (_cache.length >= 100) _cache.remove(_cache.keys.first);
-      _cache[key] = lines;
+      // 在线歌空结果不缓存：预取时插件/网络瞬时失败或
+      // 暂无歌词，缓存成「确认无歌词」后自动续播切到这首
+      // 就永远暂无歌词；不缓存则切歌时预取/播放页会重试。
+      // 本地歌无歌词是文件事实，照常缓存空列表防闪烁。
+      if (lines.isNotEmpty || !song.isOnline) {
+        if (_cache.length >= 100) _cache.remove(_cache.keys.first);
+        _cache[key] = lines;
+      }
       _inflight.remove(key);
       return lines;
     });
+  }
+
+  /// 译文按时间戳并入原文 subs（同戳优先，500ms 内最近兜底），
+  /// 与原文成组高亮；对不上的译文行丢弃不单独成行。
+  static List<LyricLine> mergeTranslation(
+    List<LyricLine> lines,
+    List<LyricLine> translation,
+  ) {
+    if (translation.isEmpty) return lines;
+    final subsByTime = <int, List<String>>{};
+    for (final t in translation) {
+      if (t.time == null || t.text.trim().isEmpty) continue;
+      subsByTime.putIfAbsent(t.time!.inMilliseconds, () => []).add(t.text);
+    }
+    if (subsByTime.isEmpty) return lines;
+    return [
+      for (final line in lines)
+        if (line.time == null)
+          line
+        else
+          LyricLine(
+            line.time,
+            line.text,
+            words: line.words,
+            end: line.end,
+            subs: [
+              ...line.subs,
+              ...?subsByTime[line.time!.inMilliseconds],
+              if (!subsByTime.containsKey(line.time!.inMilliseconds))
+                ..._nearestSubs(subsByTime, line.time!.inMilliseconds),
+            ],
+          ),
+    ];
+  }
+
+  static List<String> _nearestSubs(Map<int, List<String>> subsByTime, int ms) {
+    int? best;
+    var bestDiff = 501;
+    for (final key in subsByTime.keys) {
+      final diff = (key - ms).abs();
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = key;
+      }
+    }
+    return best == null ? const [] : subsByTime[best]!;
   }
 
   /// 按内容自动识别格式解析。识别不了按 LRC/纯文本处理。

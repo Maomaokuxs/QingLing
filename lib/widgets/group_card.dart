@@ -330,14 +330,17 @@ class _CardMenuButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: '批量操作',
-      child: InkWell(
-        onTap: () => _showMenu(context),
-        customBorder: const CircleBorder(),
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Icon(QIcons.more, color: scheme.onSurfaceVariant),
+    // 菜单锚点用按钮自身的 Builder context。
+    return Builder(
+      builder: (btnContext) => Tooltip(
+        message: '批量操作',
+        child: InkWell(
+          onTap: () => _showMenu(btnContext),
+          customBorder: const CircleBorder(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Icon(QIcons.moreVertical, color: scheme.onSurfaceVariant),
+          ),
         ),
       ),
     );

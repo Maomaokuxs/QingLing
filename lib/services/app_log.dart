@@ -37,11 +37,40 @@ class AppLog {
       _dir == null ? null : File('${_dir!.path}/$_crashName');
 
   static void info(String msg) => _write('INFO', msg);
+
+  /// 标准格式事件日志：时间 [级别] [模块] 事件 k=v …。
+  /// 字段值自动脱敏：完整链接只留域名，令牌类键不记值。
+  static void event(
+    String module,
+    String event, {
+    Map<String, Object?> fields = const {},
+    bool warn = false,
+  }) {
+    final parts = <String>[];
+    for (final e in fields.entries) {
+      if (e.value == null) continue;
+      var v = '${e.value}';
+      final k = e.key.toLowerCase();
+      if (k.contains('token') || k.contains('cookie') || k.contains('sign')) {
+        v = '<redacted>';
+      } else if (v.startsWith('http://') || v.startsWith('https://')) {
+        v = Uri.tryParse(v)?.host ?? '<url>';
+      }
+      if (v.length > 120) v = '${v.substring(0, 120)}…';
+      parts.add('${e.key}=$v');
+    }
+    _write(
+      warn ? 'WARN' : 'INFO',
+      '[$module] $event${parts.isEmpty ? '' : ' ${parts.join(' ')}'}',
+    );
+  }
+
   static void warn(String msg, [Object? error]) =>
       _write('WARN', error == null ? msg : '$msg: $error');
-  static void error(String msg, [Object? error, StackTrace? stack]) =>
-      _write('ERROR',
-          '$msg${error == null ? '' : ': $error'}${stack == null ? '' : '\n$stack'}');
+  static void error(String msg, [Object? error, StackTrace? stack]) => _write(
+    'ERROR',
+    '$msg${error == null ? '' : ': $error'}${stack == null ? '' : '\n$stack'}',
+  );
 
   static void _write(String level, String msg) {
     final f = _file;

@@ -83,9 +83,16 @@ class PlaylistsScreen extends StatelessWidget {
                   children: [
                     for (final p in playlists)
                       QRow(
-                        leading: QIconTile(
-                          p.isFavorites ? QIcons.heart : QIcons.playlist,
-                        ),
+                        // 在线歌单显示落盘封面（缺失借首曲），
+                        // 本地歌单无封面 URL 时保持图标块。
+                        leading: p.effectiveArtworkUrl != null
+                            ? QArtworkCover(
+                                artworkUrl: p.effectiveArtworkUrl,
+                                size: 44,
+                              )
+                            : QIconTile(
+                                p.isFavorites ? QIcons.heart : QIcons.playlist,
+                              ),
                         title: p.name,
                         subtitle: '${p.entries.length} 首',
                         trailing: Row(
@@ -115,9 +122,9 @@ class PlaylistsScreen extends StatelessWidget {
                                     }
                                   },
                                   child: Padding(
-                                    padding: const EdgeInsets.all(8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
                                     child: Icon(
-                                      QIcons.more,
+                                      QIcons.moreVertical,
                                       size: 22,
                                       color: t.muted,
                                     ),
@@ -188,6 +195,8 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   void initState() {
     super.initState();
     widget.coordinator.addListener(_changed);
+    // 打开旧歌单自愈补封面：借首曲封面 URL 落盘。
+    PlaylistService.healArtworkUrl(widget.playlistId);
   }
 
   @override
@@ -207,7 +216,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   ) {
     final inLibrary = library[entry.path];
     if (inLibrary != null) return (song: inLibrary, missing: false);
-    if (File(entry.path).existsSync()) {
+    if (entry.isOnline || File(entry.path).existsSync()) {
       return (song: entry.toSongFile(), missing: false);
     }
     // 曲库为空可能只是还没扫完，不判失效、不给清理，免得误删收藏。

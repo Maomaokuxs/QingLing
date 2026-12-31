@@ -15,6 +15,7 @@ import 'services/app_version.dart';
 import 'services/cache_service.dart';
 import 'services/data_dir.dart';
 import 'services/ignore_service.dart';
+import 'services/online/online_service.dart';
 import 'services/playlist_service.dart';
 import 'services/settings_service.dart';
 import 'services/trash_service.dart';
@@ -59,10 +60,12 @@ void main() async {
     AppVersion.get().then((v) => AppLog.recordCrash(v, error, stack));
     return true;
   };
-  AppLog.info('app start');
+  AppLog.event('app', 'start');
   await SettingsService.load();
   await IgnoreService.load();
   await PlaylistService.load();
+  // 音源插件索引：没导入时为空，全应用无在线入口。
+  await OnlineService.load();
   _cleanOrphanCaches();
   // 统一存放：旧缓存清掉重建；旧回收站迁移到数据目录（失败保留旧位置）
   CacheService.cleanLegacyCaches();
@@ -78,8 +81,11 @@ void main() async {
       if (n > 0) AppLog.info('[song_dedup] trash auto-purged $n records');
     });
   }
+  AppLog.event('app', 'services_loaded');
   await PlayerService.init();
+  AppLog.event('app', 'player_ready');
   runApp(const SongDedupApp());
+  AppLog.event('app', 'run_app');
 }
 
 /// 列表静态：不满屏不可拖，超屏到顶/到底直接停住，去掉拉伸与回弹，
@@ -106,14 +112,28 @@ class SongDedupApp extends StatefulWidget {
 
 class _SongDedupAppState extends State<SongDedupApp>
     with WidgetsBindingObserver {
+  final _messengerKey = GlobalKey<ScaffoldMessengerState>();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 播放换源全失败才提示（播放层已自动重试过）。
+    PlayerService.instance.playbackErrorNotifier.addListener(_onPlaybackError);
+  }
+
+  void _onPlaybackError() {
+    final err = PlayerService.instance.playbackErrorNotifier.value;
+    final messenger = _messengerKey.currentState;
+    if (err == null || messenger == null) return;
+    qSnackMessenger(messenger, err.message);
   }
 
   @override
   void dispose() {
+    PlayerService.instance.playbackErrorNotifier.removeListener(
+      _onPlaybackError,
+    );
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -323,6 +343,7 @@ class _SongDedupAppState extends State<SongDedupApp>
           brightness: Brightness.dark,
         );
         return MaterialApp(
+          scaffoldMessengerKey: _messengerKey,
           title: '清聆',
           scrollBehavior: const _NoStretchScrollBehavior(),
           debugShowCheckedModeBanner: false,

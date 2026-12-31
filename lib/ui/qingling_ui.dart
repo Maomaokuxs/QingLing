@@ -8,6 +8,8 @@ import 'package:flutter/physics.dart';
 
 import '../models/song_file.dart';
 import '../services/media_tags_service.dart';
+import '../services/online/online_service.dart';
+import '../services/search_service.dart';
 import '../services/settings_service.dart';
 import 'package:mingcute_flutter/mingcute_static.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -53,6 +55,8 @@ class QIcons {
   static const edit = MingCuteFilledConst.edit;
   static const tag = MingCuteFilledConst.tag;
   static const more = MingCuteFilledConst.more_1;
+  // 纵向三点：本地行尾入口用，横向太占位；在线行尾仍用 more 不动。
+  static const moreVertical = MingCuteFilledConst.more_2;
   static const chevronRight = MingCuteFilledConst.right;
   static const arrowBack = MingCuteFilledConst.arrow_left;
   static const arrowDown = MingCuteFilledConst.down;
@@ -79,6 +83,8 @@ class QIcons {
   static const playlist = MingCuteFilledConst.playlist;
   static const add = MingCuteFilledConst.add;
   static const album = MingCuteFilledConst.album;
+  static const online = MingCuteFilledConst.earth;
+  static const sourcePlugin = MingCuteFilledConst.cloud;
   static const artist = MingCuteFilledConst.user_3;
   // 队列拖拽手柄选 A 细线版（Regular），不用 Filled 粗版；
   // 全应用图标实心口径的唯一例外。
@@ -736,11 +742,15 @@ class QSearch extends StatefulWidget {
     required this.hint,
     this.onChanged,
     this.controller,
+    this.focusNode,
     this.dense = false,
   });
   final String hint;
   final ValueChanged<String>? onChanged;
   final TextEditingController? controller;
+
+  /// 外部焦点（搜索升起动画后由页面请求焦点，与曲库同款）。
+  final FocusNode? focusNode;
 
   /// 紧凑档：重复页顶部控件收窄高度用。
   final bool dense;
@@ -749,7 +759,7 @@ class QSearch extends StatefulWidget {
 }
 
 class _QSearchState extends State<QSearch> {
-  final _focus = FocusNode();
+  late final _focus = widget.focusNode ?? FocusNode();
   bool _focused = false;
 
   @override
@@ -760,7 +770,7 @@ class _QSearchState extends State<QSearch> {
 
   @override
   void dispose() {
-    _focus.dispose();
+    if (widget.focusNode == null) _focus.dispose();
     super.dispose();
   }
 
@@ -866,6 +876,56 @@ class QSection extends StatelessWidget {
   );
 }
 
+/// 搜索命中高亮文本：命中段高亮色加粗，与曲库
+/// 搜索同一口径（SearchService.highlightRanges，
+/// 含拼音首字母命中）。
+class QHighlightText extends StatelessWidget {
+  const QHighlightText(
+    this.text, {
+    super.key,
+    required this.query,
+    required this.style,
+    this.maxLines = 1,
+  });
+  final String text;
+  final String query;
+  final TextStyle style;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final ranges = SearchService.highlightRanges(text, query);
+    if (ranges.isEmpty) {
+      return Text(
+        text,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final spans = <TextSpan>[];
+    var pos = 0;
+    for (final (start, end) in ranges) {
+      if (start > pos) spans.add(TextSpan(text: text.substring(pos, start)));
+      spans.add(
+        TextSpan(
+          text: text.substring(start, end),
+          style: TextStyle(color: t.primary, fontWeight: FontWeight.w900),
+        ),
+      );
+      pos = end;
+    }
+    if (pos < text.length) spans.add(TextSpan(text: text.substring(pos)));
+    return Text.rich(
+      TextSpan(children: spans),
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
+  }
+}
+
 /// 列表行：mock .row，padding 11/10，gap 13，圆角 22；
 /// 选中浅高亮底 + 高亮标题，按压走 QPress 膨大。
 class QRow extends StatelessWidget {
@@ -880,6 +940,7 @@ class QRow extends StatelessWidget {
     this.selected = false,
     this.titleColor,
     this.pressable = false,
+    this.highlightQuery = '',
   });
   final Widget? leading;
   final String title;
@@ -895,6 +956,10 @@ class QRow extends StatelessWidget {
   /// 整行无 onTap、靠行尾开关/下拉/分段操作的选项行：
   /// 也走 QPress 膨大，点按手感与可点行一致。
   final bool pressable;
+
+  /// 搜索命中高亮词：标题与副标题里命中段高亮
+  /// （与曲库搜索同一高亮口径），空则不高亮。
+  final String highlightQuery;
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
@@ -913,21 +978,20 @@ class QRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                QHighlightText(
                   title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  query: highlightQuery,
                   style: t.rowTitle.copyWith(
                     color: titleColor ?? (selected ? t.primary : t.text),
                   ),
                 ),
                 if (subtitle != null && subtitle!.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(
+                  QHighlightText(
                     subtitle!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    query: highlightQuery,
                     style: t.rowSub,
+                    maxLines: 2,
                   ),
                 ],
               ],
@@ -1071,6 +1135,27 @@ class _QSongCoverState extends State<QSongCover> {
   int get _maxSize => (widget.size * 3).ceil().clamp(128, 512);
 
   void _resolve() {
+    // 在线歌封面走 artworkUrl 下载缓存，口径同本地：
+    // 同步命中首帧出图，未下载先透明占位不闪灰音符。
+    if (widget.song.isOnline) {
+      final (hit, bytes) = OnlineService.peekCoverSync(widget.song.artworkUrl);
+      if (hit) {
+        _bytes = bytes;
+        _resolved = true;
+        return;
+      }
+      _bytes = null;
+      _resolved = false;
+      final path = widget.song.path;
+      OnlineService.coverBytes(widget.song.artworkUrl).then((bytes) {
+        if (!mounted || widget.song.path != path) return;
+        setState(() {
+          _bytes = bytes;
+          _resolved = true;
+        });
+      });
+      return;
+    }
     // 同步命中优先：预建/缓存已建好时首帧就是真图（或确认无封面
     // 直接占位），不先闪一帧占位再换真图。
     final (hit, bytes) = CoverArtService.peekSync(
@@ -1134,6 +1219,65 @@ class _QSongCoverState extends State<QSongCover> {
   }
 }
 
+/// 在线封面图（歌单/歌手/歌曲共用）：artworkUrl 下载
+/// 缓存，未下载先透明占位不闪；下载失败显示占位，
+/// 过重试间隔下次显示自动重试（见 OnlineService）。
+class QArtworkCover extends StatefulWidget {
+  const QArtworkCover({
+    super.key,
+    required this.artworkUrl,
+    this.size = 54,
+    this.radius,
+  });
+  final String? artworkUrl;
+  final double size;
+  final double? radius;
+  @override
+  State<QArtworkCover> createState() => _QArtworkCoverState();
+}
+
+class _QArtworkCoverState extends State<QArtworkCover> {
+  Uint8List? _bytes;
+  bool _resolved = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(QArtworkCover old) {
+    super.didUpdateWidget(old);
+    if (old.artworkUrl != widget.artworkUrl) _resolve();
+  }
+
+  void _resolve() {
+    final (hit, bytes) = OnlineService.peekCoverSync(widget.artworkUrl);
+    if (hit) {
+      _bytes = bytes;
+      _resolved = true;
+      return;
+    }
+    _bytes = null;
+    _resolved = false;
+    final url = widget.artworkUrl;
+    OnlineService.coverBytes(url).then((bytes) {
+      if (!mounted || widget.artworkUrl != url) return;
+      setState(() {
+        _bytes = bytes;
+        _resolved = true;
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_resolved) return SizedBox(width: widget.size, height: widget.size);
+    return QCover(size: widget.size, bytes: _bytes, radius: widget.radius);
+  }
+}
+
 class QBadge extends StatelessWidget {
   const QBadge(this.text, {super.key, this.bg, this.fg, this.icon});
   final String text;
@@ -1180,6 +1324,50 @@ class QChevron extends StatelessWidget {
     size: 18,
     color: QTokens.of(context).muted.withValues(alpha: 0.7),
   );
+}
+
+/// 拖拽排序代理（播放队列/音源优先级共用同款参数）：
+/// 固定缩放 1.02 与阴影，不逐帧动画 elevation/缩放。
+Widget qReorderProxyDecorator(
+  BuildContext context,
+  Widget child,
+  int index,
+  Animation<double> animation,
+) {
+  final t = QTokens.of(context);
+  return Transform.scale(
+    scale: 1.02,
+    child: Material(
+      color: t.card,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: t.dark ? 0.4 : 0.18),
+      borderRadius: BorderRadius.circular(QTokens.rowRadius),
+      child: child,
+    ),
+  );
+}
+
+/// 拖拽排序手柄（播放队列/音源优先级共用同款）：
+/// 长按手柄拖动排序，手柄区 40 宽与行同高。
+class QDragHandle extends StatelessWidget {
+  const QDragHandle({super.key, required this.index, required this.height});
+  final int index;
+  final double height;
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return ReorderableDelayedDragStartListener(
+      index: index,
+      child: Semantics(
+        label: '长按拖动排序',
+        child: SizedBox(
+          width: 40,
+          height: height,
+          child: Icon(QIcons.dragHandle, size: 20, color: t.muted),
+        ),
+      ),
+    );
+  }
 }
 
 class QSwitch extends StatelessWidget {
@@ -2034,6 +2222,147 @@ void qSnack(BuildContext context, String text, {Duration? duration}) {
   );
 }
 
+/// 无 BuildContext 时的统一提示（播放层全失败提示用）：
+/// 样式与 [qSnack] 同一出口，不另写一份 SnackBar 参数。
+void qSnackMessenger(ScaffoldMessengerState messenger, String text) {
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+    SnackBar(content: Text(text), duration: const Duration(seconds: 4)),
+  );
+}
+
+/// 底部升起搜索框（曲库与在线共用同一组件，不另写近似版）：
+/// 外层圆角卡 + 搜索图标 + 裸输入框 + 清空 + 文字取消；
+/// [leading] 给曲库的范围切换胶囊，在线不传。
+/// 位置公式同源：静止位紧贴简约播放器上边缘 10
+/// （安全区 + 底栏边距 + 播放行高 + 10），键盘升起后
+/// 贴键盘上方 10，收回先回静止位；升起/收回 260ms
+/// easeOutCubic。调用方 Scaffold 必须
+/// resizeToAvoidBottomInset: false，否则键盘先压缩
+/// Stack 再叠加键盘偏移，搜索框会被顶到页面顶部。
+class QBottomSearchBar extends StatelessWidget {
+  const QBottomSearchBar({
+    super.key,
+    required this.hint,
+    required this.controller,
+    required this.focusNode,
+    required this.closing,
+    required this.onChanged,
+    required this.onCancel,
+    this.onSubmitted,
+    this.leading,
+    this.restBottom,
+  });
+
+  final String hint;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool closing;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onCancel;
+  final ValueChanged<String>? onSubmitted;
+  final Widget? leading;
+
+  /// 静止位底距覆盖：曲库底栏搜索时下沉裁切、无安全区
+  /// 偏移，传它自己的公式；在线不传走默认（含安全区）。
+  final double? restBottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final rest =
+        restBottom ??
+        MediaQuery.paddingOf(context).bottom +
+            QTokens.dockBottomMargin +
+            QTokens.dockPlayHeight +
+            10;
+    final bottom = closing
+        ? rest
+        : (keyboard + 10 > rest ? keyboard + 10 : rest);
+    final query = controller.text;
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      left: 12,
+      right: 12,
+      bottom: bottom,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: t.card,
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(color: t.divider),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.16),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            if (leading != null) leading!,
+            const SizedBox(width: 4),
+            Icon(QIcons.search, size: 22, color: t.muted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onChanged: onChanged,
+                onSubmitted: onSubmitted,
+                style: TextStyle(fontSize: 16, color: t.text),
+                decoration: InputDecoration(
+                  hintText: hint,
+                  hintStyle: TextStyle(fontSize: 15, color: t.muted),
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+              ),
+            ),
+            if (query.isNotEmpty)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  controller.clear();
+                  onChanged('');
+                  focusNode.requestFocus();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Icon(QIcons.delete, size: 20, color: t.muted),
+                ),
+              ),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onCancel,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Text(
+                  '取消',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: t.primary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 统一弹窗：Q 卡片圆角与配色，替代系统 AlertDialog。
 /// 弹窗总高默认不超过屏高 85%（[maxHeightFraction] 可调，如更新弹窗
 /// 70%）：标题与底部按钮固定在弹窗背景内，中间内容区收缩，不被长
@@ -2161,7 +2490,43 @@ class QMenuItem<T> {
   final bool danger;
 }
 
+/// 菜单定位纯逻辑（可单测）：右缘对齐锚点、优先锚点
+/// 下方弹出，放不下翻到锚点上方；左右各留 12，顶部
+/// 避状态栏、底部避手势条，高度限屏高 70% 且不超
+/// 可用高度（项多时菜单内滚动）。
+({double left, double top, double height}) qMenuPosition({
+  required Rect anchor,
+  required Size overlaySize,
+  required double width,
+  required int itemCount,
+  required double topInset,
+  required double bottomInset,
+}) {
+  final left = (anchor.right - width).clamp(
+    12.0,
+    (overlaySize.width - width - 12).clamp(12.0, double.infinity),
+  );
+  final minTop = topInset + 12;
+  final maxBottom = overlaySize.height - bottomInset - 12;
+  final rawHeight = itemCount * 48.0 + 12;
+  final capHeight = (overlaySize.height * 0.7).clamp(
+    0.0,
+    (maxBottom - minTop).clamp(0.0, double.infinity),
+  );
+  final height = rawHeight > capHeight ? capHeight : rawHeight;
+  var top = anchor.bottom + 8;
+  if (top + height > maxBottom) top = anchor.top - height - 8;
+  top = top.clamp(minTop, (maxBottom - height).clamp(minTop, double.infinity));
+  return (left: left, top: top, height: height);
+}
+
 /// 统一玻璃菜单：锚定触发控件弹出，与 QDropdown 同款模糊浮层。
+///
+/// 锚点规矩（防回归）：[context] 必须是触发条目/按钮
+/// 自身的 Builder context，如
+/// `Builder(builder: (rowContext) => QRow(..., onLongPress:
+/// () => qShowMenu(rowContext, ...)))`。传整页/整层
+/// context 时锚点是整屏，菜单位置全错（边栏长按曾犯）。
 Future<T?> qShowMenu<T>(
   BuildContext context, {
   required List<QMenuItem<T>> items,
@@ -2178,6 +2543,11 @@ Future<T?> qShowMenu<T>(
       ancestor: overlay,
     ),
   );
+  assert(
+    rect.width < overlay.size.width * 0.98 ||
+        rect.height < overlay.size.height * 0.5,
+    'qShowMenu 锚点接近整屏：context 必须是触发条目/按钮自身的 Builder context',
+  );
   final t = QTokens.of(context);
   return showGeneralDialog<T>(
     context: context,
@@ -2186,19 +2556,18 @@ Future<T?> qShowMenu<T>(
     barrierColor: Colors.transparent,
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (dialogContext, _, _) {
-      final left = (rect.right - width).clamp(
-        12.0,
-        overlay.size.width - width - 12,
+      final padding = MediaQuery.paddingOf(context);
+      final pos = qMenuPosition(
+        anchor: rect,
+        overlaySize: overlay.size,
+        width: width,
+        itemCount: items.length,
+        topInset: padding.top,
+        bottomInset: padding.bottom,
       );
-      // 限高屏高 70%：项多时菜单内滚动，不冲出屏幕上下边
-      final rawHeight = items.length * 48.0 + 12;
-      final capHeight = overlay.size.height * 0.7;
-      final menuHeight = rawHeight > capHeight ? capHeight : rawHeight;
-      var top = rect.bottom + 8;
-      if (top + menuHeight > overlay.size.height - 12) {
-        top = rect.top - menuHeight - 8;
-      }
-      top = top.clamp(12.0, overlay.size.height - 12 - menuHeight);
+      final left = pos.left;
+      final top = pos.top;
+      final menuHeight = pos.height;
       return Stack(
         children: [
           Positioned(
@@ -2410,33 +2779,36 @@ class QDropdown<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = QTokens.of(context);
-    return prism.ElasticPress(
-      maxPull: 0,
-      child: GestureDetector(
-        onTap: () => _open(context),
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          decoration: BoxDecoration(
-            color: t.dark
-                ? Colors.white.withValues(alpha: 0.08)
-                : const Color(0xFFEEF3F8),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                options[value] ?? '',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: t.text,
+    // 菜单锚点用胶囊自身的 Builder context。
+    return Builder(
+      builder: (btnContext) => prism.ElasticPress(
+        maxPull: 0,
+        child: GestureDetector(
+          onTap: () => _open(btnContext),
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+            decoration: BoxDecoration(
+              color: t.dark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : const Color(0xFFEEF3F8),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  options[value] ?? '',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: t.text,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              Icon(QIcons.arrowDown, size: 16, color: t.muted),
-            ],
+                const SizedBox(width: 4),
+                Icon(QIcons.arrowDown, size: 16, color: t.muted),
+              ],
+            ),
           ),
         ),
       ),

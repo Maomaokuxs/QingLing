@@ -19,6 +19,16 @@ class PlaylistEntry {
   final int durationMs;
   final String extension;
 
+  // 在线歌快照（本地歌全空）：path 是 online:// 键，
+  // rawJson 是插件媒体项整项，播放时还原交给音源解析。
+  final String? sourceId;
+  final String? sourceName;
+  final String? onlineId;
+  final String? artworkUrl;
+  final String? rawJson;
+
+  bool get isOnline => sourceId != null && sourceId!.isNotEmpty;
+
   const PlaylistEntry({
     required this.path,
     this.title = '',
@@ -27,6 +37,11 @@ class PlaylistEntry {
     this.displayName = '',
     this.durationMs = 0,
     this.extension = '',
+    this.sourceId,
+    this.sourceName,
+    this.onlineId,
+    this.artworkUrl,
+    this.rawJson,
   });
 
   factory PlaylistEntry.fromSong(SongFile s) => PlaylistEntry(
@@ -37,6 +52,11 @@ class PlaylistEntry {
     displayName: s.displayName,
     durationMs: s.durationMs,
     extension: s.extension,
+    sourceId: s.sourceId,
+    sourceName: s.sourceName,
+    onlineId: s.onlineId,
+    artworkUrl: s.artworkUrl,
+    rawJson: s.rawJson,
   );
 
   String get displayTitle {
@@ -60,6 +80,11 @@ class PlaylistEntry {
     durationMs: durationMs,
     sizeBytes: 0,
     extension: extension,
+    sourceId: sourceId,
+    sourceName: sourceName,
+    onlineId: onlineId,
+    artworkUrl: artworkUrl,
+    rawJson: rawJson,
   );
 
   Map<String, dynamic> toJson() => {
@@ -70,6 +95,14 @@ class PlaylistEntry {
     'displayName': displayName,
     'durationMs': durationMs,
     'extension': extension,
+    // 在线字段只在在线歌写出，旧备份/旧版本双向兼容。
+    if (isOnline) ...{
+      'sourceId': sourceId,
+      'sourceName': sourceName,
+      'onlineId': onlineId,
+      'artworkUrl': artworkUrl,
+      'rawJson': rawJson,
+    },
   };
 
   /// 路径缺失/类型不对直接抛，备份导入靠它整份拒绝坏数据；
@@ -80,6 +113,7 @@ class PlaylistEntry {
       throw const FormatException('playlist entry missing path');
     }
     String str(String k) => j[k] is String ? j[k] as String : '';
+    String? opt(String k) => j[k] is String ? j[k] as String : null;
     return PlaylistEntry(
       path: path,
       title: str('title'),
@@ -88,6 +122,11 @@ class PlaylistEntry {
       displayName: str('displayName'),
       durationMs: j['durationMs'] is int ? j['durationMs'] as int : 0,
       extension: str('extension'),
+      sourceId: opt('sourceId'),
+      sourceName: opt('sourceName'),
+      onlineId: opt('onlineId'),
+      artworkUrl: opt('artworkUrl'),
+      rawJson: opt('rawJson'),
     );
   }
 }
@@ -100,28 +139,52 @@ class Playlist {
   final DateTime createdAt;
   final List<PlaylistEntry> entries;
 
+  /// 歌单封面 URL（在线歌单加入主页时落盘）：主页边栏
+  /// 优先用它，加载失败回退借首曲封面。本地自建歌单
+  /// 为空，封面借歌单内第一首有封面的歌。
+  final String? artworkUrl;
+
   const Playlist({
     required this.id,
     required this.name,
     required this.createdAt,
     this.entries = const [],
+    this.artworkUrl,
   });
+
+  /// 有效封面 URL：歌单自身封面优先，缺失时借第一首
+  /// 有封面 URL 的歌（旧歌单自愈补封面的来源）。
+  String? get effectiveArtworkUrl {
+    final own = artworkUrl;
+    if (own != null && own.isNotEmpty) return own;
+    for (final e in entries) {
+      final url = e.artworkUrl;
+      if (url != null && url.isNotEmpty) return url;
+    }
+    return null;
+  }
 
   bool get isFavorites => id == PlaylistService.favoritesId;
 
   bool contains(String path) => entries.any((e) => e.path == path);
 
-  Playlist copyWith({String? name, List<PlaylistEntry>? entries}) => Playlist(
+  Playlist copyWith({
+    String? name,
+    List<PlaylistEntry>? entries,
+    String? artworkUrl,
+  }) => Playlist(
     id: id,
     name: name ?? this.name,
     createdAt: createdAt,
     entries: entries ?? this.entries,
+    artworkUrl: artworkUrl ?? this.artworkUrl,
   );
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
     'createdAt': createdAt.toIso8601String(),
+    if (artworkUrl != null && artworkUrl!.isNotEmpty) 'artworkUrl': artworkUrl,
     'entries': entries.map((e) => e.toJson()).toList(),
   };
 
@@ -166,6 +229,10 @@ class Playlist {
           DateTime.tryParse(j['createdAt'] as String? ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
       entries: entries,
+      artworkUrl:
+          j['artworkUrl'] is String && (j['artworkUrl'] as String).isNotEmpty
+          ? j['artworkUrl'] as String
+          : null,
     );
   }
 }
@@ -292,7 +359,8 @@ class PlaylistService {
   }
 
   /// 新建歌单，名字为空返回 null。同名允许（靠 id 区分）。
-  static Future<Playlist?> create(String name) async {
+  /// [artworkUrl] 在线歌单加入主页时传歌单封面一并落盘。
+  static Future<Playlist?> create(String name, {String? artworkUrl}) async {
     final clean = _cleanName(name);
     if (clean == null) return null;
     final now = DateTime.now();
@@ -300,6 +368,9 @@ class PlaylistService {
       id: 'pl_${now.microsecondsSinceEpoch}',
       name: clean,
       createdAt: now,
+      artworkUrl: artworkUrl != null && artworkUrl.isNotEmpty
+          ? artworkUrl
+          : null,
     );
     playlists.value = [...playlists.value, created];
     await _save();
@@ -314,6 +385,31 @@ class PlaylistService {
     if (target.name == clean) return false;
     await _replace(target.copyWith(name: clean));
     return true;
+  }
+
+  /// 补/更新歌单封面 URL 并落盘（在线歌单加入/同步时
+  /// 用歌单封面，旧歌单自愈时借首曲封面）。空 URL 或
+  /// 与现有相同不写。返回是否写了。
+  static Future<bool> setArtworkUrl(String id, String? artworkUrl) async {
+    final target = byId(id);
+    if (target == null || artworkUrl == null || artworkUrl.isEmpty) {
+      return false;
+    }
+    if (target.artworkUrl == artworkUrl) return false;
+    await _replace(target.copyWith(artworkUrl: artworkUrl));
+    return true;
+  }
+
+  /// 旧歌单自愈补封面：自身没封面但歌里有封面 URL 时
+  /// 借第一首的落盘，打开边栏/歌单时调用。已有封面
+  /// 或无可借封面不写。返回是否补了。
+  static Future<bool> healArtworkUrl(String id) async {
+    final target = byId(id);
+    if (target == null) return false;
+    if (target.artworkUrl != null && target.artworkUrl!.isNotEmpty) {
+      return false;
+    }
+    return setArtworkUrl(id, target.effectiveArtworkUrl);
   }
 
   /// 删除歌单；我喜欢不可删。返回是否删了。
@@ -396,6 +492,26 @@ class PlaylistService {
     final moved = entries.removeAt(oldIndex);
     entries.insert(to, moved);
     await _replace(target.copyWith(entries: entries));
+  }
+
+  /// 边栏歌单排序：只动自建/手动添加的歌单（我喜欢
+  /// 固定置顶不参与），[oldIndex]/[newIndex] 是自建
+  /// 歌单列表内的索引，[newIndex] 为移动后最终索引
+  /// （ReorderableListView.onReorderItem 口径）。顺序
+  /// 即 playlists 列表顺序，落盘后重启保持，曲库与
+  /// 在线页边栏共用同一份。
+  static Future<void> reorderPlaylists(int oldIndex, int newIndex) async {
+    final custom = [
+      for (final p in playlists.value)
+        if (!p.isFavorites) p,
+    ];
+    if (oldIndex < 0 || oldIndex >= custom.length) return;
+    final to = newIndex.clamp(0, custom.length - 1);
+    if (to == oldIndex) return;
+    final moved = custom.removeAt(oldIndex);
+    custom.insert(to, moved);
+    playlists.value = [favorites, ...custom];
+    await _save();
   }
 
   /// 清理失效项：[isMissing] 判定为失效的条目整批移除，

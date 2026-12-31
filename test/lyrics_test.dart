@@ -154,6 +154,27 @@ void main() {
     expect(LyricsService.cached(song), isEmpty);
   });
 
+  test('在线歌空歌词不缓存，自动续播切到时可重试', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final song = SongFile(
+      id: 0,
+      path: SongFile.onlinePath('src-lyric-test', 'id1'),
+      displayName: '在线曲',
+      title: '在线曲',
+      artist: '歌手',
+      album: '',
+      durationMs: 200000,
+      sizeBytes: 0,
+      extension: '',
+      sourceId: 'src-lyric-test',
+      onlineId: 'id1',
+    );
+    // 无对应音源插件时歌词为空；空结果不能缓存成
+    // 「确认无歌词」，否则预取失败后切到这首永远无歌词。
+    expect(await LyricsService.load(song), isEmpty);
+    expect(LyricsService.cached(song), isNull);
+  });
+
   test('同时间戳原文译文成组', () {
     final lines = LyricsService.parseLrc(
       '[00:10]原文\n[00:10]译文\n[00:10]注音\n[00:20]下一行\n',

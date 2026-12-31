@@ -130,4 +130,362 @@ void main() {
       expect(PlayerService.insertAfterCurrentTarget(current: 4, length: 5), 5);
     });
   });
+
+  group('顺序播放按列表顺序', () {
+    test('下一首即列表下一首，末尾停住，列表循环回头', () {
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.sequential,
+          current: 2,
+          length: 30,
+        ),
+        3,
+      );
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.sequential,
+          current: 29,
+          length: 30,
+        ),
+        isNull,
+      );
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.repeatAll,
+          current: 29,
+          length: 30,
+        ),
+        0,
+      );
+      expect(
+        PlayerService.sequentialPrevIndex(
+          mode: PlayMode.sequential,
+          current: 2,
+          length: 30,
+        ),
+        1,
+      );
+      expect(
+        PlayerService.sequentialNextIndex(
+          mode: PlayMode.shuffle,
+          current: 2,
+          length: 30,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('直链失败换源决策', () {
+    test('升级的 https 先回退原 http', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'https://cdn.example.com/a.mp3?sign=1',
+        upgraded: true,
+        triedUrls: {'https://cdn.example.com/a.mp3?sign=1'},
+        reResolveAttempts: 0,
+      );
+      expect(plan.retryUrl, 'http://cdn.example.com/a.mp3?sign=1');
+      expect(plan.reResolve, isFalse);
+    });
+
+    test('原 http 已试过则换源重解析', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'http://cdn.example.com/a.mp3',
+        upgraded: false,
+        triedUrls: {
+          'https://cdn.example.com/a.mp3',
+          'http://cdn.example.com/a.mp3',
+        },
+        reResolveAttempts: 0,
+      );
+      expect(plan.retryUrl, isNull);
+      expect(plan.reResolve, isTrue);
+    });
+
+    test('原生 https 失败直接换源，不降级', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'https://cdn.example.com/a.mp3',
+        upgraded: false,
+        triedUrls: {'https://cdn.example.com/a.mp3'},
+        reResolveAttempts: 1,
+      );
+      expect(plan.retryUrl, isNull);
+      expect(plan.reResolve, isTrue);
+    });
+
+    test('重解析达上限放弃', () {
+      final plan = PlayerService.planSourceRetry(
+        failedUrl: 'http://cdn.example.com/a.mp3',
+        upgraded: false,
+        triedUrls: {'http://cdn.example.com/a.mp3'},
+        reResolveAttempts: PlayerService.maxReResolves,
+      );
+      expect(plan.retryUrl, isNull);
+      expect(plan.reResolve, isFalse);
+    });
+  });
+
+  group('失败连跳上限', () {
+    test('用户点播的歌失败不跳，停在该曲', () {
+      expect(
+        PlayerService.shouldSkipAfterFailure(
+          userTapped: true,
+          consecutiveFailures: 1,
+          hasNext: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('自动续播连跳封顶，超限停下', () {
+      for (var n = 1; n <= PlayerService.maxConsecutiveAutoSkips; n++) {
+        expect(
+          PlayerService.shouldSkipAfterFailure(
+            userTapped: false,
+            consecutiveFailures: n,
+            hasNext: true,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        PlayerService.shouldSkipAfterFailure(
+          userTapped: false,
+          consecutiveFailures: PlayerService.maxConsecutiveAutoSkips + 1,
+          hasNext: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('没有下一首不跳', () {
+      expect(
+        PlayerService.shouldSkipAfterFailure(
+          userTapped: false,
+          consecutiveFailures: 1,
+          hasNext: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('点播判定与队列位置无关，第二首起同样零跳', () {
+      // 点播标记按歌曲 path 记、不看索引：列表第 1 首
+      // 与第 2 首往下失败都停在该曲。
+      for (final consecutive in [1, 2, 3]) {
+        expect(
+          PlayerService.shouldSkipAfterFailure(
+            userTapped: true,
+            consecutiveFailures: consecutive,
+            hasNext: true,
+          ),
+          isFalse,
+        );
+      }
+    });
+  });
+
+  group('持续播放才清失败状态', () {
+    test('刚起播/占位静音不算真播起来', () {
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: Duration.zero,
+          position: const Duration(seconds: 1),
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: const Duration(seconds: 30),
+          position: const Duration(seconds: 35),
+        ),
+        isFalse,
+      );
+    });
+
+    test('真实源播满阈值才算', () {
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: Duration.zero,
+          position: PlayerService.sustainedPlaybackThreshold,
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerService.reachedSustainedPlayback(
+          anchor: const Duration(seconds: 30),
+          position:
+              const Duration(seconds: 30) +
+              PlayerService.sustainedPlaybackThreshold,
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('解析/换源需求判定', () {
+    test('未解析在线歌需要解析', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: true,
+          resolved: false,
+          engineReal: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('直链已解析但引擎还是占位源需要补换源', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: true,
+          resolved: true,
+          engineReal: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('已解析且引擎已是真实源不再处理', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: true,
+          resolved: true,
+          engineReal: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('本地歌不需要解析换源', () {
+      expect(
+        PlayerService.needsResolveOrSwap(
+          isOnline: false,
+          resolved: false,
+          engineReal: false,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('在线切本地索引不串线', () {
+    bool stale({
+      PlayMode mode = PlayMode.sequential,
+      int current = 7,
+      int event = 0,
+      bool nextUserTapped = false,
+      Duration sinceBuild = const Duration(seconds: 1),
+    }) => PlayerService.isStaleIndexEvent(
+      mode: mode,
+      current: current,
+      event: event,
+      length: 20,
+      nextUserTapped: nextUserTapped,
+      sinceBuild: sinceBuild,
+    );
+
+    test('切本地点任意首后报第一首是陈旧事件，忽略', () {
+      // 在线播着切本地点第 8 首，建队列后引擎残留事件
+      // 报 0：不能把点播索引改回第一首。
+      expect(stale(), isTrue);
+      expect(stale(current: 1), isTrue);
+      expect(stale(current: 19), isTrue);
+    });
+
+    test('自然推进到下一首不是陈旧事件', () {
+      expect(stale(event: 8), isFalse);
+      expect(stale(mode: PlayMode.repeatAll, current: 19, event: 0), isFalse);
+    });
+
+    test('手动切歌落点与窗口外事件不拦截', () {
+      expect(stale(nextUserTapped: true), isFalse);
+      expect(stale(sinceBuild: const Duration(seconds: 16)), isFalse);
+      expect(stale(mode: PlayMode.shuffle), isFalse);
+    });
+  });
+
+  group('自动续播索引对账', () {
+    bool reconcile({
+      int? engineIndex = 8,
+      int currentIndex = 7,
+      int suppressCount = 0,
+      bool restoring = false,
+      int? pendingIndex,
+      Duration pendingAge = Duration.zero,
+    }) => PlayerService.shouldReconcileEngineIndex(
+      engineIndex: engineIndex,
+      currentIndex: currentIndex,
+      queueLength: 20,
+      suppressCount: suppressCount,
+      restoring: restoring,
+      pendingIndex: pendingIndex,
+      pendingAge: pendingAge,
+    );
+
+    test('引擎已自动推进到下一首：认引擎补切歌，元数据跟随', () {
+      // 切歌事件在换源抑制期被吞后，引擎在播第 9 首而
+      // 界面还停在第 8 首：对账必须认引擎。
+      expect(reconcile(), isTrue);
+      // 推进后引擎暂停/报错（位置流停发）同样认，不要求
+      // 引擎 playing——旧对账漏的就是这一路。
+      expect(reconcile(engineIndex: 9), isTrue);
+    });
+
+    test('索引一致/越界/抑制期/恢复期不对账', () {
+      expect(reconcile(engineIndex: 7), isFalse);
+      expect(reconcile(engineIndex: null), isFalse);
+      expect(reconcile(engineIndex: 20), isFalse);
+      expect(reconcile(engineIndex: -1), isFalse);
+      expect(reconcile(suppressCount: 1), isFalse);
+      expect(reconcile(restoring: true), isFalse);
+    });
+
+    test('跳播在飞不把点播索引拽回旧歌，超时后认引擎', () {
+      // 界面已切到点播的第 8 首、引擎还没落点仍报旧索引：
+      // 未超时不对账；超时说明跳播没落地，认引擎真值。
+      expect(
+        reconcile(
+          engineIndex: 3,
+          pendingIndex: 7,
+          pendingAge: const Duration(seconds: 5),
+        ),
+        isFalse,
+      );
+      expect(
+        reconcile(
+          engineIndex: 3,
+          pendingIndex: 7,
+          pendingAge: const Duration(seconds: 31),
+        ),
+        isTrue,
+      );
+      // 旧跳播的 pending 与当前索引无关时不挡对账。
+      expect(reconcile(pendingIndex: 3), isTrue);
+    });
+  });
+
+  test('抑制租约过期判定', () {
+    expect(
+      PlayerService.isSuppressStale(
+        suppressCount: 1,
+        age: const Duration(seconds: 31),
+      ),
+      isTrue,
+    );
+    expect(
+      PlayerService.isSuppressStale(
+        suppressCount: 1,
+        age: const Duration(seconds: 5),
+      ),
+      isFalse,
+    );
+    expect(
+      PlayerService.isSuppressStale(
+        suppressCount: 0,
+        age: const Duration(minutes: 5),
+      ),
+      isFalse,
+    );
+  });
 }
