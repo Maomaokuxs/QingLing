@@ -763,7 +763,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
             '${formatPlayCount(sheet.playCount!)}次播放',
         ].join(' · '),
         trailing: IconButton(
-          icon: Icon(QIcons.more, size: 20, color: t.muted),
+          icon: Icon(QIcons.moreVertical, size: 20, color: t.muted),
           tooltip: '歌单操作',
           onPressed: () => _sheetMenu(rowContext, sheet),
         ),
@@ -869,7 +869,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                     if (a.songCount != null && a.songCount! > 0)
                       '${a.songCount}首',
                   ].join(' · '),
-                  trailing: Icon(QIcons.more, size: 20, color: t.muted),
+                  trailing: const QChevron(),
                   highlightQuery: highlight,
                   onTap: () {
                     if (highlight.isNotEmpty) _recordSearch(_query);
@@ -1099,7 +1099,7 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
                         if (a.songCount != null && a.songCount! > 0)
                           '${a.songCount}首',
                       ].join(' · '),
-                      trailing: Icon(QIcons.more, size: 20, color: t.muted),
+                      trailing: const QChevron(),
                       highlightQuery: query,
                       onTap: () {
                         _recordSearch(query);
@@ -1307,7 +1307,7 @@ class OnlineSongRow extends StatelessWidget {
                   const SizedBox(width: 4),
                 ],
                 IconButton(
-                  icon: Icon(QIcons.more, size: 20, color: t.muted),
+                  icon: Icon(QIcons.moreVertical, size: 20, color: t.muted),
                   tooltip: '歌曲操作',
                   onPressed: () => _menu(rowContext, fav),
                 ),
