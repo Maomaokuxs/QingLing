@@ -248,4 +248,252 @@ void main() {
           ServiceErrorCode.httpTimeout);
     });
   });
+  group('资产精确配对与格式校验', () {
+    Map<String, dynamic> release(
+      List<Map<String, dynamic>> assets, {
+      String tag = 'v0.2.2',
+    }) => {'tag_name': tag, 'name': 'x', 'body': '', 'assets': assets};
+
+    test('多 APK 只认精确名，校验文件只配同名', () {
+      final info = UpdateInfo.fromReleaseJson(
+        release([
+          {
+            'name': 'QingLing-0.2.2-armeabi.apk',
+            'browser_download_url': 'https://e/arm.apk',
+            'size': 1,
+          },
+          {
+            'name': 'QingLing-0.2.2-arm64.apk',
+            'browser_download_url': 'https://e/arm64.apk',
+            'size': 2,
+          },
+          {
+            'name': 'QingLing-0.2.2-armeabi.apk.sha256',
+            'browser_download_url': 'https://e/arm.sha256',
+            'size': 1,
+          },
+          {
+            'name': 'QingLing-0.2.2-arm64.apk.sha256',
+            'browser_download_url': 'https://e/arm64.sha256',
+            'size': 1,
+          },
+          {
+            'name': 'update.json',
+            'browser_download_url': 'https://e/update.json',
+            'size': 1,
+          },
+        ]),
+      )!;
+      expect(info.apkUrl, 'https://e/arm64.apk');
+      expect(info.sha256Url, 'https://e/arm64.sha256');
+      expect(info.updateJsonUrl, 'https://e/update.json');
+    });
+
+    test('多 APK 无精确名歧义返回 null，校验文件不跨包配对', () {
+      expect(
+        UpdateInfo.fromReleaseJson(
+          release([
+            {
+              'name': 'a.apk',
+              'browser_download_url': 'https://e/a.apk',
+              'size': 1,
+            },
+            {
+              'name': 'b.apk',
+              'browser_download_url': 'https://e/b.apk',
+              'size': 1,
+            },
+          ]),
+        ),
+        isNull,
+      );
+      final info = UpdateInfo.fromReleaseJson(
+        release([
+          {
+            'name': 'QingLing-0.2.2-arm64.apk',
+            'browser_download_url': 'https://e/a.apk',
+            'size': 1,
+          },
+          {
+            'name': 'other.apk.sha256',
+            'browser_download_url': 'https://e/other.sha256',
+            'size': 1,
+          },
+        ]),
+      )!;
+      expect(info.sha256Url, '');
+    });
+
+    test('tag 格式不合法返回 null', () {
+      final assets = [
+        {
+          'name': 'QingLing-0.2.2-arm64.apk',
+          'browser_download_url': 'https://e/a.apk',
+          'size': 1,
+        },
+      ];
+      expect(UpdateInfo.fromReleaseJson(release(assets, tag: '0.2.2')), isNull);
+      expect(UpdateInfo.fromReleaseJson(release(assets, tag: 'v0.2')), isNull);
+      expect(
+        UpdateInfo.fromReleaseJson(release(assets, tag: 'v0.2.2-beta')),
+        isNull,
+      );
+    });
+
+    test('update.json 格式校验', () {
+      expect(UpdateService.fromUpdateJson({'version': 'v0.2.2'}), isNull);
+      expect(UpdateService.fromUpdateJson({'version': '0.2'}), isNull);
+      expect(
+        UpdateService.fromUpdateJson({'version': '0.2.2', 'sha256': 'xyz'}),
+        isNull,
+      );
+      expect(
+        UpdateService.fromUpdateJson({
+          'version': '0.2.2',
+          'build': 'not-a-build!',
+        }),
+        isNull,
+      );
+      expect(
+        UpdateService.fromUpdateJson({'version': '0.2.2', 'tag': 'v0.2.1'}),
+        isNull,
+      );
+      expect(
+        UpdateService.fromUpdateJson({
+          'version': '0.2.2',
+          'tag': 'v0.2.2',
+          'build': 'abc1234',
+          'sha256': 'a' * 64,
+        }),
+        isNotNull,
+      );
+      // 与期望版本不一致的 update.json 不采信。
+      expect(
+        UpdateService.isUpdateJsonConsistent(
+          {'version': '0.2.1', 'build': 'abc1234', 'sha256': 'a' * 64},
+          version: '0.2.2',
+          tag: 'v0.2.2',
+        ),
+        isFalse,
+      );
+    });
+
+    test('校验文件文件名须精确一致', () {
+      final h = 'a' * 64;
+      expect(
+        UpdateService.parseSha256File(
+          '$h  QingLing-0.2.2-arm64.apk',
+          expectedFileName: 'QingLing-0.2.2-arm64.apk',
+        ),
+        h,
+      );
+      expect(
+        UpdateService.parseSha256File(
+          '$h  QingLing-0.2.1-arm64.apk',
+          expectedFileName: 'QingLing-0.2.2-arm64.apk',
+        ),
+        isNull,
+      );
+      expect(UpdateService.parseSha256File(h), h);
+      expect(UpdateService.parseSha256File('prefix $h suffix'), isNull);
+    });
+  });
+
+  group('同源组合与三路取最新', () {
+    UpdateInfo info({
+      String version = '0.2.2',
+      String build = '',
+      DateTime? publishedAt,
+    }) => UpdateInfo(
+      tag: 'v$version',
+      name: 'v$version',
+      notes: '',
+      apkUrl: 'https://github.com/x/QingLing-$version-arm64.apk',
+      apkSizeBytes: 1,
+      sha256Url: 'https://github.com/x/QingLing-$version-arm64.apk.sha256',
+      mirrorApkUrl: 'https://gitee.com/x/QingLing-$version-arm64.apk',
+      mirrorSha256Url: 'https://gitee.com/x/QingLing-$version-arm64.apk.sha256',
+      buildId: build,
+      publishedAt: publishedAt,
+    );
+
+    test('组合 APK 与校验同源，GitHub 在前', () {
+      final combos = UpdateService.downloadCombos(info());
+      expect(combos.length, 2);
+      expect(combos[0].apkUrl, contains('github.com'));
+      expect(combos[0].sha256Url, contains('github.com'));
+      expect(combos[1].apkUrl, contains('gitee.com'));
+      expect(combos[1].sha256Url, contains('gitee.com'));
+      expect(combos[0].apkFileName, 'QingLing-0.2.2-arm64.apk');
+    });
+
+    test('高版本胜出与顺序无关', () {
+      final best = UpdateService.pickLatestInfo(
+        [info(version: '0.2.2'), info(version: '0.2.3'), null],
+        currentVersion: '0.2.2',
+        currentBuild: 'aaaaaaa',
+      );
+      expect(best!.version, '0.2.3');
+    });
+
+    test('同版本一路已是新构建热修复胜出', () {
+      final best = UpdateService.pickLatestInfo(
+        [info(build: 'aaaaaaa'), info(build: 'bbbbbbb')],
+        currentVersion: '0.2.2',
+        currentBuild: 'aaaaaaa',
+      );
+      expect(best!.buildId, 'bbbbbbb');
+    });
+
+    test('同版本两个热修复构建按发布时间取新', () {
+      final older = info(
+        build: 'bbbbbbb',
+        publishedAt: DateTime.utc(2026, 12, 30),
+      );
+      final newer = info(
+        build: 'ccccccc',
+        publishedAt: DateTime.utc(2026, 12, 31),
+      );
+      final best = UpdateService.pickLatestInfo(
+        [newer, older],
+        currentVersion: '0.2.2',
+        currentBuild: 'aaaaaaa',
+      );
+      expect(best!.buildId, 'ccccccc');
+    });
+  });
+
+  group('取消下载不继续镜像', () {
+    test('取消后同会话重试直接抛取消，新会话取代旧会话', () async {
+      final session = UpdateService.beginDownloadSession();
+      await UpdateService.cancelDownload();
+      await expectLater(
+        UpdateService.downloadApk(
+          'https://gitee.com/x.apk',
+          (_, _) {},
+          session: session,
+        ),
+        throwsA(isA<DownloadCancelledException>()),
+      );
+      // 不传 token 的旧调用同样被取消标记挡住。
+      await expectLater(
+        UpdateService.downloadApk('https://gitee.com/x.apk', (_, _) {}),
+        throwsA(isA<DownloadCancelledException>()),
+      );
+      // 新一轮会话开始后，旧会话的迟到重试仍作废。
+      UpdateService.beginDownloadSession();
+      await expectLater(
+        UpdateService.downloadApk(
+          'https://gitee.com/x.apk',
+          (_, _) {},
+          session: session,
+        ),
+        throwsA(isA<DownloadCancelledException>()),
+      );
+      expect(
+        UpdateService.isDownloadCancelled(const DownloadCancelledException()),
+        isTrue,
+      );
+    });
+  });
 }
