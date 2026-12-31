@@ -302,8 +302,9 @@ class PluginIsolateRuntime {
   Future<({bool isError, String result})> _request(
     String type,
     String code,
-    Duration timeout,
-  ) async {
+    Duration timeout, {
+    bool killOnTimeout = true,
+  }) async {
     if (_dead) throw const OnlineException('音源运行时已终止');
     if (_pending.length >= 16) {
       throw const OnlineException('运行时命令排队过多，已拒绝');
@@ -327,6 +328,15 @@ class PluginIsolateRuntime {
       }
       return result;
     } on TimeoutException {
+      if (!killOnTimeout) {
+        // 初始化等待类调用超时只放弃等待不杀运行时：
+        // 脚本可能还在联网初始化，杀掉会让紧接着的
+        // 正式调用撞上已终止运行时。迟到回复无处投递，
+        // 摘掉 pending 即可；真卡死由正式调用超时硬终止。
+        _pending.remove(id);
+        AppLog.warn('online plugin wait abandoned on timeout type=$type');
+        rethrow;
+      }
       // 同步死循环硬终止：kill 整个插件 isolate，
       // 主 isolate 不受影响，下次调用重建。
       AppLog.warn('online plugin isolate killed on timeout type=$type');
@@ -341,11 +351,13 @@ class PluginIsolateRuntime {
     Duration timeout = const Duration(seconds: 10),
   }) => _request('evaluate', code, timeout);
 
-  /// 异步调用（evaluateAsync + handlePromise），超时硬终止。
+  /// 异步调用（evaluateAsync + handlePromise），超时硬终止；
+  /// [killOnTimeout] 为 false 时超时只放弃等待（初始化等待用）。
   Future<({bool isError, String result})> callAsync(
     String code, {
     required Duration timeout,
-  }) => _request('callAsync', code, timeout);
+    bool killOnTimeout = true,
+  }) => _request('callAsync', code, timeout, killOnTimeout: killOnTimeout);
 
   void dispose() {
     if (_dead) return;

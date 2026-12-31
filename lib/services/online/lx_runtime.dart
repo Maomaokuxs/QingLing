@@ -61,9 +61,12 @@ class LxRuntime {
       if (load.isError) {
         throw OnlineException('落雪源加载失败：${_shortError(load.result)}');
       }
+      // 代理环境下脚本初始化联网可能慢过 8 秒，放宽到 20 秒；
+      // 等待超时不杀运行时，探针结束统一 dispose。
       final result = await runtime.callAsync(
-        '__ql_lx_wait_inited(8000)',
-        timeout: const Duration(seconds: 10),
+        '__ql_lx_wait_inited(20000)',
+        timeout: const Duration(seconds: 25),
+        killOnTimeout: false,
       );
       if (result.isError) {
         throw OnlineException('落雪源初始化失败：${_shortError(result.result)}');
@@ -176,9 +179,13 @@ class LxRuntime {
 
   Future<void> _waitInited(PluginIsolateRuntime runtime) async {
     try {
+      // 初始化等待放宽且超时不杀运行时：脚本还在联网
+      // 初始化时杀掉 isolate，紧接着的正式调用会撞上
+      // 已终止运行时、首次点播必失败。
       final result = await runtime.callAsync(
-        '__ql_lx_wait_inited(8000)',
-        timeout: const Duration(seconds: 10),
+        '__ql_lx_wait_inited(20000)',
+        timeout: const Duration(seconds: 25),
+        killOnTimeout: false,
       );
       if (!result.isError) {
         final decoded = jsonDecode(result.result);
@@ -256,10 +263,19 @@ class LxRuntime {
     required String quality,
     required Map<String, dynamic> musicInfo,
   }) async {
-    final runtime = await _ensureRuntime();
+    var runtime = await _ensureRuntime();
     // 首次调用等初始化完成（上限与探针一致）；
     // 只等一次，等不到也继续调，handler 在就能解析。
     await _waitInitedOnce(runtime);
+    if (runtime.isDead) {
+      // 等待期间运行时死了（OOM/退出）：重建一次再调，
+      // 不拿死引用发正式调用。只重建一次防死循环。
+      runtime = await _ensureRuntime();
+      await _waitInitedOnce(runtime);
+      if (runtime.isDead) {
+        throw OnlineException('落雪源「${meta.platform}」运行时已终止，请重试');
+      }
+    }
     try {
       final args = jsonEncode({
         'source': source,
