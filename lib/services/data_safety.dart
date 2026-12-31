@@ -266,3 +266,81 @@ DeleteResult classifyDelete({
     unknown: unknown,
   );
 }
+
+
+/// 回收站记录语义校验（M19）：路径/唯一性由调用方查，
+/// 这里查单条字段范围。trashPath 须纯文件名（拒绝 '..'
+/// 穿越导入任意覆盖）、originalPath 须绝对路径且无 '..'
+/// 段、size/mtime 非负且在合理范围、time 可解析且不远
+/// 在未来、contentHash 为空或 64 位十六进制。
+bool isValidTrashRecordMap(Map<String, dynamic> j) {
+  final trashPath = j['trashPath'];
+  if (trashPath is! String) return false;
+  final trashName = trashPath.split('/').last;
+  if (!isSafeStoreName(trashName)) return false;
+  // 旧格式允许绝对路径，但文件名段必须安全且原路径段无穿越
+  if (trashPath.split('/').contains('..')) return false;
+  final originalPath = j['originalPath'];
+  if (originalPath is! String ||
+      !originalPath.startsWith('/') ||
+      originalPath.split('/').contains('..') ||
+      originalPath.contains('\x00')) {
+    return false;
+  }
+  final size = j['size'];
+  if (size is! num || size < 0 || size > 512 * 1024 * 1024 * 1024) {
+    return false;
+  }
+  final name = j['name'];
+  if (name is! String || name.isEmpty || name.contains('/')) return false;
+  final timeRaw = j['time'];
+  if (timeRaw is! String) return false;
+  final time = DateTime.tryParse(timeRaw);
+  if (time == null) return false;
+  if (time.isAfter(DateTime.now().add(const Duration(days: 1)))) return false;
+  final mtimeMs = j['mtimeMs'];
+  if (mtimeMs != null && (mtimeMs is! num || mtimeMs < 0)) return false;
+  final hash = j['contentHash'];
+  if (hash != null &&
+      (hash is! String ||
+          (hash.isNotEmpty &&
+              !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hash)))) {
+    return false;
+  }
+  final batchId = j['batchId'];
+  if (batchId != null && batchId is! String) return false;
+  return true;
+}
+
+/// 长文件名截断（M21）：按 UTF-8 字节上限截断主名保留
+/// 扩展名，不切碎多字节字符。回收站落盘名与恢复临时名用。
+String truncateFileName(String name, {int maxBytes = 180}) {
+  if (utf8.encode(name).length <= maxBytes) return name;
+  final dot = name.lastIndexOf('.');
+  final ext = dot > 0 ? name.substring(dot) : '';
+  final base = dot > 0 ? name.substring(0, dot) : name;
+  final budget = maxBytes - utf8.encode(ext).length;
+  if (budget <= 0) return name.substring(0, maxBytes);
+  final buf = StringBuffer();
+  var used = 0;
+  for (final rune in base.runes) {
+    final ch = String.fromCharCode(rune);
+    final len = utf8.encode(ch).length;
+    if (used + len > budget) break;
+    buf.write(ch);
+    used += len;
+  }
+  return '${buf.toString()}$ext';
+}
+
+/// 解析 `df -k <path>` 输出的可用空间（字节），解析不了
+/// 返回 null（空间未知，调用方不凭猜测拦截）。纯函数可测。
+int? parseDfAvailableBytes(String output) {
+  final lines = output.trim().split('\n');
+  if (lines.length < 2) return null;
+  final cols = lines.last.trim().split(RegExp(r'\s+'));
+  if (cols.length < 4) return null;
+  final availKb = int.tryParse(cols[3]);
+  if (availKb == null || availKb < 0) return null;
+  return availKb * 1024;
+}

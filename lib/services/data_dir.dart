@@ -560,10 +560,16 @@ List<Map<String, dynamic>>? tryParseTrashLog(String raw) {
       return null;
     }
     final out = <Map<String, dynamic>>[];
+    final seenNames = <String>{};
     for (final e in list) {
       if (e is! Map) return null;
       final m = Map<String, dynamic>.from(e);
       if (m['trashPath'] is! String) return null;
+      // 同 trashName 重复记录只留第一份（M19 唯一性）；
+      // 语义无效的条目保留在表里（清扫靠它认领文件不误删），
+      // 使用处逐条校验隔离，见 isValidTrashRecordMap。
+      final name = (m['trashPath'] as String).split('/').last;
+      if (!seenNames.add(name)) continue;
       out.add(m);
     }
     return out;
@@ -598,6 +604,9 @@ abstract class DataStore {
   Future<bool> exists(String sub, String name);
   Future<int?> sizeOf(String sub, String name);
   Future<List<DataEntry>> list(String sub);
+
+  /// 文件内容 sha256（复制后哈希校验用，M21）；读不到返回 null。
+  Future<String?> hashOf(String sub, String name);
 }
 
 /// 校验写：先写临时名并回读比对哈希，再写正名并回读
@@ -785,6 +794,18 @@ class LocalDataStore implements DataStore {
     }
   }
 
+  @override
+  Future<String?> hashOf(String sub, String name) async {
+    try {
+      final f = _file(sub, name);
+      if (!await f.exists()) return null;
+      return await hashFile(f);
+    } catch (e) {
+      AppLog.warn('data_dir hashOf failed', e);
+      return null;
+    }
+  }
+
   /// 列目录失败向上抛（D6 失败传播）：目录不存在才返回空，
   /// 读不了绝不能装作空目录，否则清扫/搬移会误判成功。
   @override
@@ -854,6 +875,27 @@ class ChannelDataStore implements DataStore {
   @override
   Future<int?> sizeOf(String sub, String name) =>
       _call<int>('sizeOf', {'sub': sub, 'name': name});
+
+  /// 通道存储无直接哈希：拷出到临时文件算哈希再删。
+  /// 多一次整文件 IO，换复制内容可验证（M21）。
+  @override
+  Future<String?> hashOf(String sub, String name) async {
+    File? tmp;
+    try {
+      tmp = File(
+        '${Directory.systemTemp.path}/qingling-hash-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      if (!await copyOut(sub, name, tmp.path)) return null;
+      return await hashFile(tmp);
+    } catch (e) {
+      AppLog.warn('data_dir channel hashOf failed', e);
+      return null;
+    } finally {
+      try {
+        if (tmp != null && await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+    }
+  }
 
   /// 注意（原生侧标注）：DataDir.kt 的 list 失败与空目录
   /// 都返回空列表，Dart 侧无法区分；调用方靠已知文件探针

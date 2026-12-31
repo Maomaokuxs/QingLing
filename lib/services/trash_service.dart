@@ -97,6 +97,28 @@ class TrashService {
   /// 单元测试覆盖数据目录根的钩子；生产代码保持 null 走正常路径。
   static Future<Directory> Function()? testTrashDir;
 
+  /// 空间预检探针（M21）：返回可用字节，null=未知不拦截。
+  /// 测试可注入；生产走 df 解析数据目录所在文件系统。
+  static Future<int?> Function()? testFreeBytesProbe;
+
+  static Future<int?> _freeBytes() async {
+    if (testFreeBytesProbe != null) return testFreeBytesProbe!();
+    try {
+      final paths = await _dataDirAbsPaths();
+      final path = paths.firstWhere(
+        (e) => e.startsWith('/'),
+        orElse: () => '/storage/emulated/0',
+      );
+      final r = await Process.run('df', ['-k', path])
+          .timeout(const Duration(seconds: 5));
+      if (r.exitCode != 0) return null;
+      return parseDfAvailableBytes('${r.stdout}');
+    } catch (e) {
+      AppLog.warn('trash free space probe failed', e);
+      return null;
+    }
+  }
+
   static Future<({DataStore store, String sub})> _ctx() async {
     if (testTrashDir != null) {
       final root = await testTrashDir!();
@@ -270,12 +292,13 @@ class TrashService {
         if (identity == null) continue; // 不存在/目录/符号链接不备份
         final name = p.split('/').last;
         final ts = DateTime.now().millisecondsSinceEpoch;
-        var trashName = '${ts}_${i}_$name';
+        // 长文件名截断（M21）：落盘名字节上限内保留扩展名。
+        var trashName = truncateFileName('${ts}_${i}_$name');
         var dup = 0;
         while (await store.exists(sub, trashName) ||
             planned.any((r) => r.trashName == trashName)) {
           dup++;
-          trashName = '${ts}_${i}_${dup}_$name';
+          trashName = truncateFileName('${ts}_${i}_${dup}_$name');
         }
         planned.add(
           TrashRecord(
@@ -294,6 +317,15 @@ class TrashService {
       }
     }
     if (planned.isEmpty) return [];
+    // 空间预检（M21）：可用空间已知且不够整批复制+余量时
+    // 整批中止不返回可删记录，原文件一个不动；未知不拦截，
+    // 靠复制后大小+哈希校验兜底。
+    final needed = planned.fold(0, (a, r) => a + r.size) + 1024 * 1024;
+    final free = await _freeBytes();
+    if (free != null && free < needed) {
+      AppLog.warn('trash space precheck failed: free=$free needed=$needed');
+      return [];
+    }
     // 先落 pending 再复制：中途崩溃时清扫知道这些文件
     // 不是孤儿，对账时收编进日志。
     final pendingBefore = await _readPending(store, sub);
@@ -314,6 +346,14 @@ class TrashService {
         if (check != IdentityCheck.ok) continue;
         final ok = await store.copyIn(sub, r.trashName, r.originalPath);
         if (!ok || await store.sizeOf(sub, r.trashName) != r.size) {
+          await store.delete(sub, r.trashName);
+          continue;
+        }
+        // 复制后哈希校验（M21）：只验大小挡不住同大小坏内容；
+        // 哈希对不上删副本、不返回可删记录。
+        if (r.contentHash.isNotEmpty &&
+            await store.hashOf(sub, r.trashName) != r.contentHash) {
+          AppLog.warn('trash copy hash mismatch: ${r.trashName}');
           await store.delete(sub, r.trashName);
           continue;
         }
@@ -424,7 +464,7 @@ class TrashService {
       finalPath = '${parent.path}/$candidate';
     }
     final tmpPath =
-        '${parent.path}/.qingling-restore-${DateTime.now().microsecondsSinceEpoch}-${r.trashName}';
+        '${parent.path}/${truncateFileName('.qingling-restore-${DateTime.now().microsecondsSinceEpoch}-${r.trashName}')}';
     try {
       if (!await store.copyOut(sub, r.trashName, tmpPath)) return fail;
       final tmp = File(tmpPath);
@@ -633,9 +673,17 @@ class TrashService {
           return <TrashRecord>[];
         }
         final out = <TrashRecord>[];
+        final seen = <String>{};
         for (final j in list) {
+          // 逐条隔离（M19）：语义无效/重复条目跳过，不拖垮整表；
+          // 原始条目仍留在日志里，清扫认领其文件不误删。
+          if (!isValidTrashRecordMap(j)) {
+            AppLog.warn('trash skip invalid record: ${j['trashPath']}');
+            continue;
+          }
           try {
-            out.add(TrashRecord.fromJson(j));
+            final r = TrashRecord.fromJson(j);
+            if (seen.add(r.trashName)) out.add(r);
           } catch (e) {
             AppLog.warn('trash skip bad record', e);
           }
@@ -656,17 +704,17 @@ class TrashService {
           await _quarantine(store, sub);
           return 0;
         }
-        String keyOf(Map<String, dynamic> r) =>
-            '${(r['trashPath'] as String).split('/').last}|${r['time']}';
-        final known = existing.map(keyOf).toSet();
+        // 唯一性按 trashName（M19）：同名文件只能一条记录，
+        // 旧口径名+时间会让同名两条并存、恢复/删除互相干扰。
+        final known = existing
+            .map((r) => (r['trashPath'] as String).split('/').last)
+            .toSet();
         var added = 0;
         for (final r in incoming) {
-          // 导入记录先过安全关：文件名穿越/空原路径不收。
-          if (!isSafeStoreName(r.trashName) || r.originalPath.isEmpty) {
-            continue;
-          }
           final j = r.toJson();
-          if (known.add(keyOf(j))) {
+          // 导入记录先过语义校验：穿越/范围外逐条隔离不收。
+          if (!isValidTrashRecordMap(j)) continue;
+          if (known.add(r.trashName)) {
             existing.add(j);
             added++;
           }
@@ -695,6 +743,9 @@ class TrashService {
   static Future<TrashRestoreResult> restoreOneDetailed(TrashRecord r) =>
       DataOpQueue.run('trash.restoreOne', () async {
         try {
+          if (!isValidTrashRecordMap(r.toJson())) {
+            return const TrashRestoreResult(ok: false);
+          }
           final (:store, :sub) = await _ctx();
           final outcome = await _restoreFile(store, sub, r);
           if (!outcome.result.ok) return outcome.result;
@@ -720,74 +771,100 @@ class TrashService {
   static Future<bool> restoreOne(TrashRecord r) async =>
       (await restoreOneDetailed(r)).ok;
 
-  /// 永久删除单条（删回收站副本并清日志）。文件确认删掉
-  /// 才清记录，删不掉如实返回 false、记录保留。
-  static Future<bool> deletePermanentOne(TrashRecord r) =>
-      DataOpQueue.run('trash.deletePermanentOne', () async {
-        try {
-          if (!isSafeStoreName(r.trashName)) return false;
-          final (:store, :sub) = await _ctx();
-          await store.delete(sub, r.trashName);
-          if (await store.exists(sub, r.trashName)) return false;
-          final list = await _readLogStrict(store, sub);
-          if (list == null) {
-            await _quarantine(store, sub);
-            return false;
-          }
-          list.removeWhere(
-            (e) => (e['trashPath'] as String).split('/').last == r.trashName,
-          );
-          return await _writeLogVerified(store, sub, list);
-        } catch (e) {
-          AppLog.warn('trash_service error', e);
-          return false;
-        }
-      });
+  /// 永久删除逐项结果（M20）：文件是否确认消失、日志是否
+  /// 更新成功分开报，界面如实提示不虚报。
+  static Future<({bool fileGone, bool logUpdated})> deletePermanentDetailed(
+    TrashRecord r,
+  ) => DataOpQueue.run('trash.deletePermanentOne', () async {
+    try {
+      if (!isValidTrashRecordMap(r.toJson())) {
+        return (fileGone: false, logUpdated: false);
+      }
+      final (:store, :sub) = await _ctx();
+      await store.delete(sub, r.trashName);
+      final fileGone = !await store.exists(sub, r.trashName);
+      if (!fileGone) return (fileGone: false, logUpdated: false);
+      final list = await _readLogStrict(store, sub);
+      if (list == null) {
+        await _quarantine(store, sub);
+        return (fileGone: true, logUpdated: false);
+      }
+      list.removeWhere(
+        (e) => (e['trashPath'] as String).split('/').last == r.trashName,
+      );
+      final logUpdated = await _writeLogVerified(store, sub, list);
+      return (fileGone: true, logUpdated: logUpdated);
+    } catch (e) {
+      AppLog.warn('trash_service error', e);
+      return (fileGone: false, logUpdated: false);
+    }
+  });
 
-  /// 删除超过 maxAge 的回收站记录（删文件+清日志），返回清理数量。
-  /// 只清确认删掉的；日志损坏时拒绝清理。
-  static Future<int> purgeExpired(Duration maxAge) =>
+  /// 永久删除单条（删回收站副本并清日志）。文件与日志都
+  /// 成功才 true；逐项细节见 [deletePermanentDetailed]。
+  static Future<bool> deletePermanentOne(TrashRecord r) async {
+    final r2 = await deletePermanentDetailed(r);
+    return r2.fileGone && r2.logUpdated;
+  }
+
+  /// 过期清理逐项结果（M20）：实际删掉/没删掉/日志状态分开报。
+  static Future<({int deleted, int failed, bool logUpdated})>
+  purgeExpiredDetailed(Duration maxAge) =>
       DataOpQueue.run('trash.purgeExpired', () async {
         final (:store, :sub) = await _ctx();
         await _reconcilePending(store, sub);
         final list = await _readLogStrict(store, sub);
         if (list == null) {
           await _quarantine(store, sub);
-          return 0;
+          return (deleted: 0, failed: 0, logUpdated: false);
         }
-        if (list.isEmpty) return 0;
+        if (list.isEmpty) return (deleted: 0, failed: 0, logUpdated: true);
         final now = DateTime.now();
         final expired = <Map<String, dynamic>>[];
         for (final e in list) {
-          try {
-            final t = DateTime.parse(e['time'] as String);
-            if (now.difference(t) > maxAge) expired.add(e);
-          } catch (e) {
-            AppLog.warn('trash_service ignored error', e);
-          }
+          // 语义无效条目不参与过期清理（逐条隔离，M19）。
+          if (!isValidTrashRecordMap(e)) continue;
+          final t = DateTime.parse(e['time'] as String);
+          if (now.difference(t) > maxAge) expired.add(e);
         }
         final goneNames = <String>{};
+        var failed = 0;
         for (final e in expired) {
           final name = (e['trashPath'] as String).split('/').last;
-          if (!isSafeStoreName(name)) continue;
           await store.delete(sub, name);
-          if (!await store.exists(sub, name)) goneNames.add(name);
+          if (!await store.exists(sub, name)) {
+            goneNames.add(name);
+          } else {
+            failed++;
+          }
         }
-        if (goneNames.isEmpty) return 0;
+        if (goneNames.isEmpty) {
+          return (deleted: 0, failed: failed, logUpdated: true);
+        }
         list.removeWhere(
-          (e) => goneNames.contains((e['trashPath'] as String).split('/').last),
+          (e) =>
+              goneNames.contains((e['trashPath'] as String).split('/').last),
         );
-        if (!await _writeLogVerified(store, sub, list)) return 0;
-        return goneNames.length;
+        final logUpdated = await _writeLogVerified(store, sub, list);
+        // 文件已删是事实：日志写失败也如实报 deleted，
+        // 不再用 0 虚报没删（M20）。
+        return (deleted: goneNames.length, failed: failed, logUpdated: logUpdated);
       });
 
-  /// 清空回收站。日志损坏时先隔离副本再清（用户显式操作），
-  /// 返回是否全部清掉。
-  static Future<bool> clearAll() => DataOpQueue.run('trash.clearAll', () async {
+  /// 删除超过 maxAge 的回收站记录，返回实际清理数量。
+  static Future<int> purgeExpired(Duration maxAge) async =>
+      (await purgeExpiredDetailed(maxAge)).deleted;
+
+  /// 清空回收站逐项结果（M20）：删掉/没删掉文件数与日志/
+  /// pending 状态分开报。范围含无记录残留文件（界面文案
+  /// 同步明示），日志/pending/.nomedia/隔离副本保留。
+  static Future<({int deleted, int failed, bool logUpdated})>
+  clearAllDetailed() => DataOpQueue.run('trash.clearAll', () async {
     final (:store, :sub) = await _ctx();
     final list = await _readLogStrict(store, sub);
     if (list == null) await _quarantine(store, sub);
-    var allGone = true;
+    var deleted = 0;
+    var failed = 0;
     for (final ent in await store.list(sub)) {
       if (ent.name == _logName ||
           ent.name == _pendingName ||
@@ -796,12 +873,35 @@ class TrashService {
         continue;
       }
       await store.delete(sub, ent.name);
-      if (await store.exists(sub, ent.name)) allGone = false;
+      if (await store.exists(sub, ent.name)) {
+        failed++;
+      } else {
+        deleted++;
+      }
     }
-    final logOk = await _writeLogVerified(store, sub, []);
-    await _writePending(store, sub, []);
-    return allGone && logOk;
+    // 只清确认删掉的记录：没删掉的文件保留记录可重试（M20），
+    // 旧实现整表清空会让残留文件变无记录孤儿。
+    final remaining = <Map<String, dynamic>>[];
+    if (list != null) {
+      for (final e in list) {
+        final name = (e['trashPath'] as String).split('/').last;
+        if (await store.exists(sub, name)) remaining.add(e);
+      }
+    }
+    final logUpdated = await _writeLogVerified(store, sub, remaining);
+    final pendingOk = await _writePending(store, sub, []);
+    return (
+      deleted: deleted,
+      failed: failed,
+      logUpdated: logUpdated && pendingOk,
+    );
   });
+
+  /// 清空回收站，返回是否全部清掉且日志更新成功。
+  static Future<bool> clearAll() async {
+    final r = await clearAllDetailed();
+    return r.failed == 0 && r.logUpdated;
+  }
 
   static String formatSize(int b) {
     if (b < 1024) return '$b B';

@@ -75,10 +75,17 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (ok != true) return;
-    final res = await TrashService.deletePermanentOne(r);
+    final res = await TrashService.deletePermanentDetailed(r);
     if (!mounted) return;
-    qSnack(context, res ? '已永久删除' : '删除失败');
-    if (res) _load();
+    qSnack(
+      context,
+      res.fileGone && res.logUpdated
+          ? '已永久删除'
+          : res.fileGone
+          ? '文件已删除，但记录更新失败'
+          : '删除失败，文件仍在回收站',
+    );
+    if (res.fileGone) _load();
   }
 
   Future<void> _clearAll() async {
@@ -87,7 +94,7 @@ class _TrashScreenState extends State<TrashScreen> {
       context: context,
       builder: (c) => QDialog(
         title: const Text('清空回收站'),
-        content: Text('将永久删除回收站内 ${records.length} 个文件，不可恢复'),
+        content: Text('将永久删除回收站内全部文件（含无记录的残留文件），不可恢复'),
         actions: [
           QButton(
             label: '取消',
@@ -103,9 +110,14 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (ok != true) return;
-    final cleared = await TrashService.clearAll();
+    final cleared = await TrashService.clearAllDetailed();
     if (!mounted) return;
-    qSnack(context, cleared ? '回收站已清空' : '部分文件未能删除，记录已保留');
+    qSnack(
+      context,
+      cleared.failed == 0 && cleared.logUpdated
+          ? '回收站已清空（${cleared.deleted} 个文件）'
+          : '已删除 ${cleared.deleted} 个，${cleared.failed} 个未能删除，记录已保留',
+    );
     _load();
   }
 
