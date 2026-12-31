@@ -258,6 +258,44 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 下一首），这些事件不能当自然切歌处理，否则会误清
   /// 点播标记、误触发下一首解析与连跳链。
   int _suppressIndexEvents = 0;
+  DateTime? _suppressSince;
+
+  void _beginSuppressIndexEvents() {
+    if (_suppressIndexEvents == 0) _suppressSince = DateTime.now();
+    _suppressIndexEvents += 1;
+  }
+
+  void _endSuppressIndexEvents() {
+    _suppressIndexEvents -= 1;
+    if (_suppressIndexEvents <= 0) {
+      _suppressIndexEvents = 0;
+      _suppressSince = null;
+    }
+  }
+
+  /// 抑制租约过期判定：正常抑制都是建队列/换源的短窗口，
+  /// 超过 30 秒还没释放说明某条异步链挂死/泄漏，继续抑制
+  /// 会永久吞掉自动切歌事件、信息停在旧歌。过期即强制释放，
+  /// 让引擎索引重新成为地面真值。
+  static bool isSuppressStale({
+    required int suppressCount,
+    required Duration age,
+  }) => suppressCount > 0 && age > const Duration(seconds: 30);
+
+  void _releaseStaleSuppress() {
+    final since = _suppressSince;
+    if (since == null) return;
+    final age = DateTime.now().difference(since);
+    if (!isSuppressStale(suppressCount: _suppressIndexEvents, age: age)) {
+      return;
+    }
+    AppLog.warn(
+      'player suppress stale released count=$_suppressIndexEvents '
+      'ageMs=${age.inMilliseconds}',
+    );
+    _suppressIndexEvents = 0;
+    _suppressSince = null;
+  }
 
   /// 最近一次建队列/跳播完成时刻：其后短窗口内到达的
   /// 非自然推进索引事件按陈旧事件处理（见
@@ -423,6 +461,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 索引时绕过陈旧事件否决——引擎真在播那首，陈旧判定
   /// 把它 seek 回旧歌只会让信息与声音继续对不上。
   void _reconcileEngineIndex() {
+    _releaseStaleSuppress();
     final engineIndex = _player.currentIndex;
     final since = _pendingEngineSince;
     if (!shouldReconcileEngineIndex(
@@ -487,7 +526,15 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 引擎索引变化（自然播完切下一首/手动 seek 落点）：
   /// 建队列与换源期间的抖动事件在抑制计数里直接忽略。
   void _onEngineIndexChanged(int? i, {bool fromReconcile = false}) {
+    AppLog.info(
+      'player index_event event=$i current=$_index '
+      'suppress=$_suppressIndexEvents restoring=$_restoring '
+      'pending=$_pendingEngineIndex reconcile=$fromReconcile '
+      'engine=${_player.currentIndex} playing=${_player.playing} '
+      'posMs=${_player.position.inMilliseconds}',
+    );
     if (i != null) _clearPendingEngineIf(i);
+    _releaseStaleSuppress();
     if (_suppressIndexEvents > 0 || _restoring) {
       notifyListeners();
       return;
@@ -820,7 +867,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
           .length
           .clamp(0, queue.length - 1);
       _restoring = true;
-      _suppressIndexEvents++;
+      _beginSuppressIndexEvents();
       _queue = List.unmodifiable(queue);
       _index = index;
       _mode = saved.mode;
@@ -846,7 +893,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       await _applyMode();
       await _player.pause();
       _restoring = false;
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
       _resetSustainAnchor();
       notifyListeners();
       AppLog.info(
@@ -858,7 +905,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } catch (e) {
       if (_restoring) {
         _restoring = false;
-        _suppressIndexEvents--;
+        _endSuppressIndexEvents();
       }
       AppLog.warn('player restore failed', e);
     }
@@ -1108,7 +1155,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   }) async {
     final wasCurrent = at == _index;
     final pos = wasCurrent ? _player.position : Duration.zero;
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     if (wasCurrent) _swappingCurrentSource = true;
     try {
       await _player.removeAudioSourceAt(at);
@@ -1123,7 +1170,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       }
     } finally {
       if (wasCurrent) _swappingCurrentSource = false;
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
     }
     // 换源期间引擎自然推进过（切歌事件在抑制期被吞）：
     // 收尾对账补处理那次切歌，当前/非当前源都查——并发
@@ -1141,7 +1188,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 引擎进度/时长对不上，点播放还会先播错歌。
   Future<void> _alignEnginePaused(int index) async {
     if (_queue.isEmpty || index < 0 || index >= _queue.length) return;
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     try {
       _recordEngineSources(_queue);
       await _player.setAudioSources([
@@ -1155,7 +1202,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } catch (e) {
       AppLog.warn('player align engine failed', e);
     } finally {
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
     }
     _clearPendingEngineIf(index);
     _resetSustainAnchor();
@@ -1580,7 +1627,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
     _markPendingEngine(_index);
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     try {
       _publishMediaItem(current!);
       notifyListeners();
@@ -1667,7 +1714,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _intendedPlaying = false;
       rethrow;
     } finally {
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
       _clearPendingEngineIf(_index);
     }
   }
@@ -1755,7 +1802,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         _userTappedPath = null;
       }
     }
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     try {
       for (final i in removedIdx.reversed) {
         await _player.removeAudioSourceAt(i);
@@ -1763,7 +1810,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } catch (e) {
       AppLog.warn('player removePaths failed', e);
     } finally {
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
     }
     _engineRealSources.removeAll(removedSongs);
     _queue = List.unmodifiable(
@@ -1779,13 +1826,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } else if (curRemoved) {
       _index = (_index - removedBeforeCur).clamp(0, _queue.length - 1);
       _intendedPlaying = false;
-      _suppressIndexEvents++;
+      _beginSuppressIndexEvents();
       try {
         await _player.pause();
         await _player.seek(Duration.zero, index: _index);
       } catch (_) {
       } finally {
-        _suppressIndexEvents--;
+        _endSuppressIndexEvents();
       }
       _publishMediaItem(_queue[_index]);
       _resetSustainAnchor();
@@ -1897,7 +1944,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final list = List<SongFile>.of(_queue)..insert(target, song);
     _queue = List.unmodifiable(list);
     notifyListeners();
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     try {
       await _player.insertAudioSource(target, _sourceOf(song));
       if (!song.isOnline || _isResolved(song)) {
@@ -1907,7 +1954,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       AppLog.warn('player insertAndPlay insert failed', e);
       rethrow;
     } finally {
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
     }
     if (generation != _generation) return;
     await jumpTo(target);
@@ -1989,14 +2036,14 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final switched = _mode == PlayMode.shuffle;
     if (switched) _mode = PlayMode.sequential;
     notifyListeners();
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     try {
       await _player.moveAudioSource(from, target);
       if (switched) await _applyMode();
     } catch (e) {
       AppLog.warn('player moveInQueue failed', e);
     } finally {
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
     }
     _persistSoon();
     notifyListeners();
@@ -2059,7 +2106,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
     if (wasCurrent && _queue.isNotEmpty) _markPendingEngine(_index);
     notifyListeners();
-    _suppressIndexEvents++;
+    _beginSuppressIndexEvents();
     try {
       await _player.removeAudioSourceAt(i);
       _engineRealSources.remove(removed);
@@ -2073,7 +2120,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     } catch (e) {
       AppLog.warn('player removeFromQueue failed', e);
     } finally {
-      _suppressIndexEvents--;
+      _endSuppressIndexEvents();
     }
     if (wasCurrent) _clearPendingEngineIf(_index);
     if (wasCurrent && _queue.isNotEmpty && generation == _generation) {

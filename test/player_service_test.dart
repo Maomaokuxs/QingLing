@@ -464,4 +464,28 @@ void main() {
       expect(reconcile(pendingIndex: 3), isTrue);
     });
   });
+
+  test('抑制租约过期判定', () {
+    expect(
+      PlayerService.isSuppressStale(
+        suppressCount: 1,
+        age: const Duration(seconds: 31),
+      ),
+      isTrue,
+    );
+    expect(
+      PlayerService.isSuppressStale(
+        suppressCount: 1,
+        age: const Duration(seconds: 5),
+      ),
+      isFalse,
+    );
+    expect(
+      PlayerService.isSuppressStale(
+        suppressCount: 0,
+        age: const Duration(minutes: 5),
+      ),
+      isFalse,
+    );
+  });
 }
