@@ -338,8 +338,8 @@ class _CardMenuButton extends StatelessWidget {
           onTap: () => _showMenu(btnContext),
           customBorder: const CircleBorder(),
           child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Icon(QIcons.more, color: scheme.onSurfaceVariant),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Icon(QIcons.moreVertical, color: scheme.onSurfaceVariant),
           ),
         ),
       ),

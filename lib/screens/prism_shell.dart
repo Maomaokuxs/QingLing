@@ -3487,7 +3487,7 @@ class _LibraryPageState extends State<_LibraryPage>
                                                                   ),
                                                               child: QEqBars(),
                                                             ),
-                                                          // 裸三点：实心图标无圆形包裹
+                                                          // 裸纵向三点：实心图标无圆形包裹，横向太占位
                                                           GestureDetector(
                                                             behavior:
                                                                 HitTestBehavior
@@ -3508,11 +3508,12 @@ class _LibraryPageState extends State<_LibraryPage>
                                                             ),
                                                             child: Padding(
                                                               padding:
-                                                                  const EdgeInsets.all(
-                                                                    8,
+                                                                  const EdgeInsets.symmetric(
+                                                                    horizontal: 4,
+                                                                    vertical: 8,
                                                                   ),
                                                               child: Icon(
-                                                                QIcons.more,
+                                                                QIcons.moreVertical,
                                                                 size: 22,
                                                                 color: t.muted,
                                                               ),
@@ -5187,7 +5188,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                     ),
                                   ),
                                   QIconButton(
-                                    icon: QIcons.more,
+                                    icon: QIcons.moreVertical,
                                     color: t.text,
                                     bg: t.card,
                                     onTap: () => showSongDetailsSheet(

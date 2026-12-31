@@ -122,9 +122,9 @@ class PlaylistsScreen extends StatelessWidget {
                                     }
                                   },
                                   child: Padding(
-                                    padding: const EdgeInsets.all(8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
                                     child: Icon(
-                                      QIcons.more,
+                                      QIcons.moreVertical,
                                       size: 22,
                                       color: t.muted,
                                     ),

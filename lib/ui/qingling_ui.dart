@@ -55,6 +55,8 @@ class QIcons {
   static const edit = MingCuteFilledConst.edit;
   static const tag = MingCuteFilledConst.tag;
   static const more = MingCuteFilledConst.more_1;
+  // 纵向三点：本地行尾入口用，横向太占位；在线行尾仍用 more 不动。
+  static const moreVertical = MingCuteFilledConst.more_2;
   static const chevronRight = MingCuteFilledConst.right;
   static const arrowBack = MingCuteFilledConst.arrow_left;
   static const arrowDown = MingCuteFilledConst.down;
