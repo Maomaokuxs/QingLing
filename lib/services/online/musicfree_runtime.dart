@@ -32,7 +32,7 @@ class MusicFreeRuntime {
   /// 不是 MusicFree 插件（无 platform）或代码报错抛
   /// [OnlineException]，导入流程据此拒绝并提示。
   static Future<Map<String, dynamic>> probe(String code) async {
-    final runtime = await PluginIsolateRuntime.spawn();
+    final runtime = await PluginIsolateRuntime.spawn(pluginLabel: 'probe');
     try {
       await _installEnv(runtime, const {});
       final load = await runtime.evaluate(asciiEscapeJs(_loadScript(code)));
@@ -94,7 +94,9 @@ class MusicFreeRuntime {
   Future<PluginIsolateRuntime> _ensureRuntime() async {
     final existing = _runtime;
     if (existing != null) return existing;
-    final runtime = await PluginIsolateRuntime.spawn();
+    final runtime = await PluginIsolateRuntime.spawn(
+      pluginLabel: meta.platform,
+    );
     await _installEnv(runtime, meta.userVariableValues);
     final load = await runtime
         .evaluate(asciiEscapeJs(_loadScript(_code)))

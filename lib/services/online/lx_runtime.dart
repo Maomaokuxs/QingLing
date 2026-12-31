@@ -42,7 +42,7 @@ class LxRuntime {
     String code,
     LxScriptInfo info,
   ) async {
-    final runtime = await PluginIsolateRuntime.spawn();
+    final runtime = await PluginIsolateRuntime.spawn(pluginLabel: 'probe');
     try {
       final load = await runtime.evaluate(
         asciiEscapeJs(_loadScript(code, info)),
@@ -107,7 +107,9 @@ class LxRuntime {
   Future<PluginIsolateRuntime> _ensureRuntime() async {
     final existing = _runtime;
     if (existing != null) return existing;
-    final runtime = await PluginIsolateRuntime.spawn();
+    final runtime = await PluginIsolateRuntime.spawn(
+      pluginLabel: meta.platform,
+    );
     final info = parseLxHeader(_code);
     final load = await runtime.evaluate(
       asciiEscapeJs(_loadScript(_code, info)),

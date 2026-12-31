@@ -136,7 +136,47 @@ class PluginHost {
   /// 对象（axios/落雪 callback 口径），解析不了给文本。
   /// 重定向手动跟随（上限 5 跳）：每一跳都重查 scheme 与
   /// 私网，公网 302 跳内网同样拦截；日志只记域名。
-  static Future<Map<String, dynamic>> hostHttp(Map<String, dynamic> req) async {
+  /// 直链统一校验（播放/下载/封面/缓存复查共用）：只认
+  /// http/https、host 非空且非私网、长度封顶、无空白。
+  /// 合格返回原串（trim 后），否则 null。插件返回的直链
+  /// 不经宿主代发，播放器/下载器会直连，这里是唯一闸门。
+  static String? validateDirectUrl(String? value) {
+    if (value == null) return null;
+    final url = value.trim();
+    if (url.isEmpty || url.length > 8192) return null;
+    if (url.contains(' ') || url.contains('\n') || url.contains('\r')) {
+      return null;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    if (uri.host.isEmpty || isPrivateHost(uri.host)) return null;
+    return url;
+  }
+
+  /// 直链域名记录：只记 host 与用途，不记路径/参数/签名。
+  static void logDirectUrl(String kind, String url) {
+    final host = Uri.tryParse(url)?.host ?? '';
+    AppLog.info('online direct $kind host=$host');
+  }
+
+  static Future<Map<String, dynamic>> hostHttp(
+    Map<String, dynamic> req, {
+    String pluginLabel = 'unknown',
+  }) async {
+    try {
+      return await _hostHttp(req, pluginLabel);
+    } catch (e) {
+      final host = Uri.tryParse(req['url'] as String? ?? '')?.host ?? '';
+      AppLog.warn('online http failed plugin=$pluginLabel host=$host', e);
+      rethrow;
+    }
+  }
+
+  static Future<Map<String, dynamic>> _hostHttp(
+    Map<String, dynamic> req,
+    String pluginLabel,
+  ) async {
     var method = (req['method'] as String? ?? 'GET').toUpperCase();
     final url = req['url'] as String? ?? '';
     var uri = Uri.tryParse(url);
@@ -170,7 +210,9 @@ class PluginHost {
       // 插件网络由宿主代发：拦本机/局域网地址，插件够不到
       // 用户内网服务；重定向每一跳都查，不只查初始地址。
       if (isPrivateHost(uri.host)) {
-        AppLog.warn('online http blocked host=${uri.host} hop=$hop');
+        AppLog.warn(
+          'online http blocked plugin=$pluginLabel host=${uri.host} hop=$hop',
+        );
         throw const OnlineException('音源请求被拦截：不允许访问本地网络');
       }
       final remain = deadline.difference(DateTime.now());
@@ -216,7 +258,7 @@ class PluginHost {
           throw const OnlineException('音源请求重定向次数过多');
         }
         AppLog.info(
-          'online http redirect host=${uri.host} '
+          'online http redirect plugin=$pluginLabel host=${uri.host} '
           'status=${response.statusCode} hop=$hop',
         );
         prevHost = uri.host;
@@ -243,7 +285,8 @@ class PluginHost {
         data = text;
       }
       AppLog.info(
-        'online http $method host=${uri.host} status=${response.statusCode}',
+        'online http $method plugin=$pluginLabel host=${uri.host} '
+        'status=${response.statusCode}',
       );
       return {
         'status': response.statusCode,

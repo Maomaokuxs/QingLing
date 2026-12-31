@@ -125,4 +125,30 @@ void main() {
       );
     });
   });
+
+  group('validateDirectUrl', () {
+    test('公网 http/https 放行', () {
+      expect(
+        PluginHost.validateDirectUrl('https://cdn.example.com/a.mp3?sig=1'),
+        isNotNull,
+      );
+      expect(PluginHost.validateDirectUrl('http://8.8.8.8/a.mp3'), isNotNull);
+    });
+    test('私网与怪形态拦截', () {
+      for (final u in [
+        'http://192.168.1.1/a.mp3',
+        'http://127.1/a.mp3',
+        'http://2130706433/a.mp3',
+        'http://[::ffff:127.0.0.1]/a.mp3',
+        'file:///etc/passwd',
+        'https:///a.mp3',
+        '',
+        'not a url',
+        'https://example.com/${'a' * 8192}',
+      ]) {
+        expect(PluginHost.validateDirectUrl(u), isNull, reason: u);
+      }
+      expect(PluginHost.validateDirectUrl(null), isNull);
+    });
+  });
 }

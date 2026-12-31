@@ -1,4 +1,5 @@
 import 'online_models.dart';
+import 'plugin_host.dart';
 
 /// 落雪（LX）自定义源的纯逻辑：脚本头注释解析、插件类型
 /// 识别、inited 声明白名单过滤、平台推断、musicInfo 组装、
@@ -299,7 +300,7 @@ String? validateLxMusicUrl(Object? value) {
   final uri = Uri.tryParse(url);
   if (uri == null) return null;
   if (uri.scheme != 'http' && uri.scheme != 'https') return null;
-  if (uri.host.isEmpty) return null;
+  if (uri.host.isEmpty || PluginHost.isPrivateHost(uri.host)) return null;
   return url;
 }
 

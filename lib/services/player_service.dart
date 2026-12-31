@@ -19,6 +19,7 @@ import 'lyrics_service.dart';
 import 'media_tags_service.dart';
 import 'online/online_models.dart';
 import 'online/online_service.dart';
+import 'online/plugin_host.dart';
 import 'settings_service.dart';
 
 /// 播放模式：顺序 / 随机 / 列表循环 / 单曲循环，点按轮换。
@@ -1113,8 +1114,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   // 音源被删/停用/直链过期都只影响该曲：跳过不崩。
 
   bool _isResolved(SongFile s) =>
-      s.onlineUrl != null &&
-      s.onlineUrl!.isNotEmpty &&
+      PluginHost.validateDirectUrl(s.onlineUrl) != null &&
       DateTime.now().millisecondsSinceEpoch - s.onlineUrlAtMs <
           OnlineService.mediaUrlTtl.inMilliseconds;
 

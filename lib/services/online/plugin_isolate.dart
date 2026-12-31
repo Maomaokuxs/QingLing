@@ -21,6 +21,7 @@ class PluginIsolateRuntime {
   final SendPort _sendPort;
   final ReceivePort _receivePort;
   final StreamSubscription<dynamic> _sub;
+  final String pluginLabel;
   final _pending = <int, Completer<({bool isError, String result})>>{};
   int _nextId = 0;
   bool _dead = false;
@@ -31,6 +32,7 @@ class PluginIsolateRuntime {
   /// 生产恒用 [_pluginIsolateMain]。
   static Future<PluginIsolateRuntime> spawn({
     void Function(SendPort)? entry,
+    String pluginLabel = 'unknown',
   }) async {
     final receivePort = ReceivePort();
     final isolate = await Isolate.spawn(
@@ -56,6 +58,7 @@ class PluginIsolateRuntime {
         sendPort,
         receivePort,
         sub,
+        pluginLabel,
       );
       return runtime;
     } catch (_) {
@@ -71,6 +74,7 @@ class PluginIsolateRuntime {
     this._sendPort,
     this._receivePort,
     this._sub,
+    this.pluginLabel,
   );
 
   void _onMessage(dynamic msg) {
@@ -100,7 +104,9 @@ class PluginIsolateRuntime {
           ? jsonDecode(args) as Map<String, dynamic>
           : Map<String, dynamic>.from(args as Map);
       if (channel == '__ql_http') {
-        reply.send(jsonEncode(await PluginHost.hostHttp(req)));
+        reply.send(
+          jsonEncode(await PluginHost.hostHttp(req, pluginLabel: pluginLabel)),
+        );
       } else if (channel == '__ql_zlib') {
         final op = req['op'] as String? ?? '';
         final data = base64Decode(req['dataBase64'] as String? ?? '');

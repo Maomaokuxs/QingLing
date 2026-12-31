@@ -17,6 +17,7 @@ import 'musicfree_runtime.dart';
 import 'online_models.dart';
 import 'platform_search.dart';
 import 'resolve_race.dart';
+import 'plugin_host.dart';
 import 'plugin_store.dart';
 
 /// 在线音源门面：界面与播放层只跟这里打交道，统一模型进出；
@@ -717,8 +718,7 @@ class OnlineService {
     if (!song.isOnline) throw const OnlineException('不是在线歌曲');
     final cachedAt = song.onlineUrlAtMs;
     if (!force &&
-        song.onlineUrl != null &&
-        song.onlineUrl!.isNotEmpty &&
+        PluginHost.validateDirectUrl(song.onlineUrl) != null &&
         !excludeUrls.contains(song.onlineUrl) &&
         DateTime.now().millisecondsSinceEpoch - cachedAt <
             mediaUrlTtl.inMilliseconds) {
@@ -729,6 +729,7 @@ class OnlineService {
         song.onlineUrl = up.url;
         song.onlineUrlUpgraded = true;
       }
+      PluginHost.logDirectUrl('media-cache', song.onlineUrl!);
       return (
         url: song.onlineUrl!,
         headers: song.onlineHeaders,
@@ -786,7 +787,11 @@ class OnlineService {
           online.raw,
           q,
         ]);
-        if (r is Map && r['url'] is String && (r['url'] as String).isNotEmpty) {
+        if (r is Map &&
+            PluginHost.validateDirectUrl(
+                  r['url'] is String ? r['url'] as String : null,
+                ) !=
+                null) {
           raw = r;
           break;
         }
@@ -812,6 +817,7 @@ class OnlineService {
       if (headers.isEmpty) headers = null;
     }
     AppLog.info('online resolve via musicfree source=${song.sourceName ?? ''}');
+    PluginHost.logDirectUrl('media', url);
     if (writeCache) {
       song.onlineUrl = url;
       song.onlineHeaders = headers;
@@ -903,6 +909,7 @@ class OnlineService {
             'online resolve via lx source=${meta.platform} '
             'lxPlatform=$lxPlatform quality=$quality',
           );
+          PluginHost.logDirectUrl('media', up.url);
           return (url: up.url, upgraded: up.upgraded);
         } catch (e) {
           lastError = e;
@@ -1043,6 +1050,42 @@ class OnlineService {
   /// http 直链下载本身不受影响；上层仍优先 https、
   /// 失败回退 http。[onProgress] 报已收/总字节
   /// （总长未知为 -1）。空内容视为失败不落盘。
+  /// 直链打开（下载/封面共用）：手动跟随重定向，每一跳
+  /// 过直链校验，公网链接 302 跳内网同样拦截；记域名。
+  static Future<HttpClientResponse> _openDirect(
+    HttpClient client,
+    Uri uri,
+    Map<String, String>? headers,
+    String kind,
+  ) async {
+    var current = uri;
+    for (var hop = 0; ; hop++) {
+      if (PluginHost.validateDirectUrl(current.toString()) == null) {
+        AppLog.warn('online direct blocked $kind host=${current.host}');
+        throw const OnlineException('直链地址不正确或指向本地网络，已拦截');
+      }
+      PluginHost.logDirectUrl(kind, current.toString());
+      final req = await client.getUrl(current);
+      req.followRedirects = false;
+      headers?.forEach(req.headers.set);
+      final resp = await req.close();
+      final redirect = PluginHost.nextRedirect(
+        method: 'GET',
+        uri: current,
+        statusCode: resp.statusCode,
+        location: resp.headers.value(HttpHeaders.locationHeader),
+      );
+      if (redirect == null) return resp;
+      try {
+        await resp.drain<void>();
+      } catch (_) {}
+      if (hop >= 5) {
+        throw const OnlineException('直链重定向次数过多');
+      }
+      current = redirect.uri;
+    }
+  }
+
   static Future<int> fetchToFile(
     Uri uri,
     Map<String, String>? headers,
@@ -1051,9 +1094,7 @@ class OnlineService {
   }) async {
     final client = HttpClient();
     try {
-      final req = await client.getUrl(uri);
-      headers?.forEach(req.headers.set);
-      final resp = await req.close();
+      final resp = await _openDirect(client, uri, headers, 'download');
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
       }
@@ -1371,15 +1412,11 @@ class OnlineService {
   static Future<Uint8List?> _fetchCover(String url, File file) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
-      final request = await client.getUrl(Uri.parse(url));
-      request.headers.set(
-        'User-Agent',
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+      final response = await _openDirect(client, Uri.parse(url), const {
+        'User-Agent':
+            'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
             '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
-      );
-      final response = await request.close().timeout(
-        const Duration(seconds: 10),
-      );
+      }, 'cover').timeout(const Duration(seconds: 10));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return null;
       }
