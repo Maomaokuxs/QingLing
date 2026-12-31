@@ -198,7 +198,7 @@ void main() {
     expect(PlaylistService.favorites.entries.single.path, '/music/keep.mp3');
   });
 
-  test('备份里歌单坏数据整份拒绝，不半导入', () {
+  test('备份里歌单坏条目逐条隔离，不拖垮整份（M19）', () {
     final raw = jsonEncode({
       'app': 'qingling',
       'formatVersion': 1,
@@ -213,10 +213,11 @@ void main() {
         },
       ],
     });
-    expect(
-      () => BackupService.parseBackup(raw),
-      throwsA(isA<BackupException>()),
-    );
+    final map = BackupService.parseBackup(raw);
+    final playlists = map['playlists'] as List;
+    expect(playlists.length, 1);
+    expect((playlists.first['entries'] as List), isEmpty);
+    expect(map['_droppedRecords'], 1);
   });
 
   test('批量添加歌曲去重且一次落盘', () async {

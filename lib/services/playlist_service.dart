@@ -238,8 +238,10 @@ class Playlist {
 }
 
 /// 收藏与自建歌单：SharedPreferences 存 JSON（与忽略分组同路子），
-/// [playlists] 通知界面刷新。所有写操作先改内存再落盘，
-/// 落盘失败只记日志不回滚界面（下次启动以落盘为准）。
+/// [playlists] 通知界面刷新。写操作落盘失败回滚内存并透传
+/// 失败（M23）：返回值报实，不让界面以为已保存重启却消失。
+/// 落盘损坏时隔离副本到 playlists_v1.corrupt-* 键再空表
+/// 启动，绝不直接覆盖损坏原文。
 class PlaylistService {
   static const favoritesId = 'favorites';
   static const favoritesName = '我喜欢';
@@ -271,15 +273,46 @@ class PlaylistService {
   static Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_prefsKey);
-      if (raw == null || raw.isEmpty) {
+      final rawValue = prefs.get(_prefsKey);
+      if (rawValue == null || (rawValue is String && rawValue.isEmpty)) {
         playlists.value = [_emptyFavorites()];
         return;
       }
-      playlists.value = decodePlaylists(raw);
+      if (rawValue is! String) {
+        await _quarantine(prefs, '$rawValue');
+        playlists.value = [_emptyFavorites()];
+        return;
+      }
+      try {
+        playlists.value = decodePlaylists(rawValue);
+      } catch (e) {
+        // 损坏隔离（M23）：原文存隔离键，后续保存覆盖正键
+        // 也不丢损坏数据，可人工/后续版本修复。
+        AppLog.warn('playlist_service corrupt, quarantined', e);
+        await _quarantine(prefs, rawValue);
+        playlists.value = [_emptyFavorites()];
+      }
     } catch (e) {
       AppLog.warn('playlist_service load error', e);
       playlists.value = [_emptyFavorites()];
+    }
+  }
+
+  static Future<void> _quarantine(
+    SharedPreferences prefs,
+    String raw,
+  ) async {
+    try {
+      var h = 0x811c9dc5;
+      for (final unit in raw.codeUnits) {
+        h ^= unit;
+        h = (h * 0x01000193) & 0xffffffff;
+      }
+      final key =
+          '${_prefsKey}.corrupt-${h.toRadixString(16).padLeft(8, '0')}';
+      if (!prefs.containsKey(key)) await prefs.setString(key, raw);
+    } catch (e) {
+      AppLog.warn('playlist_service quarantine failed', e);
     }
   }
 
@@ -293,7 +326,7 @@ class PlaylistService {
     } else if (decoded is Map && decoded['playlists'] is List) {
       rawList = decoded['playlists'] as List;
     } else {
-      return [_emptyFavorites()];
+      throw const FormatException('playlists structure malformed');
     }
     return normalizePlaylists(
       rawList
@@ -334,21 +367,31 @@ class PlaylistService {
     'playlists': list.map((p) => p.toJson()).toList(),
   });
 
-  static Future<void> _save() async {
+  /// 落盘并回读校验；失败返回 false（调用方回滚内存）。
+  static Future<bool> _save() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefsKey, encodePlaylists(playlists.value));
+      final encoded = encodePlaylists(playlists.value);
+      if (!await prefs.setString(_prefsKey, encoded)) return false;
+      return prefs.getString(_prefsKey) == encoded;
     } catch (e) {
       AppLog.warn('playlist_service save error', e);
+      return false;
     }
   }
 
-  static Future<void> _replace(Playlist next) async {
-    playlists.value = [
-      for (final p in playlists.value) p.id == next.id ? next : p,
-    ];
-    await _save();
+  /// 提交新列表：先改内存落盘，失败回滚旧列表返回 false。
+  static Future<bool> _commit(List<Playlist> next) async {
+    final prev = playlists.value;
+    playlists.value = next;
+    if (await _save()) return true;
+    playlists.value = prev;
+    return false;
   }
+
+  static Future<bool> _replace(Playlist next) => _commit([
+    for (final p in playlists.value) p.id == next.id ? next : p,
+  ]);
 
   static String? _cleanName(String name) {
     final clean = name.trim();
@@ -372,8 +415,7 @@ class PlaylistService {
           ? artworkUrl
           : null,
     );
-    playlists.value = [...playlists.value, created];
-    await _save();
+    if (!await _commit([...playlists.value, created])) return null;
     return created;
   }
 
@@ -383,8 +425,7 @@ class PlaylistService {
     final clean = _cleanName(name);
     if (target == null || target.isFavorites || clean == null) return false;
     if (target.name == clean) return false;
-    await _replace(target.copyWith(name: clean));
-    return true;
+    return _replace(target.copyWith(name: clean));
   }
 
   /// 补/更新歌单封面 URL 并落盘（在线歌单加入/同步时
@@ -396,8 +437,7 @@ class PlaylistService {
       return false;
     }
     if (target.artworkUrl == artworkUrl) return false;
-    await _replace(target.copyWith(artworkUrl: artworkUrl));
-    return true;
+    return _replace(target.copyWith(artworkUrl: artworkUrl));
   }
 
   /// 旧歌单自愈补封面：自身没封面但歌里有封面 URL 时
@@ -416,21 +456,18 @@ class PlaylistService {
   static Future<bool> delete(String id) async {
     final target = byId(id);
     if (target == null || target.isFavorites) return false;
-    playlists.value = playlists.value.where((p) => p.id != id).toList();
-    await _save();
-    return true;
+    return _commit(playlists.value.where((p) => p.id != id).toList());
   }
 
   /// 加歌到歌单末尾；已在歌单里不重复加。返回是否新加。
   static Future<bool> addSong(String playlistId, SongFile song) async {
     final target = byId(playlistId);
     if (target == null || target.contains(song.path)) return false;
-    await _replace(
+    return _replace(
       target.copyWith(
         entries: [...target.entries, PlaylistEntry.fromSong(song)],
       ),
     );
-    return true;
   }
 
   /// 批量加歌到歌单末尾（选歌多选加入）：已在歌单里的与
@@ -444,20 +481,21 @@ class PlaylistService {
         if (seen.add(song.path)) PlaylistEntry.fromSong(song),
     ];
     if (fresh.isEmpty) return 0;
-    await _replace(target.copyWith(entries: [...target.entries, ...fresh]));
-    return fresh.length;
+    final ok = await _replace(
+      target.copyWith(entries: [...target.entries, ...fresh]),
+    );
+    return ok ? fresh.length : 0;
   }
 
   /// 从歌单移除一首。返回是否移除了。
   static Future<bool> removeSong(String playlistId, String path) async {
     final target = byId(playlistId);
     if (target == null || !target.contains(path)) return false;
-    await _replace(
+    return _replace(
       target.copyWith(
         entries: target.entries.where((e) => e.path != path).toList(),
       ),
     );
-    return true;
   }
 
   /// 加入/移出切换（加入歌单弹层点行用）。返回切换后是否在歌单里。
@@ -466,10 +504,11 @@ class PlaylistService {
     if (target == null) return false;
     if (target.contains(song.path)) {
       await removeSong(playlistId, song.path);
-      return false;
+    } else {
+      await addSong(playlistId, song);
     }
-    await addSong(playlistId, song);
-    return true;
+    // 落盘失败已回滚：按实际状态报，不虚报切换成功。
+    return byId(playlistId)?.contains(song.path) ?? false;
   }
 
   /// 点心收藏切换。返回切换后是否已收藏。
@@ -478,20 +517,20 @@ class PlaylistService {
 
   /// 拖动排序：[newIndex] 是移动后的最终索引
   /// （ReorderableListView.onReorderItem 口径）。
-  static Future<void> reorder(
+  static Future<bool> reorder(
     String playlistId,
     int oldIndex,
     int newIndex,
   ) async {
     final target = byId(playlistId);
-    if (target == null) return;
+    if (target == null) return false;
     final entries = [...target.entries];
-    if (oldIndex < 0 || oldIndex >= entries.length) return;
+    if (oldIndex < 0 || oldIndex >= entries.length) return false;
     final to = newIndex.clamp(0, entries.length - 1);
-    if (to == oldIndex) return;
+    if (to == oldIndex) return false;
     final moved = entries.removeAt(oldIndex);
     entries.insert(to, moved);
-    await _replace(target.copyWith(entries: entries));
+    return _replace(target.copyWith(entries: entries));
   }
 
   /// 边栏歌单排序：只动自建/手动添加的歌单（我喜欢
@@ -500,18 +539,17 @@ class PlaylistService {
   /// （ReorderableListView.onReorderItem 口径）。顺序
   /// 即 playlists 列表顺序，落盘后重启保持，曲库与
   /// 在线页边栏共用同一份。
-  static Future<void> reorderPlaylists(int oldIndex, int newIndex) async {
+  static Future<bool> reorderPlaylists(int oldIndex, int newIndex) async {
     final custom = [
       for (final p in playlists.value)
         if (!p.isFavorites) p,
     ];
-    if (oldIndex < 0 || oldIndex >= custom.length) return;
+    if (oldIndex < 0 || oldIndex >= custom.length) return false;
     final to = newIndex.clamp(0, custom.length - 1);
-    if (to == oldIndex) return;
+    if (to == oldIndex) return false;
     final moved = custom.removeAt(oldIndex);
     custom.insert(to, moved);
-    playlists.value = [favorites, ...custom];
-    await _save();
+    return _commit([favorites, ...custom]);
   }
 
   /// 清理失效项：[isMissing] 判定为失效的条目整批移除，
@@ -526,8 +564,8 @@ class PlaylistService {
     final kept = target.entries.where((e) => !isMissing(e)).toList();
     final removed = target.entries.length - kept.length;
     if (removed == 0) return 0;
-    await _replace(target.copyWith(entries: kept));
-    return removed;
+    final ok = await _replace(target.copyWith(entries: kept));
+    return ok ? removed : 0;
   }
 
   /// 备份导入合并：自建歌单按 id 去重新增（已有的不动），
@@ -561,15 +599,17 @@ class PlaylistService {
         playlistsAdded++;
       }
     }
-    playlists.value = normalizePlaylists(current);
-    await _save();
+    if (!await _commit(normalizePlaylists(current))) {
+      throw StateError('playlist save failed');
+    }
     return (playlistsAdded: playlistsAdded, favoritesAdded: favoritesAdded);
   }
 
-  /// 备份导入回滚：整表恢复歌单快照并落盘。
+  /// 备份导入回滚：整表恢复歌单快照并落盘，失败抛错透传。
   static Future<void> replaceAllForBackup(List<Playlist> snapshot) async {
-    playlists.value = normalizePlaylists([...snapshot]);
-    await _save();
+    if (!await _commit(normalizePlaylists([...snapshot]))) {
+      throw StateError('playlist save failed');
+    }
   }
 
   /// 歌单文件导入：我喜欢按路径并入（不丢本机收藏），
@@ -621,8 +661,9 @@ class PlaylistService {
       );
       playlistsAdded++;
     }
-    playlists.value = normalizePlaylists(current);
-    await _save();
+    if (!await _commit(normalizePlaylists(current))) {
+      throw StateError('playlist save failed');
+    }
     return (playlistsAdded: playlistsAdded, favoritesAdded: favoritesAdded);
   }
 
