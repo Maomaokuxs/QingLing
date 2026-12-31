@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_log.dart';
+import 'data_safety.dart';
 import 'native_channels.dart';
 
 /// 数据目录统一存放结构（2026-12-25 定案）：
@@ -313,9 +314,11 @@ class DataDir {
   }
 }
 
-/// trash_log.json 解析：兼容旧格式（纯数组）与新格式
-/// （{version:1, records:[...]}）。
-List<Map<String, dynamic>> parseTrashLog(String raw) {
+/// trash_log.json 严格解析：兼容旧格式（纯数组）与新格式
+/// （{version:1, records:[...]}）。损坏（JSON 坏、结构不对、
+/// 条目不是对象、trashPath 非字符串）返回 null，与「空日志」
+/// 严格区分——损坏时绝不能当空日志去清扫/覆盖（D1）。
+List<Map<String, dynamic>>? tryParseTrashLog(String raw) {
   try {
     final decoded = jsonDecode(raw);
     final List list;
@@ -324,15 +327,26 @@ List<Map<String, dynamic>> parseTrashLog(String raw) {
     } else if (decoded is Map && decoded['records'] is List) {
       list = decoded['records'] as List;
     } else {
-      return [];
+      return null;
     }
-    return list
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
-  } catch (e) { AppLog.warn('data_dir error', e);
-    return [];
+    final out = <Map<String, dynamic>>[];
+    for (final e in list) {
+      if (e is! Map) return null;
+      final m = Map<String, dynamic>.from(e);
+      if (m['trashPath'] is! String) return null;
+      out.add(m);
+    }
+    return out;
+  } catch (e) {
+    AppLog.warn('data_dir trash log corrupt', e);
+    return null;
   }
 }
+
+/// 兼容旧调用的宽松解析：损坏按空列表。数据安全关键路径
+/// （删除/清扫/覆盖写）必须用 [tryParseTrashLog] 区分损坏。
+List<Map<String, dynamic>> parseTrashLog(String raw) =>
+    tryParseTrashLog(raw) ?? [];
 
 String encodeTrashLog(List<Map<String, dynamic>> records) =>
     jsonEncode({'version': 1, 'records': records});
@@ -356,6 +370,33 @@ abstract class DataStore {
   Future<List<DataEntry>> list(String sub);
 }
 
+/// 校验写：先写临时名并回读比对哈希，再写正名并回读
+/// 比对哈希，两步都过才算成功（D1）。原生通道的写入是
+/// 先删后建、没有原子重命名（DataDir.kt，创造者侧），
+/// 临时副本保证正名写坏时还有一份可核对的内容；
+/// 本地存储的 writeText 本身已是临时文件+原子重命名。
+extension DataStoreVerifiedWrite on DataStore {
+  Future<bool> writeTextVerified(
+      String sub, String name, String content) async {
+    final tmpName = '.tmp-$name-${DateTime.now().microsecondsSinceEpoch}';
+    final expected = hashText(content);
+    try {
+      if (!await writeText(sub, tmpName, content)) return false;
+      final tmpBack = await readText(sub, tmpName);
+      if (tmpBack == null || hashText(tmpBack) != expected) return false;
+      if (!await writeText(sub, name, content)) return false;
+      final back = await readText(sub, name);
+      return back != null && hashText(back) == expected;
+    } finally {
+      try {
+        await delete(sub, tmpName);
+      } catch (e) {
+        AppLog.warn('data_dir tmp cleanup failed', e);
+      }
+    }
+  }
+}
+
 /// 本地文件系统实现（单元测试与旧位置回退用）。
 class LocalDataStore implements DataStore {
   final Directory root;
@@ -374,16 +415,42 @@ class LocalDataStore implements DataStore {
     }
   }
 
-  @override
-  Future<bool> writeText(String sub, String name, String content) async {
+  /// 原子写：同目录临时文件写满刷盘后重命名覆盖，
+  /// 写一半崩溃不留半截正名文件；目标是符号链接时拒绝
+  /// （不跟随链接写到别处）。
+  Future<bool> _atomicWrite(String sub, String name, List<int> bytes) async {
     try {
-      await _dir(sub).create(recursive: true);
-      await _file(sub, name).writeAsString(content);
-      return true;
-    } catch (e) { AppLog.warn('data_dir error', e);
+      final dir = _dir(sub);
+      await dir.create(recursive: true);
+      final dest = _file(sub, name);
+      final type = await FileSystemEntity.type(dest.path, followLinks: false);
+      if (type == FileSystemEntityType.link ||
+          type == FileSystemEntityType.directory) {
+        AppLog.warn('data_dir refuse write over $type: ${dest.path}');
+        return false;
+      }
+      final tmp = File(
+          '${dir.path}/.tmp-$name-${DateTime.now().microsecondsSinceEpoch}');
+      try {
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(dest.path);
+        return true;
+      } finally {
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (e) {
+          AppLog.warn('data_dir tmp cleanup failed', e);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return false;
     }
   }
+
+  @override
+  Future<bool> writeText(String sub, String name, String content) =>
+      _atomicWrite(sub, name, utf8.encode(content));
 
   @override
   Future<String?> readText(String sub, String name) async {
@@ -398,24 +465,68 @@ class LocalDataStore implements DataStore {
 
   @override
   Future<bool> copyIn(String sub, String name, String srcPath) async {
+    File? tmp;
     try {
-      await _dir(sub).create(recursive: true);
-      await File(srcPath).copy(_file(sub, name).path);
+      final srcType = await FileSystemEntity.type(srcPath, followLinks: false);
+      if (srcType != FileSystemEntityType.file) return false;
+      final dir = _dir(sub);
+      await dir.create(recursive: true);
+      final dest = _file(sub, name);
+      final type = await FileSystemEntity.type(dest.path, followLinks: false);
+      if (type == FileSystemEntityType.link ||
+          type == FileSystemEntityType.directory) {
+        return false;
+      }
+      // 流式拷到同目录临时文件再重命名，大文件不进内存、
+      // 写一半不留半截正名文件。
+      tmp = File(
+          '${dir.path}/.tmp-$name-${DateTime.now().microsecondsSinceEpoch}');
+      await File(srcPath).copy(tmp.path);
+      await tmp.rename(dest.path);
       return true;
-    } catch (e) { AppLog.warn('data_dir error', e);
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return false;
+    } finally {
+      try {
+        if (tmp != null && await tmp.exists()) await tmp.delete();
+      } catch (e) {
+        AppLog.warn('data_dir tmp cleanup failed', e);
+      }
     }
   }
 
+  /// 拷出同样走临时文件+重命名：目标已有文件时整份替换，
+  /// 不留半截；目标是符号链接/目录时拒绝，不跟随链接。
+  /// 恢复流程会在调用前先做冲突改名，这里是最后防线。
   @override
   Future<bool> copyOut(String sub, String name, String destPath) async {
+    File? tmp;
     try {
+      final src = _file(sub, name);
+      if (!await src.exists()) return false;
       final dest = File(destPath);
       await dest.parent.create(recursive: true);
-      await _file(sub, name).copy(destPath);
+      final type = await FileSystemEntity.type(destPath, followLinks: false);
+      if (type == FileSystemEntityType.link ||
+          type == FileSystemEntityType.directory) {
+        AppLog.warn('data_dir refuse copyOut over $type: $destPath');
+        return false;
+      }
+      tmp = File(
+          '$destPath.qingling-tmp-${DateTime.now().microsecondsSinceEpoch}');
+      await src.copy(tmp.path);
+      await tmp.rename(destPath);
       return true;
-    } catch (e) { AppLog.warn('data_dir error', e);
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return false;
+    } finally {
+      try {
+        if (tmp != null && await tmp.exists()) await tmp.delete();
+      } catch (e) {
+        AppLog.warn('data_dir tmp cleanup failed', e);
+      }
     }
   }
 
@@ -444,18 +555,18 @@ class LocalDataStore implements DataStore {
     }
   }
 
+  /// 列目录失败向上抛（D6 失败传播）：目录不存在才返回空，
+  /// 读不了绝不能装作空目录，否则清扫/搬移会误判成功。
   @override
   Future<List<DataEntry>> list(String sub) async {
     final out = <DataEntry>[];
-    try {
-      final dir = _dir(sub);
-      if (!await dir.exists()) return out;
-      await for (final e in dir.list()) {
-        if (e is File) {
-          out.add(DataEntry(e.path.split('/').last, await e.length()));
-        }
+    final dir = _dir(sub);
+    if (!await dir.exists()) return out;
+    await for (final e in dir.list()) {
+      if (e is File) {
+        out.add(DataEntry(e.path.split('/').last, await e.length()));
       }
-    } catch (e) { AppLog.warn('data_dir ignored error', e); }
+    }
     return out;
   }
 }
@@ -514,6 +625,9 @@ class ChannelDataStore implements DataStore {
   Future<int?> sizeOf(String sub, String name) =>
       _call<int>('sizeOf', {'sub': sub, 'name': name});
 
+  /// 注意（原生侧标注）：DataDir.kt 的 list 失败与空目录
+  /// 都返回空列表，Dart 侧无法区分；调用方靠已知文件探针
+  /// 与事后复查兜底，根治需原生层区分错误（创造者侧）。
   @override
   Future<List<DataEntry>> list(String sub) async {
     final r = await _call<List<dynamic>>('list', {'sub': sub});
