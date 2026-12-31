@@ -328,6 +328,11 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (_suppressIndexEvents <= 0) {
       _suppressIndexEvents = 0;
       _suppressSince = null;
+      // 抑制期吞掉的自动切歌在抑制解除时统一对账补处理，
+      // 不依赖位置流下一次回调（暂停/报错时位置流会停发，
+      // 界面/歌词/通知会一直卡在旧歌）。pending 守卫仍在，
+      // 跳播在飞不会被拽回。微任务执行，避开调用方收尾中途。
+      scheduleMicrotask(_reconcileEngineIndex);
     }
   }
 
@@ -367,12 +372,21 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   int? _pendingEngineIndex;
   DateTime? _pendingEngineSince;
 
-  void _markPendingEngine(int i) {
+  /// pending 唯一令牌：每条跳播/建队列链标记时领一个，
+  /// 收尾只能清自己领的那个。旧链 finally 按全局索引清
+  /// 会把新链刚标记的 pending 误清，对账随即把界面索引
+  /// 拽回旧歌（连点两首时第二首被第一首收尾清掉）。
+  int _pendingEngineToken = 0;
+  int _pendingEngineSeq = 0;
+
+  int _markPendingEngine(int i) {
     _pendingEngineIndex = i;
     _pendingEngineSince = DateTime.now();
+    return _pendingEngineToken = ++_pendingEngineSeq;
   }
 
-  void _clearPendingEngineIf(int i) {
+  void _clearPendingEngineIf(int i, {int? token}) {
+    if (token != null && token != _pendingEngineToken) return;
     if (_pendingEngineIndex == i) {
       _pendingEngineIndex = null;
       _pendingEngineSince = null;
@@ -381,8 +395,34 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
 
   /// 随机/单曲下手动下一首/上一首走引擎 seek，落点索引
   /// 事先不知道：先记标记，索引事件到达时把落点认作
-  /// 用户点播（失败零跳），而不是自动续播。
-  bool _nextIndexUserTapped = false;
+  /// 用户点播（失败零跳），而不是自动续播。用计数不用
+  /// 布尔：连按两次下一首产生两次落点事件，布尔只认
+  /// 第一次，第二次会被误判自动续播（失败连跳/清标记）。
+  /// 计数带时效，事件被合并少到时过期作废不误认自然切歌。
+  int _pendingUserTappedSkips = 0;
+  DateTime? _userTappedSkipAt;
+
+  bool get _nextIndexUserTapped {
+    if (_pendingUserTappedSkips <= 0) return false;
+    final at = _userTappedSkipAt;
+    if (at != null &&
+        DateTime.now().difference(at) > const Duration(seconds: 15)) {
+      _pendingUserTappedSkips = 0;
+      _userTappedSkipAt = null;
+      return false;
+    }
+    return true;
+  }
+
+  void _resetUserTappedSkips() {
+    _pendingUserTappedSkips = 0;
+    _userTappedSkipAt = null;
+  }
+
+  void _consumeUserTappedSkip() {
+    if (_pendingUserTappedSkips > 0) _pendingUserTappedSkips--;
+    if (_pendingUserTappedSkips == 0) _userTappedSkipAt = null;
+  }
 
   /// 引擎里已是真实源（本地文件/已解析直链）的歌曲对象
   /// 集合（按对象身份，队列里同 path 重复出现互不串）：
@@ -630,7 +670,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _resetSustainAnchor();
     if (_nextIndexUserTapped) {
       // 手动下一首/上一首的落点：认作用户点播，零跳。
-      _nextIndexUserTapped = false;
+      _consumeUserTappedSkip();
       _userTappedPath = _queue[i].path;
       _consecutiveAutoFailures = 0;
       _failedPath = null;
@@ -1691,7 +1731,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> playQueue(List<SongFile> songs, int start) async {
     if (songs.isEmpty) return;
     final generation = ++_generation;
-    _nextIndexUserTapped = false;
+    _resetUserTappedSkips();
     _intendedPlaying = true;
     // 用户点播即新一轮：清换源记录与连跳计数，标记
     // 点播曲——它失败停在该曲，不连跳整队。
@@ -1701,7 +1741,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     _sourceRetry.remove(songs[start.clamp(0, songs.length - 1)].path);
     _queue = List.unmodifiable(songs);
     _index = start.clamp(0, songs.length - 1);
-    _markPendingEngine(_index);
+    final pendingToken = _markPendingEngine(_index);
     _beginSuppressIndexEvents();
     try {
       _publishMediaItem(current!);
@@ -1789,8 +1829,11 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _intendedPlaying = false;
       rethrow;
     } finally {
+      // 先清自己领的 pending 再解除抑制：解除抑制会触发
+      // 对账，pending 还在会挡住这次对账、吞掉的切歌
+      // 又没人补。令牌校验保证不清新链的 pending。
+      _clearPendingEngineIf(_index, token: pendingToken);
       _endSuppressIndexEvents();
-      _clearPendingEngineIf(_index);
     }
   }
 
@@ -1984,7 +2027,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       return;
     }
     final generation = ++_generation;
-    _nextIndexUserTapped = false;
+    _resetUserTappedSkips();
     _consecutiveAutoFailures = 0;
     _failedPath = null;
     _userTappedPath = song.path;
@@ -2050,7 +2093,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> jumpTo(int i, {bool userInitiated = true}) async {
     if (i < 0 || i >= _queue.length) return;
     final generation = userInitiated ? ++_generation : _generation;
-    if (userInitiated) _nextIndexUserTapped = false;
+    if (userInitiated) _resetUserTappedSkips();
     _intendedPlaying = true;
     if (userInitiated) {
       _consecutiveAutoFailures = 0;
@@ -2171,7 +2214,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final removed = _queue[i];
     final generation = wasCurrent ? ++_generation : _generation;
     if (wasCurrent) {
-      _nextIndexUserTapped = false;
+      _resetUserTappedSkips();
       if (_userTappedPath == removed.path) _userTappedPath = null;
       _consecutiveAutoFailures = 0;
       _failedPath = null;
@@ -2190,7 +2233,9 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     if (wasCurrent && _queue.isNotEmpty) {
       _publishMediaItem(_queue[_index]);
     }
-    if (wasCurrent && _queue.isNotEmpty) _markPendingEngine(_index);
+    final pendingToken = (wasCurrent && _queue.isNotEmpty)
+        ? _markPendingEngine(_index)
+        : null;
     notifyListeners();
     await _serializedEngine(() async {
       _beginSuppressIndexEvents();
@@ -2211,7 +2256,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         _endSuppressIndexEvents();
       }
     });
-    if (wasCurrent) _clearPendingEngineIf(_index);
+    if (wasCurrent) {
+      _clearPendingEngineIf(_index, token: pendingToken);
+      _reconcileEngineIndex();
+    }
     if (wasCurrent && _queue.isNotEmpty && generation == _generation) {
       if (hasSuccessor && wasIntendedPlaying) {
         _intendedPlaying = true;
@@ -2251,7 +2299,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     final song = current;
     if (song == null) return;
     final generation = ++_generation;
-    _nextIndexUserTapped = false;
+    _resetUserTappedSkips();
     _userTappedPath = song.path;
     _failedPath = null;
     _consecutiveAutoFailures = 0;
@@ -2306,9 +2354,10 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 用户暂停作废在飞的解析/连跳链，免得暂停后链条
     // 继续换歌或自己开播。
     _generation++;
-    _nextIndexUserTapped = false;
+    _resetUserTappedSkips();
     _pendingEngineIndex = null;
     _pendingEngineSince = null;
+    _pendingEngineToken = ++_pendingEngineSeq;
     _intendedPlaying = false;
     _resumeAfterInterruption = false;
     AppLog.info(
@@ -2361,7 +2410,8 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   /// 用户点播（失败零跳），与顺序模式 jumpTo 同口径。
   Future<void> _engineSkip({required bool next}) async {
     _generation++;
-    _nextIndexUserTapped = true;
+    _pendingUserTappedSkips++;
+    _userTappedSkipAt = DateTime.now();
     _consecutiveAutoFailures = 0;
     _failedPath = null;
     _intendedPlaying = true;
@@ -2372,7 +2422,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       );
       await _playEngine(generation: generation);
     } catch (e) {
-      _nextIndexUserTapped = false;
+      _consumeUserTappedSkip();
       AppLog.warn('player engine skip failed', e);
       if (e is PlayerException && e.code == 0) _onPlaybackError(e);
     }
@@ -2385,7 +2435,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> stop() async {
     _clearSleepTimer();
     _generation++;
-    _nextIndexUserTapped = false;
+    _resetUserTappedSkips();
     _intendedPlaying = false;
     _resumeAfterInterruption = false;
     await _serializedEngine(() => _player.pause());
