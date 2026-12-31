@@ -103,6 +103,22 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _persistSoon();
       notifyListeners();
     });
+    // 引擎时长回填通知栏：媒体项时长先用元数据（在线歌
+    // 常缺失/不准），引擎解析出真实时长后补发。身份校验
+    // 认引擎当前索引与界面索引一致且不在抑制期，换源/
+    // 跳播途中下一首的时长不串到当前曲。
+    _player.durationStream.listen((dur) {
+      if (dur == null || dur <= Duration.zero) return;
+      if (_suppressIndexEvents > 0 || _restoring) return;
+      final c = current;
+      if (c == null || _player.currentIndex != _index) return;
+      final item = mediaItem.value;
+      if (item == null || item.id != c.path) return;
+      if (item.duration == dur) return;
+      mediaItem.add(
+        _mediaItemOf(c, artUri: item.artUri, durationOverride: dur),
+      );
+    });
     unawaited(_setupAudioFocus());
     // 进度通知降频：positionStream 高频回调会让迷你条/列表行反复重建，
     // FLAC 播放时叠加液态玻璃与均衡器动画抢主线程，听感卡顿。
@@ -1024,7 +1040,11 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  MediaItem _mediaItemOf(SongFile s, {Uri? artUri}) {
+  MediaItem _mediaItemOf(
+    SongFile s, {
+    Uri? artUri,
+    Duration? durationOverride,
+  }) {
     // lyricInfo：歌词缓存命中直接带进 extras（audio_service 写进
     // MediaMetadata extras，HyperLyric 读它上超级岛）；未命中先
     // 发无歌词版，_attachLyrics 加载完再补发，不阻塞切歌。
@@ -1035,7 +1055,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       title: s.title.isEmpty ? s.displayName : s.title,
       artist: s.artist.isEmpty ? null : s.artist,
       album: s.album.isEmpty ? null : s.album,
-      duration: Duration(milliseconds: s.durationMs),
+      duration: durationOverride ?? Duration(milliseconds: s.durationMs),
       artUri: artUri,
       extras: lyricInfo == null ? null : {'lyricInfo': lyricInfo},
     );
