@@ -265,7 +265,13 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
   Future<void> _playNow({int? generation}) async {
     final gen = generation ?? _generation;
     if (gen != _generation || !_intendedPlaying) return;
-    await _player.play();
+    // play() 的 Future 播完/暂停才完成，await 它会堵死
+    // 串行队列、后续切歌全排队。不等待，只挂错误处理。
+    unawaited(
+      _player.play().catchError((Object e) {
+        AppLog.warn('player play failed', e);
+      }),
+    );
   }
 
   /// 暂停旁路：不进串行队列，长操作（设源/换源加载）
