@@ -98,10 +98,17 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
       qSnack(context, '该歌曲已不在回收站，无法恢复');
       return;
     }
-    final ok = await TrashService.restoreOne(record);
+    final result = await TrashService.restoreOneDetailed(record);
     if (!mounted) return;
-    qSnack(context, ok ? '已恢复 ${s.displayName}' : '恢复失败');
-    if (ok) _load();
+    qSnack(
+      context,
+      result.ok
+          ? result.renamed
+              ? '原位置已有文件，已恢复为 ${result.restoredPath}'
+              : '已恢复 ${s.displayName}'
+          : '恢复失败',
+    );
+    if (result.ok) _load();
   }
 
   void _onTapGone(SongFile s) {

@@ -41,10 +41,17 @@ class _TrashScreenState extends State<TrashScreen> {
   }
 
   Future<void> _restore(TrashRecord r) async {
-    final ok = await TrashService.restoreOne(r);
+    final result = await TrashService.restoreOneDetailed(r);
     if (!mounted) return;
-    qSnack(context, ok ? '已恢复 ${r.name}' : '恢复失败');
-    if (ok) _load();
+    qSnack(
+      context,
+      result.ok
+          ? result.renamed
+              ? '原位置已有文件，已恢复为 ${result.restoredPath}'
+              : '已恢复 ${r.name}'
+          : '恢复失败',
+    );
+    if (result.ok) _load();
   }
 
   Future<void> _deletePermanent(TrashRecord r) async {
@@ -96,9 +103,9 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (ok != true) return;
-    await TrashService.clearAll();
+    final cleared = await TrashService.clearAll();
     if (!mounted) return;
-    qSnack(context, '回收站已清空');
+    qSnack(context, cleared ? '回收站已清空' : '部分文件未能删除，记录已保留');
     _load();
   }
 
@@ -122,7 +129,12 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (fmt == null || !mounted) return;
-    await ExportListService.save(widget.groups);
+    try {
+      await ExportListService.save(widget.groups);
+    } catch (_) {
+      if (mounted) qSnack(context, '清单记录保存失败（历史清单可能损坏）');
+      return;
+    }
     final content = fmt == 'm3u'
         ? ExportListService.buildM3u(widget.groups)
         : ExportListService.buildText(widget.groups);
@@ -156,7 +168,12 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (ok != true) return;
-    await ExportListService.delete(list.id);
+    try {
+      await ExportListService.delete(list.id);
+    } catch (_) {
+      if (mounted) qSnack(context, '删除记录失败（清单可能损坏）');
+      return;
+    }
     if (mounted) _load();
   }
 
@@ -263,7 +280,7 @@ class _TrashScreenState extends State<TrashScreen> {
                             leading: const QIconTile(QIcons.list),
                             title: _fmtTime(list.savedAt),
                             subtitle:
-                                '${list.source == 'delete' ? '删除备份 · ' : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
+                                '${list.source == 'delete' ? '删除备份 · ' : list.source == 'delete-pending' ? '删除待确认 · ' : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
                             trailing: QIconButton(
                               icon: QIcons.delete,
                               tooltip: '删除记录',

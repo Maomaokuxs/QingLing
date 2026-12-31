@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import '../models/duplicate_group.dart';
 import '../models/song_file.dart';
 import '../services/audio_details_service.dart';
+import '../services/app_log.dart';
 import '../services/delete_service.dart';
+import '../services/export_list_service.dart';
 import '../services/lyrico_service.dart';
 import '../services/online/online_models.dart';
 import '../services/online/online_service.dart';
@@ -73,6 +75,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   String? _copiedValue;
   Timer? _copiedTimer;
   bool _checking = true;
+  bool _trashing = false; // 删除防重入（D2）
   DuplicateGroup? _dupGroup;
 
   bool _showDetail = false;
@@ -879,6 +882,16 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   }
 
   Future<void> _confirmTrash() async {
+    if (_trashing) return;
+    _trashing = true;
+    try {
+      await _confirmTrashInner();
+    } finally {
+      _trashing = false;
+    }
+  }
+
+  Future<void> _confirmTrashInner() async {
     final ok = await qConfirm(
       context,
       title: '移入回收站',
@@ -887,26 +900,61 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       danger: true,
     );
     if (!ok || !mounted) return;
-    final records = await TrashService.moveToTrash([widget.song.path]);
-    if (records.isEmpty) {
-      if (mounted) qSnack(context, '移入回收站失败，文件未动');
+    // 删除清单先行保存并验证（D7），与主页批量删除同一入口。
+    final ExportList pending;
+    try {
+      pending = await ExportListService.savePendingDelete([widget.song]);
+    } catch (e) {
+      AppLog.warn('details pending delete list failed', e);
+      if (mounted) qSnack(context, '删除清单保存失败，文件未动');
       return;
     }
-    final deleted = await DeleteService.deleteFiles(
-      [widget.song.path],
-      [widget.song.id],
-    );
-    if (deleted.isEmpty) {
+    try {
+      final records = await TrashService.moveToTrash([widget.song.path]);
+      if (records.isEmpty) {
+        await ExportListService.cancelPendingDelete(pending.id);
+        if (mounted) qSnack(context, '移入回收站失败，文件未动');
+        return;
+      }
+      final record = records.first;
+      final result = await DeleteService.deleteTargets([
+        DeleteTarget(
+          path: widget.song.path,
+          id: widget.song.id,
+          size: record.size,
+          mtimeMs: record.mtimeMs,
+        ),
+      ]);
+      if (result.deleted.contains(widget.song.path)) {
+        await ExportListService.finalizePendingDelete(
+            pending.id, {widget.song.path});
+        // 列表立马消失：同步曲库/分组/计数与播放队列，不等重扫。
+        widget.coordinator?.applyDeletion({widget.song.path}, 1);
+        await PlayerService.instance.removePaths({widget.song.path});
+        if (!mounted) return;
+        Navigator.pop(context);
+        widget.onTrashed?.call();
+        return;
+      }
+      if (result.unknown.contains(widget.song.path)) {
+        // 结果无法确认：备份与清单都保留，绝不回滚（D4）。
+        await ExportListService.finalizePendingDelete(
+            pending.id, {widget.song.path});
+        if (mounted) qSnack(context, '删除结果无法确认，回收站备份已保留');
+        return;
+      }
       await TrashService.discardRecords(records);
-      if (mounted) qSnack(context, '已取消，文件未动');
-      return;
+      await ExportListService.cancelPendingDelete(pending.id);
+      if (mounted) {
+        qSnack(
+          context,
+          result.cancelled.isNotEmpty ? '已取消，文件未动' : '删除失败，文件未动',
+        );
+      }
+    } catch (e) {
+      AppLog.warn('details trash failed', e);
+      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
     }
-    // 列表立马消失：同步曲库/分组/计数与播放队列，不等重扫。
-    widget.coordinator?.applyDeletion({widget.song.path}, 1);
-    await PlayerService.instance.removePaths({widget.song.path});
-    if (!mounted) return;
-    Navigator.pop(context);
-    widget.onTrashed?.call();
   }
 
   Future<void> _openLyrico() async {
