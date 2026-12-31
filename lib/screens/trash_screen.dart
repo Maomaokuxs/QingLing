@@ -94,7 +94,7 @@ class _TrashScreenState extends State<TrashScreen> {
       context: context,
       builder: (c) => QDialog(
         title: const Text('清空回收站'),
-        content: Text('将永久删除回收站内全部文件（含无记录的残留文件），不可恢复'),
+        content: Text('将永久删除回收站内 ${records.length} 个文件，不可恢复'),
         actions: [
           QButton(
             label: '取消',
