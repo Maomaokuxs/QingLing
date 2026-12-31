@@ -133,7 +133,15 @@ class PluginIsolateRuntime {
     _pending[id] = completer;
     _sendPort.send({'id': id, 'type': type, 'code': code});
     try {
-      return await completer.future.timeout(timeout);
+      final result = await completer.future.timeout(timeout);
+      if (result.isError &&
+          result.result.toLowerCase().contains('out of memory')) {
+        // 堆超限后 runtime 状态不可信，同超时口径销毁，
+        // 下次调用重建，不带病继续跑。
+        AppLog.warn('online plugin isolate killed on oom type=$type');
+        dispose();
+      }
+      return result;
     } on TimeoutException {
       // 同步死循环硬终止：kill 整个插件 isolate，
       // 主 isolate 不受影响，下次调用重建。
@@ -175,7 +183,14 @@ class PluginIsolateRuntime {
 void _pluginIsolateMain(SendPort mainPort) {
   final port = ReceivePort();
   mainPort.send(port.sendPort);
-  final runtime = getJavascriptRuntime(xhr: false);
+  // 堆上限 96MiB：wrapper 不传 memoryLimit，直接构造底层
+  // runtime。响应上限 16MiB、桥上多份拷贝，64MiB 可能误杀
+  // 大响应插件，先 96MiB 真机再校准。超限 QuickJS 抛
+  // out of memory，主 isolate 据此销毁重建（见 _request）。
+  final runtime = QuickJsRuntime2(
+    stackSize: 1024 * 1024,
+    memoryLimit: 96 * 1024 * 1024,
+  )..enableHandlePromises();
   PluginHost.installWithBridge(runtime, (channel, args) async {
     final replyPort = ReceivePort();
     mainPort.send({
