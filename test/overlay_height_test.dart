@@ -181,15 +181,19 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       _wrap(
-        Builder(
-          builder: (context) => Align(
-            alignment: Alignment.bottomCenter,
-            child: TextButton(
-              onPressed: () => qShowMenu<int>(
-                context,
-                items: [for (var i = 0; i < 40; i++) QMenuItem(i, '选项 $i')],
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            width: 120,
+            height: 48,
+            child: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => qShowMenu<int>(
+                  context,
+                  items: [for (var i = 0; i < 40; i++) QMenuItem(i, '选项 $i')],
+                ),
+                child: const Text('菜单'),
               ),
-              child: const Text('菜单'),
             ),
           ),
         ),
