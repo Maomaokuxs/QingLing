@@ -153,14 +153,16 @@ void main() {
       expect(gs.any((g) => g.songs.length == 2), isTrue);
     });
 
-    test('M8 增量复验同全量：Tier1 组时长差 4s 不保留', () {
+    test('M8 增量复验同全量：Tier1 组时长差 4s 降级不自动勾', () {
       final g = DuplicateGroup(
         key: 'k',
         songs: [mk(path: '/a/1.mp3'), mk(path: '/a/2.mp3', durationMs: 214000)],
         displayTitle: '夜曲',
         reason: '标题/歌手一致',
       );
-      expect(SimilarityService.revalidateGroups([g]), isEmpty);
+      final out = SimilarityService.revalidateGroups([g]);
+      expect(out.length, 1);
+      expect(out.first.noAutoSelect, isTrue);
     });
 
     test('M8 增量复验查版本：原版+Live 残组不保留', () {

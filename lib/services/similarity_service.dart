@@ -723,21 +723,35 @@ class SimilarityService {
         titleThreshold,
         durationToleranceMs,
       );
-      // 两两全匹配：整组原样保留（常见情况，零拆分）
-      var clique = true;
-      for (var i = 0; i < g.songs.length && clique; i++) {
-        for (var j = i + 1; j < g.songs.length; j++) {
-          if (!matches(g.songs[i], g.songs[j])) {
-            clique = false;
-            break;
+      // 弱层证据：全量扫描下能以任一层（Tier1/2/3）成组。
+      // 只满足弱层的残组降级为模糊组不自动勾选（M8）：如
+      // Tier1 组时长差 4s，全量只会出 Tier3 模糊组，增量
+      // 不能保留 Tier1 的自动勾选，也不应直接丢弃。
+      bool matchesAny(SongFile a, SongFile b) => _pairStillMatches(
+        a,
+        b,
+        '同名不同版本',
+        titleThreshold,
+        durationToleranceMs,
+      );
+      bool isClique(List<SongFile> songs, bool Function(SongFile, SongFile) f) {
+        for (var i = 0; i < songs.length; i++) {
+          for (var j = i + 1; j < songs.length; j++) {
+            if (!f(songs[i], songs[j])) return false;
           }
         }
+        return true;
       }
-      if (clique) {
-        out.add(g);
-        continue;
+
+      if (g.reason == '文件内容一致' || isClique(g.songs, matches)) {
+        // 文件内容组 matches 即全哈希判定；其余原层两两成立才原样保留。
+        if (isClique(g.songs, matches)) {
+          out.add(g);
+          continue;
+        }
       }
-      // 贪心拆团：按音质序取种子，只收与团内每个成员都匹配的
+      // 贪心拆团（弱层证据）：按音质序取种子，只收与团内
+      // 每个成员都匹配的；拆出/降级的团一律不自动勾选。
       final pool = QualityService.sortByQualityDesc(g.songs);
       final used = <String>{};
       var part = 0;
@@ -747,19 +761,20 @@ class SimilarityService {
         used.add(seed.path);
         for (final cand in pool) {
           if (used.contains(cand.path)) continue;
-          if (members.every((m) => matches(m, cand))) {
+          if (members.every((m) => matchesAny(m, cand))) {
             members.add(cand);
             used.add(cand.path);
           }
         }
         if (members.length < 2) continue;
+        final strong = isClique(members, matches);
         out.add(
           DuplicateGroup(
             key: _groupKey('${g.key}::reval$part', members),
             songs: QualityService.sortByQualityDesc(members),
             displayTitle: g.displayTitle,
-            reason: g.reason,
-            noAutoSelect: g.noAutoSelect,
+            reason: strong ? g.reason : '标题相似+时长相近',
+            noAutoSelect: true,
           ),
         );
         part++;
