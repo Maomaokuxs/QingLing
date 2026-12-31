@@ -122,7 +122,10 @@ class PlaylistsScreen extends StatelessWidget {
                                     }
                                   },
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 8,
+                                    ),
                                     child: Icon(
                                       QIcons.moreVertical,
                                       size: 22,
@@ -230,17 +233,20 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       return;
     }
     final generation = _existsGeneration;
-    File(path).exists().then((exists) {
-      if (!mounted || generation != _existsGeneration) return;
-      _existsPending.remove(path);
-      _existsCache[path] = exists;
-      setState(() {});
-    }).catchError((_) {
-      if (!mounted || generation != _existsGeneration) return;
-      _existsPending.remove(path);
-      _existsCache[path] = false;
-      setState(() {});
-    });
+    File(path)
+        .exists()
+        .then((exists) {
+          if (!mounted || generation != _existsGeneration) return;
+          _existsPending.remove(path);
+          _existsCache[path] = exists;
+          setState(() {});
+        })
+        .catchError((_) {
+          if (!mounted || generation != _existsGeneration) return;
+          _existsPending.remove(path);
+          _existsCache[path] = false;
+          setState(() {});
+        });
   }
 
   @override
@@ -379,34 +385,37 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         return QPage(
           title: playlist.name,
           actions: [
-            Builder(
-              builder: (btnContext) => QIconButton(
-                icon: QIcons.more,
-                tooltip: '歌单操作',
-                onTap: () async {
-                  final action = await qShowMenu<String>(
-                    btnContext,
-                    items: [
-                      if (!playlist.isFavorites)
-                        const QMenuItem('rename', '重命名'),
-                      if (missingPaths.isNotEmpty)
-                        QMenuItem('prune', '清理失效歌曲（${missingPaths.length}）'),
-                      if (!playlist.isFavorites)
-                        const QMenuItem('delete', '删除歌单', danger: true),
-                    ],
-                  );
-                  if (!context.mounted) return;
-                  switch (action) {
-                    case 'rename':
-                      await _rename(playlist);
-                    case 'prune':
-                      await _prune(playlist, missingPaths);
-                    case 'delete':
-                      await _delete(playlist);
-                  }
-                },
+            // 无可用菜单项（我喜欢且无失效歌）不显示三点，
+            // 不弹空白菜单。
+            if (!playlist.isFavorites || missingPaths.isNotEmpty)
+              Builder(
+                builder: (btnContext) => QIconButton(
+                  icon: QIcons.more,
+                  tooltip: '歌单操作',
+                  onTap: () async {
+                    final action = await qShowMenu<String>(
+                      btnContext,
+                      items: [
+                        if (!playlist.isFavorites)
+                          const QMenuItem('rename', '重命名'),
+                        if (missingPaths.isNotEmpty)
+                          QMenuItem('prune', '清理失效歌曲（${missingPaths.length}）'),
+                        if (!playlist.isFavorites)
+                          const QMenuItem('delete', '删除歌单', danger: true),
+                      ],
+                    );
+                    if (!context.mounted) return;
+                    switch (action) {
+                      case 'rename':
+                        await _rename(playlist);
+                      case 'prune':
+                        await _prune(playlist, missingPaths);
+                      case 'delete':
+                        await _delete(playlist);
+                    }
+                  },
+                ),
               ),
-            ),
           ],
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
