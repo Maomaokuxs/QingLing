@@ -5367,7 +5367,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                                   ),
                                               child: QPress(
                                                 child: Icon(
-                                                  QIcons.playlist,
+                                                  QIcons.add,
                                                   size: 26,
                                                   color: t.muted,
                                                 ),
