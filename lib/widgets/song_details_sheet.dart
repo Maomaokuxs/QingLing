@@ -75,7 +75,10 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   /// 本地二级详情开关；在线歌恒 false，走原弹层。
   bool _showDetail = false;
   final _sheetController = DraggableScrollableController();
-  ScrollController? _scrollController;
+
+  /// 本地弹层自己的滚动控制器：一级收缩贴合内容，
+  /// 二级限高滚动，不再用固定屏高比例撑出大留白。
+  final _localScrollController = ScrollController();
 
   @override
   void initState() {
@@ -166,6 +169,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   void dispose() {
     _copiedTimer?.cancel();
     _sheetController.dispose();
+    _localScrollController.dispose();
     super.dispose();
   }
 
@@ -177,33 +181,38 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _showDetail) _setDetail(false);
       },
-      child: DraggableScrollableSheet(
-        controller: _sheetController,
-        initialChildSize: online ? 0.72 : 0.52,
-        minChildSize: online ? 0.45 : 0.38,
-        maxChildSize: 0.92,
-        expand: false,
-        builder: (context, scrollController) {
-          _scrollController = scrollController;
-          return online
-              ? _buildLegacy(context, scrollController)
-              : _buildLocal(context, scrollController);
-        },
-      ),
+      // 在线歌保持原固定高弹层；本地一级贴合内容+安全区，
+      // 二级长内容限高 0.92 屏滚动，一二级切换高度动画过渡。
+      child: online
+          ? DraggableScrollableSheet(
+              controller: _sheetController,
+              initialChildSize: 0.72,
+              minChildSize: 0.45,
+              maxChildSize: 0.92,
+              expand: false,
+              builder: (context, scrollController) =>
+                  _buildLegacy(context, scrollController),
+            )
+          : ConstrainedBox(
+              constraints: BoxConstraints(
+                // 扣掉弹层拖拽柄占高，总高不超 0.92 屏。
+                maxHeight: MediaQuery.sizeOf(context).height * 0.92 - 48,
+              ),
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _buildLocal(context, _localScrollController),
+              ),
+            ),
     );
   }
 
   void _setDetail(bool show) {
     setState(() => _showDetail = show);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final sc = _scrollController;
-      if (sc != null && sc.hasClients) sc.jumpTo(0);
-      if (_sheetController.isAttached) {
-        _sheetController.animateTo(
-          show ? 0.9 : 0.52,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
+      if (_localScrollController.hasClients) {
+        _localScrollController.jumpTo(0);
       }
     });
   }
@@ -241,6 +250,8 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         children: [
           ListView(
             controller: scrollController,
+            // 收缩贴合：一级高度随内容，二级超限高才滚动。
+            shrinkWrap: true,
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
             children: _showDetail ? _detailChildren(t) : _menuChildren(t),
           ),

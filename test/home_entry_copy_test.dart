@@ -67,7 +67,26 @@ void main() {
     expect(find.text('使用 Lyrico 编辑'), findsOneWidget);
     expect(find.text('播放'), findsNothing);
     expect(find.text('复制路径'), findsNothing);
+    // 一级弹层贴合内容：高度远小于旧固定 0.52 屏，
+    // 最后一行下方只剩内边距+安全区，无大留白。
+    final menuSheet = tester.getRect(find.byType(BottomSheet));
+    expect(menuSheet.height, lessThan(844 * 0.45));
+    final lastRow = tester.getRect(find.text('使用 Lyrico 编辑'));
+    expect(menuSheet.bottom - lastRow.bottom, lessThan(64));
 
+    await tester.tap(find.text('歌曲详情'));
+    await tester.pumpAndSettle();
+    // 二级长内容限高滚动：不超 0.92 屏且比一级高。
+    final detailSheet = tester.getRect(find.byType(BottomSheet));
+    expect(detailSheet.height, lessThanOrEqualTo(844 * 0.92 + 1));
+    expect(detailSheet.height, greaterThan(menuSheet.height));
+    // 返回一级重新收缩贴合。
+    await tester.tap(find.byIcon(QIcons.arrowBack));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(BottomSheet)).height,
+      lessThan(844 * 0.45),
+    );
     await tester.tap(find.text('歌曲详情'));
     await tester.pumpAndSettle();
     // 二级：信息逐行点按复制对应内容
