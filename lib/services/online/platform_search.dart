@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -45,7 +44,11 @@ String builtinPlatformLabel(String platform) =>
 
 // ---------- 通用小工具 ----------
 
-String _s(Object? v) => v == null ? '' : '$v'.trim();
+String _s(Object? v) {
+  if (v == null) return '';
+  final t = '$v'.trim();
+  return t.length > 8192 ? t.substring(0, 8192) : t;
+}
 
 int _i(Object? v) {
   if (v is num) return v.toInt();
@@ -55,7 +58,8 @@ int _i(Object? v) {
 Map<String, dynamic> _map(Object? v) =>
     v is Map ? Map<String, dynamic>.from(v) : const {};
 
-List<dynamic> _list(Object? v) => v is List ? v : const [];
+List<dynamic> _list(Object? v) =>
+    v is List ? (v.length > 2000 ? v.sublist(0, 2000) : v) : const [];
 
 /// 平台返回的名字常带 HTML 实体（&amp; 等），解码后显示。
 /// 数字实体含十六进制与代理对写法（emoji 常被写成
@@ -175,9 +179,7 @@ OnlineSong _song({
   required _Types types,
   Map<String, dynamic> extra = const {},
 }) {
-  final artwork = (img.startsWith('http://') || img.startsWith('https://'))
-      ? img
-      : '';
+  final artwork = PluginHost.validateDirectUrl(img) ?? '';
   final raw = <String, dynamic>{
     'id': songmid,
     'title': name,
@@ -203,11 +205,13 @@ OnlineSong _song({
     sourceId: builtinSourceId(platform),
     sourceName: builtinPlatformLabel(platform),
     onlineId: '$songmid',
-    title: name.isEmpty ? '未知歌曲' : name,
-    artist: singer,
-    album: albumName,
+    title: name.isEmpty ? '未知歌曲' : truncateRunes(name, 500),
+    artist: truncateRunes(singer, 500),
+    album: truncateRunes(albumName, 500),
     artworkUrl: artwork.isEmpty ? null : artwork,
-    durationMs: durationSec * 1000,
+    durationMs: durationSec < 0 || durationSec > 12 * 3600
+        ? 0
+        : durationSec * 1000,
     raw: raw,
   );
 }
@@ -873,7 +877,11 @@ String decodeKwLyricx(List<int> bytes) {
   if (head != 'tp=content') return '';
   final sep = _indexOfBytes(bytes, [13, 10, 13, 10]);
   if (sep < 0) return '';
-  final inflated = ZLibCodec().decode(bytes.sublist(sep + 4));
+  final inflated = PluginHost.zlibTransform(
+    'inflate',
+    bytes.sublist(sep + 4),
+    maxOutput: 4 * 1024 * 1024,
+  );
   final raw = base64Decode(utf8.decode(inflated).trim());
   const key = 'yeelion';
   final out = [
@@ -1128,7 +1136,10 @@ String decodeKgKrc(String content) {
   final body = [
     for (var i = 4; i < raw.length; i++) raw[i] ^ key[(i - 4) % 16],
   ];
-  return utf8.decode(ZLibCodec().decode(body), allowMalformed: true);
+  return utf8.decode(
+    PluginHost.zlibTransform('inflate', body, maxOutput: 4 * 1024 * 1024),
+    allowMalformed: true,
+  );
 }
 
 /// KRC 明文 [行开始ms,行时长]<词偏移,词时长,0>词
@@ -1555,7 +1566,7 @@ OnlinePlaylist _sheet(
     sourceName: builtinPlatformLabel(platform),
     onlineId: '$id',
     title: title.isEmpty ? '未命名歌单' : title,
-    artworkUrl: img.startsWith('http') ? img : null,
+    artworkUrl: PluginHost.validateDirectUrl(img),
     playCount: playCount,
     songCount: songCount,
     raw: {'id': id, 'title': title, 'platform': platform},
