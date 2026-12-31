@@ -157,7 +157,7 @@ void main() {
     ScanCoordinator coordinatorWith(List<SongFile> songs) {
       final c = ScanCoordinator(
         scanAll:
-            ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+            ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
                 ScanAllResult(songs),
       );
       c.allSongs = songs;
@@ -223,7 +223,7 @@ void main() {
       var songs = [mk('/m/c.mp3', title: '没标签的歌', artist: '<unknown>')];
       final c = ScanCoordinator(
         scanAll:
-            ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+            ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
                 ScanAllResult(songs),
       );
       c.allSongs = songs;

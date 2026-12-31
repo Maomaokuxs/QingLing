@@ -146,6 +146,7 @@ class SimilarityService {
       result = await _subdivideTitleGroupsByChroma(
         result,
         onProgress: onChromaProgress,
+        isCancelled: isCancelled,
       );
       stageMs?['chromaMs'] = sw.elapsedMilliseconds;
     } else {
@@ -192,6 +193,7 @@ class SimilarityService {
       result = await _analyzeSpectralInGroups(
         result,
         onProgress: onSpectralProgress,
+        isCancelled: isCancelled,
       );
       stageMs?['spectralMs'] = sw.elapsedMilliseconds;
     } else {
@@ -211,6 +213,7 @@ class SimilarityService {
   static Future<List<DuplicateGroup>> _analyzeSpectralInGroups(
     List<DuplicateGroup> groups, {
     void Function(int done, int total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final targets = <SongFile>[];
     for (final g in groups) {
@@ -225,6 +228,7 @@ class SimilarityService {
     var done = 0;
     var changed = false;
     for (final s in targets) {
+      if (isCancelled?.call() ?? false) break;
       var r = cache.lookup(s.path, s.dateModified, s.sizeBytes);
       if (r == null) {
         r = await SpectralAnalysisService.analyze(s.id, s.path);
@@ -1677,6 +1681,7 @@ class SimilarityService {
   static Future<List<DuplicateGroup>> _subdivideTitleGroupsByChroma(
     List<DuplicateGroup> groups, {
     void Function(int done, int total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final targets = <SongFile>[];
     for (final g in groups) {
@@ -1702,6 +1707,7 @@ class SimilarityService {
 
     var dirty = false;
     await _parallel(toCompute, 3, (s) async {
+      if (isCancelled?.call() ?? false) return;
       List<double>? fp;
       try {
         fp = await ChromaFingerprintService.getChroma(

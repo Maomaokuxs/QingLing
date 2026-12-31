@@ -71,6 +71,39 @@ class ScanCache {
     }
   }
 
+  /// 读缓存文件原始内容（盖章事务快照，M17）；不存在返回 null。
+  static Future<String?> readRaw() async {
+    try {
+      final dir = await CacheService.cacheDir();
+      final f = File('${dir.path}/$_fileName');
+      if (!await f.exists()) return null;
+      return await f.readAsString();
+    } catch (e) {
+      AppLog.warn('scan_cache readRaw error', e);
+      return null;
+    }
+  }
+
+  /// 回滚盖章：恢复旧缓存内容；旧内容为 null 时删缓存文件。
+  /// 原子写（临时文件+改名），失败返回 false。
+  static Future<bool> restoreRaw(String? raw) async {
+    try {
+      final dir = await CacheService.cacheDir();
+      final f = File('${dir.path}/$_fileName');
+      if (raw == null) {
+        if (await f.exists()) await f.delete();
+        return true;
+      }
+      final tmp = File('${dir.path}/$_fileName.tmp');
+      await tmp.writeAsString(raw, flush: true);
+      await tmp.rename(f.path);
+      return true;
+    } catch (e) {
+      AppLog.warn('scan_cache restoreRaw error', e);
+      return false;
+    }
+  }
+
   /// 缓存的分组版本是否与当前逻辑一致（纯函数，便于测试）。
   /// 旧缓存无 groupingVersion 字段 → null != 当前版本 → false。
   static bool isGroupingVersionCurrent(Map<String, dynamic> raw) {
