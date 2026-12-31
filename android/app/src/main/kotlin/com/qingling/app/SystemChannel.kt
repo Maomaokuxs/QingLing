@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -65,12 +64,10 @@ internal class SystemChannel(private val activity: Activity) {
             val debugFilter = IntentFilter().apply {
                 addAction("com.qingling.app.DEBUG_SCAN")
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                activity.registerReceiver(
-                    debugReceiver, debugFilter, Context.RECEIVER_EXPORTED)
-            } else {
-                activity.registerReceiver(debugReceiver, debugFilter)
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                activity, debugReceiver, debugFilter,
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+            )
             debugReceiverRegistered = true
         }
         ch.setMethodCallHandler { call, rawResult ->
