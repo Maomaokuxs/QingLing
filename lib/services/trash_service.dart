@@ -287,7 +287,7 @@ class TrashService {
       if (!seen.add(p)) continue;
       try {
         if (dataDirs.any((d) => isPathInside(p, d))) {
-          AppLog.warn('trash refuse path inside data dir: $p');
+          AppLog.warn('trash refuse path inside data dir');
           continue;
         }
         final identity = await captureIdentity(p);
@@ -355,7 +355,7 @@ class TrashService {
         // 哈希对不上删副本、不返回可删记录。
         if (r.contentHash.isNotEmpty &&
             await store.hashOf(sub, r.trashName) != r.contentHash) {
-          AppLog.error('trash copy hash mismatch: ${r.trashName}');
+          AppLog.error('trash copy hash mismatch');
           await store.delete(sub, r.trashName);
           continue;
         }
@@ -472,7 +472,7 @@ class TrashService {
       final tmp = File(tmpPath);
       if (await tmp.length() != r.size) return fail;
       if (r.contentHash.isNotEmpty && await hashFile(tmp) != r.contentHash) {
-        AppLog.error('trash restore hash mismatch: ${r.trashName}');
+        AppLog.error('trash restore hash mismatch');
         return fail;
       }
       // 重命名前复查落点仍空着（POSIX rename 会覆盖）。
@@ -691,7 +691,7 @@ class TrashService {
           // 逐条隔离（M19）：语义无效/重复条目跳过，不拖垮整表；
           // 原始条目仍留在日志里，清扫认领其文件不误删。
           if (!isValidTrashRecordMap(j)) {
-            AppLog.warn('trash skip invalid record: ${j['trashPath']}');
+            AppLog.warn('trash skip invalid record');
             continue;
           }
           try {

@@ -155,7 +155,7 @@ Future<FileIdentity?> captureIdentity(String path) async {
     if (stat.type != FileSystemEntityType.file) return null;
     return FileIdentity(path, stat.size, stat.modified.millisecondsSinceEpoch);
   } catch (e) {
-    AppLog.warn('captureIdentity failed $path', e);
+    AppLog.warn('captureIdentity failed', e);
     return null;
   }
 }
@@ -190,7 +190,7 @@ Future<IdentityCheck> verifyIdentity(
     }
     return IdentityCheck.ok;
   } catch (e) {
-    AppLog.warn('verifyIdentity failed $path', e);
+    AppLog.warn('verifyIdentity failed', e);
     return IdentityCheck.unknown;
   }
 }

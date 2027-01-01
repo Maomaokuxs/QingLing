@@ -122,9 +122,19 @@ class AppLog {
     );
     // 带音频/歌词扩展名的文件名（含引号内）整段打码，歌名
     // 常以文件名形态进异常文本。
+    // 引号内整段先打码：异常文本常把歌名/文件名放引号里。
+    s = s.replaceAllMapped(
+      RegExp(
+        r'"[^"]*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)"',
+        caseSensitive: false,
+      ),
+      (_) => '<file>',
+    );
+    // 带空格文件名整段打码：从分隔符后到扩展名为止，
+    // 只打最后一截会把歌名前半段留盘上（#31/#32 残留）。
     s = s.replaceAll(
       RegExp(
-        r'''[^\s"']+\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)\b''',
+        r'[^\s:;,=]+(?: [^\s:;,=]+)*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)\b',
         caseSensitive: false,
       ),
       '<file>',

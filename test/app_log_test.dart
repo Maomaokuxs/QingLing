@@ -96,11 +96,22 @@ void main() {
   });
 
   test('#31/#32 歌曲名不落盘', () {
-    AppLog.info('play title=SecretSong artist=SecretArtist file=SecretSong.flac');
-    AppLog.event('play', 'start', fields: {'title': 'SecretSong2', 'song': 'SecretSong3'});
+    AppLog.info(
+      'play title=SecretSong artist=SecretArtist file=SecretSong.flac',
+    );
+    AppLog.event(
+      'play',
+      'start',
+      fields: {'title': 'SecretSong2', 'song': 'SecretSong3'},
+    );
     final text = File('${dir.path}/app.log').readAsStringSync();
     expect(text, isNot(contains('SecretSong')));
     expect(text, isNot(contains('SecretArtist')));
+    AppLog.info('fail: My Secret Song Name.flac missing');
+    AppLog.info('fail: "Another Secret Song.mp3" missing');
+    final text2 = File('${dir.path}/app.log').readAsStringSync();
+    expect(text2, isNot(contains('Secret Song')));
+    expect(text2, isNot(contains('My Secret')));
     final sim = File('lib/services/similarity_service.dart').readAsStringSync();
     for (final line in sim.split('\n')) {
       if (line.contains('[song_dedup]')) {

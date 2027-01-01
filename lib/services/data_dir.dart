@@ -708,7 +708,7 @@ class LocalDataStore implements DataStore {
       final type = await FileSystemEntity.type(dest.path, followLinks: false);
       if (type == FileSystemEntityType.link ||
           type == FileSystemEntityType.directory) {
-        AppLog.warn('data_dir refuse write over $type: ${dest.path}');
+        AppLog.warn('data_dir refuse write over $type');
         return false;
       }
       final tmp = File(
@@ -795,7 +795,7 @@ class LocalDataStore implements DataStore {
       final type = await FileSystemEntity.type(destPath, followLinks: false);
       if (type == FileSystemEntityType.link ||
           type == FileSystemEntityType.directory) {
-        AppLog.warn('data_dir refuse copyOut over $type: $destPath');
+        AppLog.warn('data_dir refuse copyOut over $type');
         return false;
       }
       tmp = File(
