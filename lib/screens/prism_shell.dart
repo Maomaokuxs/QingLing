@@ -1273,6 +1273,107 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
   }
 }
 
+/// 下钻列表行：行级选择性监听播放器。播放器进度通知
+/// 每 400ms 一次，只有本行「是否当前曲/是否播放中」
+/// 变化时才 setState，其余通知直接忽略，不再整表重建。
+class _DrillSongRow extends StatefulWidget {
+  const _DrillSongRow({
+    required this.song,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+  final SongFile song;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  State<_DrillSongRow> createState() => _DrillSongRowState();
+}
+
+class _DrillSongRowState extends State<_DrillSongRow> {
+  bool _isCurrent = false;
+  bool _showEq = false;
+
+  void _sync({bool rebuild = true}) {
+    final player = PlayerService.instance;
+    final isCurrent = player.current?.path == widget.song.path;
+    final showEq = isCurrent && player.playing;
+    if (isCurrent == _isCurrent && showEq == _showEq) return;
+    _isCurrent = isCurrent;
+    _showEq = showEq;
+    if (rebuild && mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(rebuild: false);
+    PlayerService.instance.addListener(_sync);
+  }
+
+  @override
+  void didUpdateWidget(_DrillSongRow old) {
+    super.didUpdateWidget(old);
+    if (old.song.path != widget.song.path) _sync(rebuild: false);
+  }
+
+  @override
+  void dispose() {
+    PlayerService.instance.removeListener(_sync);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onTap,
+      child: Container(
+        height: 60,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: _isCurrent ? t.accentSofter : Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            QSongCover(song: widget.song, size: 44),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: _isCurrent ? t.primary : t.text,
+                    ),
+                  ),
+                  Text(
+                    widget.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: t.muted),
+                  ),
+                ],
+              ),
+            ),
+            if (_showEq) const QEqBars(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _LibraryPage extends StatefulWidget {
   const _LibraryPage({required this.coordinator, this.onOpenDecisionGroup});
   final ScanCoordinator coordinator;
@@ -2911,76 +3012,34 @@ class _LibraryPageState extends State<_LibraryPage>
           Expanded(
             child: Stack(
               children: [
-                ListenableBuilder(
-                  listenable: player,
-                  builder: (context, _) => ListView.builder(
-                    controller: _drillScroll,
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      0,
-                      12,
-                      _pageBottomInset(context),
-                    ),
-                    itemCount: drill.length,
-                    itemBuilder: (ctx, i) {
-                      final song = drill[i];
-                      final isCurrent = player.current?.path == song.path;
-                      return GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () async {
-                          try {
-                            await player.playQueue(drill, i);
-                          } catch (_) {
-                            if (ctx.mounted) qSnack(ctx, '无法播放这首歌');
-                          }
-                        },
-                        child: Container(
-                          height: 60,
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: isCurrent
-                                ? t.accentSofter
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: Row(
-                            children: [
-                              QSongCover(song: song, size: 44),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _nameOf(song),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w700,
-                                        color: isCurrent ? t.primary : t.text,
-                                      ),
-                                    ),
-                                    Text(
-                                      _subtitle(song),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: t.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (isCurrent && player.playing) const QEqBars(),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+                // 不再整表监听播放器：进度通知每 400ms 一次，
+                // 原先 ListenableBuilder 包整表，可见行每
+                // 400ms 全量重建。改行级选择性监听（见
+                // _DrillSongRow），只有高亮变化的行重建。
+                ListView.builder(
+                  controller: _drillScroll,
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    0,
+                    12,
+                    _pageBottomInset(context),
                   ),
+                  itemCount: drill.length,
+                  itemBuilder: (ctx, i) {
+                    final song = drill[i];
+                    return _DrillSongRow(
+                      song: song,
+                      title: _nameOf(song),
+                      subtitle: _subtitle(song),
+                      onTap: () async {
+                        try {
+                          await player.playQueue(drill, i);
+                        } catch (_) {
+                          if (ctx.mounted) qSnack(ctx, '无法播放这首歌');
+                        }
+                      },
+                    );
+                  },
                 ),
                 // 我喜欢等下钻列表补搜索与定位浮钮，与曲库同位：
                 // 定位在下、搜索在上，右移贴近边缘。
