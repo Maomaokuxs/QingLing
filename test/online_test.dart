@@ -496,4 +496,32 @@ void main() {
       }
     });
   });
+
+  group('插件原话分类与健康页清洗', () {
+    test('原话按类换人话，不带链接令牌堆栈', () {
+      expect(
+        pluginFailureText(
+          'Error: timeout at https://x.example/?token=abc',
+          '兜底',
+        ),
+        '音源响应超时，请稍后再试',
+      );
+      expect(pluginFailureText('HTTP 503 backend', '兜底'), '音源服务暂时不可用，请稍后再试');
+      expect(
+        pluginFailureText('TypeError: x is not a function', '兜底'),
+        '音源脚本出错，可能已失效，请更新或换一个音源',
+      );
+      expect(pluginFailureText('某种没见过的说法', '兜底文案'), '兜底文案');
+    });
+
+    test('健康页旧原话清洗，人话保留', () {
+      expect(
+        cleanPluginErrorForDisplay('boom https://x.example/?token=abc'),
+        '音源调用失败，详情见诊断导出',
+      );
+      expect(cleanPluginErrorForDisplay('后端 503'), '音源服务暂时不可用，请稍后再试');
+      expect(cleanPluginErrorForDisplay('音源「某源」响应超时'), '音源「某源」响应超时');
+      expect(cleanPluginErrorForDisplay(''), '');
+    });
+  });
 }

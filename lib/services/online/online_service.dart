@@ -133,6 +133,40 @@ String downgradeMediaUrl(String url) => url.toLowerCase().startsWith('https://')
     ? 'http://${url.substring(8)}'
     : url;
 
+/// 聚合搜索全失败判定：至少一个平台成功返回（哪怕
+/// 空列表）才算「没有结果」；全部失败抛错，不拿空
+/// 列表冒充无结果，也不猜失败原因。
+void throwIfAggregateAllFailed(int succeeded, String message) {
+  if (succeeded <= 0) throw OnlineException(message);
+}
+
+/// 循环拉完分页歌单：直到 isEnd、空页或上限。
+/// 后页失败/空页冒充未完/触顶时保留已拉部分并标
+/// complete=false，调用方明示只拉到一部分；
+/// 第一页就失败原样抛，不拿空冒充拉完。
+Future<({List<OnlineSong> items, bool complete})> collectPagedSongs(
+  Future<OnlinePage<OnlineSong>> Function(int page) fetch, {
+  int maxPages = 50,
+  int maxItems = 5000,
+}) async {
+  final items = <OnlineSong>[];
+  for (var page = 1; page <= maxPages; page++) {
+    final OnlinePage<OnlineSong> result;
+    try {
+      result = await fetch(page);
+    } catch (_) {
+      if (items.isEmpty) rethrow;
+      return (items: items, complete: false);
+    }
+    items.addAll(result.items);
+    if (result.isEnd) return (items: items, complete: result.complete);
+    if (result.items.isEmpty || items.length >= maxItems) {
+      return (items: items, complete: false);
+    }
+  }
+  return (items: items, complete: false);
+}
+
 class OnlineService {
   OnlineService._();
 
@@ -371,10 +405,13 @@ class OnlineService {
     List<String> paths, {
     Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
     confirmReplace,
+    void Function(int index, int total, String fileName)? onProgress,
   }) async {
     final outcomes = <PluginImportOutcome>[];
-    for (final path in paths) {
+    for (var i = 0; i < paths.length; i++) {
+      final path = paths[i];
       final fileName = path.split('/').last;
+      onProgress?.call(i, paths.length, fileName);
       try {
         final result = await importPluginFile(
           path,
@@ -417,12 +454,15 @@ class OnlineService {
     return outcomes;
   }
 
-  static Future<void> setEnabled(String id, bool enabled) async {
-    await _store.setEnabled(id, enabled);
-    if (!enabled) {
+  /// 返回是否保存成功，界面据此提示；失败已回滚，
+  /// 运行时不跟着假状态走。
+  static Future<bool> setEnabled(String id, bool enabled) async {
+    final ok = await _store.setEnabled(id, enabled);
+    if (ok && !enabled) {
       _pool.invalidate(id);
       _lxPool.invalidate(id);
     }
+    return ok;
   }
 
   /// 用户拖动调整手动顺序后的短期优先窗口：窗口内手动
@@ -443,29 +483,37 @@ class OnlineService {
 
   /// 拖动调整音源手动顺序：落盘保持，下次解析即时按
   /// 新顺序，并开启短期优先窗口。
-  static Future<void> reorderSource(int oldIndex, int newIndex) async {
-    _manualPriorityUntil = DateTime.now().add(manualPriorityWindow);
-    await _store.reorder(oldIndex, newIndex);
+  static Future<bool> reorderSource(int oldIndex, int newIndex) async {
+    final ok = await _store.reorder(oldIndex, newIndex);
+    if (ok) {
+      _manualPriorityUntil = DateTime.now().add(manualPriorityWindow);
+    }
+    return ok;
   }
 
-  static Future<void> deleteSource(String id) async {
+  static Future<bool> deleteSource(String id) async {
+    final ok = await _store.delete(id);
+    if (!ok) return false;
     _pool.invalidate(id);
     _lxPool.invalidate(id);
-    await _store.delete(id);
     // 健康记录与更新提示一并清，不留孤儿键。
     _recordHealth(() => _health.removeSource(id));
     if (updateAlerts.value.containsKey(id)) {
       updateAlerts.value = {...updateAlerts.value}..remove(id);
     }
+    return true;
   }
 
-  static Future<void> setUserVariableValues(
+  static Future<bool> setUserVariableValues(
     String id,
     Map<String, String> values,
   ) async {
-    await _store.setUserVariableValues(id, values);
-    _pool.invalidate(id);
-    _lxPool.invalidate(id);
+    final ok = await _store.setUserVariableValues(id, values);
+    if (ok) {
+      _pool.invalidate(id);
+      _lxPool.invalidate(id);
+    }
+    return ok;
   }
 
   static OnlineSourceMeta _metaOf(String sourceId) {
@@ -497,7 +545,7 @@ class OnlineService {
         () => _health.recordFail(
           meta.id,
           'library',
-          e is OnlineException ? e.message : '$e',
+          cleanPluginErrorForDisplay(e is OnlineException ? e.message : '$e'),
         ),
       );
       rethrow;
@@ -620,18 +668,20 @@ class OnlineService {
       };
 
   /// 聚合搜索：五平台并行查、交错合并、去重，
-  /// 单平台失败不拖垮整次搜索；全失败才报错。
+  /// 单平台失败不拖垮整次搜索；至少一平台成功返回
+  /// 空才算没有结果，五平台全失败才报错。
   static Future<List<AggregatedSong>> searchAggregated(String query) async {
+    var succeeded = 0;
     final results = await Future.wait([
       for (final platform in builtinPlatformKeys)
-        searchPlatform(
-          platform,
-          query,
-        ).then((page) => page.items).catchError((_) => <OnlineSong>[]),
+        searchPlatform(platform, query)
+            .then((page) {
+              succeeded++;
+              return page.items;
+            })
+            .catchError((_) => <OnlineSong>[]),
     ]);
-    if (results.every((e) => e.isEmpty)) {
-      throw const OnlineException('聚合搜索没有结果，检查网络后再试');
-    }
+    throwIfAggregateAllFailed(succeeded, '歌曲搜索没完成，请稍后再试');
     return aggregateSongs(interleaveSongs(results));
   }
 
@@ -656,30 +706,41 @@ class OnlineService {
   static Future<List<OnlineSong>> browseArtistSongs(OnlineArtist artist) =>
       browseArtistSongsOf(artist);
 
-  /// 聚合歌单/歌手搜索：各平台并行，失败平台跳过。
+  /// 聚合歌单/歌手搜索：只有网易/酷狗有公开接口，
+  /// 两平台并行，单平台失败跳过；至少一平台成功
+  /// 返回空才算没有结果，两平台全失败抛错，不把
+  /// 失败吞成空列表冒充无结果。
   static Future<List<OnlinePlaylist>> searchAggregatedPlaylists(
     String query,
   ) async {
+    var succeeded = 0;
     final results = await Future.wait([
-      for (final platform in builtinPlatformKeys)
-        searchPlatformPlaylists(
-          platform,
-          query,
-        ).catchError((_) => <OnlinePlaylist>[]),
+      for (final platform in const ['wy', 'kg'])
+        searchPlatformPlaylists(platform, query)
+            .then((items) {
+              succeeded++;
+              return items;
+            })
+            .catchError((_) => <OnlinePlaylist>[]),
     ]);
+    throwIfAggregateAllFailed(succeeded, '歌单搜索没完成，请稍后再试');
     return [for (final r in results) ...r];
   }
 
   static Future<List<OnlineArtist>> searchAggregatedArtists(
     String query,
   ) async {
+    var succeeded = 0;
     final results = await Future.wait([
-      for (final platform in builtinPlatformKeys)
-        searchPlatformArtists(
-          platform,
-          query,
-        ).catchError((_) => <OnlineArtist>[]),
+      for (final platform in const ['wy', 'kg'])
+        searchPlatformArtists(platform, query)
+            .then((items) {
+              succeeded++;
+              return items;
+            })
+            .catchError((_) => <OnlineArtist>[]),
     ]);
+    throwIfAggregateAllFailed(succeeded, '歌手搜索没完成，请稍后再试');
     final seen = <String>{};
     return [
       for (final r in results)
@@ -778,20 +839,33 @@ class OnlineService {
   }) async {
     final builtin = builtinPlatformOf(sheet.sourceId);
     if (builtin != null) {
-      final songs = await platformPlaylistSongs(builtin, sheet.onlineId);
-      return OnlinePage(items: songs, isEnd: true);
+      final result = await platformPlaylistSongs(builtin, sheet.onlineId);
+      return OnlinePage(
+        items: result.items,
+        isEnd: true,
+        complete: result.complete,
+      );
     }
     final meta = _metaOf(sheet.sourceId);
     final raw = await _call(sheet.sourceId, 'getMusicSheetInfo', [
       sheet.raw,
       page,
     ]);
-    if (raw is! Map) return const OnlinePage(items: [], isEnd: true);
+    if (raw is! Map) {
+      return const OnlinePage(items: [], isEnd: true, complete: false);
+    }
     return OnlinePage(
       items: _songs(raw['musicList'], meta),
       isEnd: raw['isEnd'] == true,
+      complete: raw['isEnd'] == true,
     );
   }
+
+  /// 加入/同步用：循环拉完所有页，不只取第一页就
+  /// 报完成。后页失败保留已拉部分并标不完整。
+  static Future<({List<OnlineSong> items, bool complete})> sheetSongsAll(
+    OnlinePlaylist sheet,
+  ) => collectPagedSongs((page) => sheetSongs(sheet, page: page));
 
   /// 排行榜详情歌曲。
   static Future<OnlinePage<OnlineSong>> topListSongs(
@@ -800,18 +874,25 @@ class OnlineService {
   }) async {
     final builtin = builtinPlatformOf(topList.sourceId);
     if (builtin != null) {
-      final songs = await platformPlaylistSongs(builtin, topList.onlineId);
-      return OnlinePage(items: songs, isEnd: true);
+      final result = await platformPlaylistSongs(builtin, topList.onlineId);
+      return OnlinePage(
+        items: result.items,
+        isEnd: true,
+        complete: result.complete,
+      );
     }
     final meta = _metaOf(topList.sourceId);
     final raw = await _call(topList.sourceId, 'getTopListDetail', [
       topList.raw,
       page,
     ]);
-    if (raw is! Map) return const OnlinePage(items: [], isEnd: true);
+    if (raw is! Map) {
+      return const OnlinePage(items: [], isEnd: true, complete: false);
+    }
     return OnlinePage(
       items: _songs(raw['musicList'], meta),
       isEnd: raw['isEnd'] == true,
+      complete: raw['isEnd'] == true,
     );
   }
 
@@ -1170,9 +1251,13 @@ class OnlineService {
               () => _health.recordFail(
                 meta.id,
                 lxPlatform,
-                e.error is OnlineException
-                    ? (e.error! as OnlineException).message
-                    : e.error?.toString(),
+                e.error == null
+                    ? null
+                    : cleanPluginErrorForDisplay(
+                        e.error is OnlineException
+                            ? (e.error! as OnlineException).message
+                            : '${e.error}',
+                      ),
               ),
             );
           }
@@ -1255,7 +1340,7 @@ class OnlineService {
         }
       }
     } catch (e) {
-      AppLog.warn('cover cache clear failed', e);
+      AppLog.error('cover cache clear failed', e);
     }
   }
 
@@ -1537,7 +1622,9 @@ class OnlineService {
   /// 内置平台歌单接口并存——有匹配插件先走插件，
   /// 插件失败/无匹配插件时走内置平台接口；
   /// 纯落雪源也能导入（播放再走落雪解析）。
-  static Future<({LinkPlatform platform, List<OnlineSong> songs})>
+  static Future<
+    ({LinkPlatform platform, List<OnlineSong> songs, bool complete})
+  >
   importSheetByLink(String text) async {
     final detected = detectLinkPlatform(text);
     if (detected == null) {
@@ -1551,7 +1638,7 @@ class OnlineService {
       LinkPlatform.migu => 'mg',
     };
     final playlistId = extractPlatformPlaylistId(platformKey, detected.url);
-    Future<List<OnlineSong>> viaBuiltin() async {
+    Future<({List<OnlineSong> items, bool complete})> viaBuiltin() async {
       if (playlistId == null) {
         throw OnlineException(
           '没从链接里识别出${detected.platform.label}歌单，'
@@ -1570,7 +1657,12 @@ class OnlineService {
     // 无匹配插件：直接走内置平台接口。
     if (matched.isEmpty) {
       try {
-        return (platform: detected.platform, songs: await viaBuiltin());
+        final result = await viaBuiltin();
+        return (
+          platform: detected.platform,
+          songs: result.items,
+          complete: result.complete,
+        );
       } on OnlineException {
         if (candidates.isEmpty) rethrow;
         // 内置失败再逐个试支持导入的插件兜底。
@@ -1581,7 +1673,11 @@ class OnlineService {
             ]);
             final songs = _songs(raw, meta);
             if (songs.isNotEmpty) {
-              return (platform: detected.platform, songs: songs);
+              return (
+                platform: detected.platform,
+                songs: songs,
+                complete: true,
+              );
             }
           } on OnlineException {
             continue;
@@ -1597,7 +1693,7 @@ class OnlineService {
         final raw = await _call(meta.id, 'importMusicSheet', [detected.url]);
         final songs = _songs(raw, meta);
         if (songs.isNotEmpty) {
-          return (platform: detected.platform, songs: songs);
+          return (platform: detected.platform, songs: songs, complete: true);
         }
         lastError = OnlineException('音源「${meta.platform}」没有解析出歌曲');
       } on OnlineException catch (e) {
@@ -1605,7 +1701,12 @@ class OnlineService {
       }
     }
     try {
-      return (platform: detected.platform, songs: await viaBuiltin());
+      final result = await viaBuiltin();
+      return (
+        platform: detected.platform,
+        songs: result.items,
+        complete: result.complete,
+      );
     } on OnlineException {
       throw lastError ?? const OnlineException('歌单链接解析失败');
     }

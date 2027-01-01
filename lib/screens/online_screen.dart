@@ -64,6 +64,10 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   static final _browseError = <String, String>{};
   bool _browseLoading = false;
   int _browseSeq = 0;
+
+  /// 全停用时递增：作废在途浏览请求的结果，
+  /// 不让停用后回来的数据进缓存冒充可用。
+  int _browseGeneration = 0;
   bool _platformTouched = false;
   final _joiningKeys = <String>{};
   final _syncingKeys = <String>{};
@@ -78,7 +82,10 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   Timer? _searchDebounce;
   static String _query = '';
   bool _searching = false;
-  static String? _searchError;
+
+  /// 三类搜索各自的失败文案（0 歌曲/1 歌手/2 歌单）：
+  /// 全失败与没有结果分开显示，不互相冒充。
+  static List<String?> _searchErrors = [null, null, null];
   static List<AggregatedSong> _aggSongs = const [];
   static List<OnlinePlaylist> _aggSheets = const [];
   static List<OnlineArtist> _aggArtists = const [];
@@ -144,6 +151,16 @@ class OnlineHomePageState extends State<OnlineHomePage> {
 
   void _sourcesChanged() {
     if (!mounted) return;
+    if (OnlineService.hasAnySource && OnlineService.enabledSources.isEmpty) {
+      // 全部停用：关搜索、作废在途浏览，不再发
+      // 在线请求；音源标签仍可就地重新启用。
+      _browseGeneration++;
+      _browseSeq++;
+      _browseLoading = false;
+      if (_searchOpen) _closeSearch();
+      setState(() {});
+      return;
+    }
     if (!OnlineService.hasAnySource) {
       _hotCache.clear();
       _sheetCache.clear();
@@ -159,12 +176,17 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       return;
     }
     setState(() {});
+    // 重新启用后补加载当前标签（全停用期间没发过请求）。
+    _loadBrowse();
   }
 
   String get _cacheKey => '$_platform:$_tab';
 
   Future<void> _loadBrowse({bool force = false}) async {
     if (_tab == 4) return;
+    // 无启用源不发浏览请求，界面出「去启用」空状态。
+    if (OnlineService.enabledSources.isEmpty) return;
+    final generation = _browseGeneration;
     // 捕获本次平台/标签/键：迟到结果只写自己那份缓存，
     // 切走后不污染新平台，也不清新请求的加载态。
     final platform = _platform;
@@ -185,26 +207,44 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       _browseError.remove(key);
     });
     try {
+      // 空结果不进缓存：平台风控/接口异常常返回空
+      // 列表冒充成功，缓存了整会话都是死路。空状态
+      // 给重试，下次进页也会自动再拉。
       switch (tab) {
         case 0:
-          _hotCache[platform] = await OnlineService.browseHotSongs(platform);
+          final songs = await OnlineService.browseHotSongs(platform);
+          if (generation == _browseGeneration && songs.isNotEmpty) {
+            _hotCache[platform] = songs;
+          } else if (songs.isEmpty) {
+            _hotCache.remove(platform);
+          }
         case 1:
-          _sheetCache[platform] = await OnlineService.browseRecommendPlaylists(
-            platform,
-          );
+          final sheets = await OnlineService.browseRecommendPlaylists(platform);
+          if (generation == _browseGeneration && sheets.isNotEmpty) {
+            _sheetCache[platform] = sheets;
+          } else if (sheets.isEmpty) {
+            _sheetCache.remove(platform);
+          }
         case 2:
-          _artistCache[platform] = await OnlineService.browseHotArtists(
-            platform,
-          );
+          final artists = await OnlineService.browseHotArtists(platform);
+          if (generation == _browseGeneration && artists.isNotEmpty) {
+            _artistCache[platform] = artists;
+          } else if (artists.isEmpty) {
+            _artistCache.remove(platform);
+          }
         case 3:
           // 单榜失败只降级该榜（空分区），另一榜照常展示；
           // 降级的空榜不进缓存，下次进排行页自动重试。
           final pair = await OnlineService.browseRankPair(platform);
-          if (pair.$1.isNotEmpty) _rankCache['$platform:hot'] = pair.$1;
-          if (pair.$2.isNotEmpty) _rankCache['$platform:new'] = pair.$2;
+          if (generation == _browseGeneration) {
+            if (pair.$1.isNotEmpty) _rankCache['$platform:hot'] = pair.$1;
+            if (pair.$2.isNotEmpty) _rankCache['$platform:new'] = pair.$2;
+          }
       }
     } catch (e) {
-      _browseError[key] = e is OnlineException ? e.message : '加载失败';
+      if (generation == _browseGeneration) {
+        _browseError[key] = e is OnlineException ? e.message : '加载失败';
+      }
     }
     if (mounted && seq == _browseSeq) {
       setState(() => _browseLoading = false);
@@ -231,6 +271,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   /// 面板 260ms 淡入、搜索框贴键盘升起、收回先收键盘下沉
   /// 再卸载，浮钮同步淡出。
   void _openSearch() {
+    if (OnlineService.enabledSources.isEmpty) return;
     _searchCloseTimer?.cancel();
     widget.onSearchOpenChanged?.call(true);
     setState(() {
@@ -278,7 +319,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         _aggSongs = const [];
         _aggSheets = const [];
         _aggArtists = const [];
-        _searchError = null;
+        _searchErrors = [null, null, null];
         _resultQuery = '';
       });
     });
@@ -298,7 +339,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         _aggSongs = const [];
         _aggSheets = const [];
         _aggArtists = const [];
-        _searchError = null;
+        _searchErrors = [null, null, null];
         _resultQuery = '';
       });
       return;
@@ -311,42 +352,41 @@ class OnlineHomePageState extends State<OnlineHomePage> {
 
   /// 一次聚合搜歌曲/歌手/歌单三类（与曲库一次出全部
   /// 标签命中数同逻辑），切标签不重发请求。单类失败
-  /// 不拖垮其余类；三类全空才报搜索失败。
+  /// 不拖垮其余类；每类全失败与没有结果分开报。
   Future<void> _runSearch(String query) async {
+    if (OnlineService.enabledSources.isEmpty) return;
     final seq = ++_searchSeq;
     setState(() {
       _searching = true;
-      _searchError = null;
+      _searchErrors = [null, null, null];
     });
-    OnlineException? songError;
-    final songsFuture = OnlineService.searchAggregated(query).catchError((
-      Object e,
-    ) {
-      if (e is OnlineException) songError = e;
-      return <AggregatedSong>[];
-    });
+    // 三类各自记成败：全失败显示失败+重试，至少一
+    // 平台成功返回空才显示没有结果，不互相冒充。
+    final errors = <String?>[null, null, null];
+    String errorText(Object e, String fallback) =>
+        e is OnlineException ? e.message : fallback;
     final results = await Future.wait<Object>([
-      songsFuture,
-      OnlineService.searchAggregatedArtists(
-        query,
-      ).catchError((_) => <OnlineArtist>[]),
-      OnlineService.searchAggregatedPlaylists(
-        query,
-      ).catchError((_) => <OnlinePlaylist>[]),
+      OnlineService.searchAggregated(query).catchError((Object e) {
+        errors[0] = errorText(e, '歌曲搜索没完成，请稍后再试');
+        return <AggregatedSong>[];
+      }),
+      OnlineService.searchAggregatedArtists(query).catchError((Object e) {
+        errors[1] = errorText(e, '歌手搜索没完成，请稍后再试');
+        return <OnlineArtist>[];
+      }),
+      OnlineService.searchAggregatedPlaylists(query).catchError((Object e) {
+        errors[2] = errorText(e, '歌单搜索没完成，请稍后再试');
+        return <OnlinePlaylist>[];
+      }),
     ]);
     if (!mounted || seq != _searchSeq || _query != query) return;
     setState(() {
       _aggSongs = results[0] as List<AggregatedSong>;
       _aggArtists = results[1] as List<OnlineArtist>;
       _aggSheets = results[2] as List<OnlinePlaylist>;
+      _searchErrors = errors;
       _resultQuery = query;
       _searching = false;
-      if (_aggSongs.isEmpty &&
-          _aggArtists.isEmpty &&
-          _aggSheets.isEmpty &&
-          songError != null) {
-        _searchError = songError!.message;
-      }
     });
   }
 
@@ -446,17 +486,28 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     await prefs.setString('online_joined_sheets', jsonEncode(_joined));
   }
 
+  /// 已加入记录对应的主页歌单是否还活着：歌单被删
+  /// 后记录还在，但不能再当「已加入」挡住重新加入。
+  bool _joinedAlive(String joinKey) {
+    final info = _joined[joinKey];
+    return info != null &&
+        PlaylistService.byId(info['playlistId'] ?? '') != null;
+  }
+
   /// 在线歌单加入主页歌单列表：变普通歌单，点播走音源解析。
+  /// 已加入但主页歌单已删的，允许重新加入覆盖旧记录。
   Future<void> _joinSheet(OnlinePlaylist sheet) async {
     final joinKey = _sheetKey(sheet);
-    if (_joined.containsKey(joinKey)) {
+    if (_joinedAlive(joinKey)) {
       qSnack(context, '已在主页歌单列表');
       return;
     }
     if (!_joiningKeys.add(joinKey)) return;
+    final previous = _joined[joinKey];
     String? createdId;
     try {
-      final songs = (await OnlineService.sheetSongs(sheet)).items;
+      final pulled = await OnlineService.sheetSongsAll(sheet);
+      final songs = pulled.items;
       if (songs.isEmpty) throw const OnlineException('歌单没有歌曲');
       // 歌单封面一并落盘：歌单自身封面优先，缺失借首曲封面。
       final coverUrl =
@@ -492,11 +543,21 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       await _saveJoined();
       if (mounted) {
         setState(() {});
-        qSnack(context, '已加入主页歌单「${sheet.title}」');
+        qSnack(
+          context,
+          pulled.complete
+              ? '已加入主页歌单「${sheet.title}」，共 $added 首'
+              : '已加入主页歌单「${sheet.title}」，只拉到前 ${songs.length} 首，后面的没拉完，已加入 $added 首',
+        );
       }
     } catch (e) {
-      // 中途失败回滚刚建的歌单与已加入记录，不留孤儿。
-      _joined.remove(joinKey);
+      // 中途失败回滚刚建的歌单；旧的已删记录恢复，
+      // 还能重试重新加入，不被一次失败抹掉。
+      if (previous != null) {
+        _joined[joinKey] = previous;
+      } else {
+        _joined.remove(joinKey);
+      }
       if (createdId != null) {
         try {
           await PlaylistService.delete(createdId);
@@ -516,7 +577,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     if (!_syncingKeys.add(syncKey)) return;
     try {
       if (PlaylistService.byId(syncKey) == null) {
-        if (mounted) qSnack(context, '主页歌单已删除，可移除这条记录');
+        if (mounted) qSnack(context, '主页歌单已删除，可重新加入');
         return;
       }
       final sheet = OnlinePlaylist(
@@ -526,10 +587,27 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         title: info['title'] ?? '',
         artworkUrl: info['artworkUrl'],
       );
-      final songs = (await OnlineService.sheetSongs(sheet)).items;
-      final added = await PlaylistService.addSongs(info['playlistId']!, [
-        for (final s in songs) s.toSongFile(),
-      ]);
+      final pulled = await OnlineService.sheetSongsAll(sheet);
+      final songs = pulled.items;
+      if (songs.isEmpty) {
+        throw const OnlineException('同步没拉到歌曲，请稍后再试');
+      }
+      final files = [for (final s in songs) s.toSongFile()];
+      final existing = {
+        for (final e
+            in PlaylistService.byId(info['playlistId']!)?.entries ??
+                const <PlaylistEntry>[])
+          e.path,
+      };
+      final freshCount = files
+          .map((f) => f.path)
+          .toSet()
+          .difference(existing)
+          .length;
+      final added = await PlaylistService.addSongs(info['playlistId']!, files);
+      if (freshCount > 0 && added <= 0) {
+        throw const OnlineException('同步保存失败，请稍后再试');
+      }
       // 同步时自愈补封面：已记录封面优先，缺失借首曲封面。
       final coverUrl =
           (info['artworkUrl'] != null && info['artworkUrl']!.isNotEmpty)
@@ -544,12 +622,27 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         await PlaylistService.setArtworkUrl(info['playlistId']!, coverUrl);
         if (info['artworkUrl'] != coverUrl) {
           info['artworkUrl'] = coverUrl;
-          await _saveJoined();
+          try {
+            await _saveJoined();
+          } catch (_) {
+            // 封面记录没存上不影响已同步的歌曲，
+            // 下次同步会再补，不把成功报成失败。
+          }
         }
       } else {
         await PlaylistService.healArtworkUrl(info['playlistId']!);
       }
-      if (mounted) qSnack(context, added > 0 ? '同步新增 $added 首' : '已是最新');
+      if (mounted) {
+        qSnack(
+          context,
+          !pulled.complete
+              ? '只拉到前 ${songs.length} 首，后面的没拉完'
+                    '${added > 0 ? '，已同步新增 $added 首' : ''}'
+              : added > 0
+              ? '同步新增 $added 首'
+              : '已是最新',
+        );
+      }
     } catch (e) {
       if (mounted) {
         qSnack(context, e is OnlineException ? e.message : '同步失败');
@@ -560,11 +653,15 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   }
 
   Future<void> _removeJoined(String key) async {
+    final previous = _joined[key];
     setState(() => _joined.remove(key));
     try {
       await _saveJoined();
     } catch (_) {
-      if (mounted) qSnack(context, '移除记录保存失败');
+      if (previous != null && mounted) {
+        setState(() => _joined[key] = previous);
+      }
+      if (mounted) qSnack(context, '移除记录保存失败，记录仍保留');
     }
   }
 
@@ -665,7 +762,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
                       ),
                     ],
                   ),
-                  if (_tab < 3)
+                  if (_tab < 3 && hasEnabled)
                     Positioned(
                       right: 48,
                       bottom: _dockInset + 12,
@@ -716,7 +813,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
             // 顶部悬浮玻璃标签（歌曲/歌手/歌单），列表只在
             // 标签下方滚动裁切，底部搜索框同组件同公式，
             // 外壳底栏同步下沉只露播放行。
-            if (_searchOpen) _searchPanel(t),
+            if (_searchOpen && hasEnabled) _searchPanel(t),
           ],
         ),
       ),
@@ -795,7 +892,12 @@ class OnlineHomePageState extends State<OnlineHomePage> {
 
   Widget _songList(QTokens t, String title, List<OnlineSong> songs) {
     if (songs.isEmpty) {
-      return const QEmpty('暂时没有歌曲', icon: QIcons.music);
+      return QEmpty(
+        '暂时没有歌曲',
+        icon: QIcons.music,
+        actionLabel: '重试',
+        onAction: () => _loadBrowse(force: true),
+      );
     }
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
@@ -849,17 +951,26 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     BuildContext anchorContext,
     OnlinePlaylist sheet,
   ) async {
-    final joined = _joined.containsKey(_sheetKey(sheet));
+    final joinKey = _sheetKey(sheet);
+    final joined = _joinedAlive(joinKey);
+    final deadRecord = !joined && _joined.containsKey(joinKey);
     final action = await qShowMenu<String>(
       anchorContext,
       items: [
         const QMenuItem('open', '打开歌单'),
-        QMenuItem('join', joined ? '已加入主页歌单' : '加入主页歌单'),
+        QMenuItem(
+          'join',
+          joined
+              ? '已加入主页歌单'
+              : deadRecord
+              ? '重新加入主页歌单'
+              : '加入主页歌单',
+        ),
       ],
     );
     if (!mounted) return;
     if (action == 'open') _openSheet(sheet);
-    if (action == 'join' && !joined) _joinSheet(sheet);
+    if (action == 'join') _joinSheet(sheet);
   }
 
   Widget _sheetList(
@@ -872,7 +983,13 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       children: [
         QSection(title),
         if (sheets.isEmpty)
-          const QEmpty('暂时没有推荐歌单', icon: QIcons.playlist, compact: true)
+          QEmpty(
+            '暂时没有推荐歌单',
+            icon: QIcons.playlist,
+            compact: true,
+            actionLabel: '重试',
+            onAction: () => _loadBrowse(force: true),
+          )
         else
           QCard(
             child: Column(children: [for (final s in sheets) _sheetRow(t, s)]),
@@ -908,11 +1025,31 @@ class OnlineHomePageState extends State<OnlineHomePage> {
                                 compact: true,
                                 onTap: () => _syncJoined(info),
                               )
-                            : QButton(
-                                label: '移除',
-                                secondary: true,
-                                compact: true,
-                                onTap: () => _removeJoined(entry.key),
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  QButton(
+                                    label: '重新加入',
+                                    secondary: true,
+                                    compact: true,
+                                    onTap: () => _joinSheet(
+                                      OnlinePlaylist(
+                                        sourceId: info['sourceId'] ?? '',
+                                        sourceName: '',
+                                        onlineId: info['onlineId'] ?? '',
+                                        title: info['title'] ?? '',
+                                        artworkUrl: info['artworkUrl'],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  QButton(
+                                    label: '移除',
+                                    secondary: true,
+                                    compact: true,
+                                    onTap: () => _removeJoined(entry.key),
+                                  ),
+                                ],
                               ),
                       );
                     },
@@ -932,7 +1069,12 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     String highlight = '',
   }) {
     if (artists.isEmpty) {
-      return const QEmpty('暂时没有歌手', icon: QIcons.artist);
+      return QEmpty(
+        '暂时没有歌手',
+        icon: QIcons.artist,
+        actionLabel: '重试',
+        onAction: () => _loadBrowse(force: true),
+      );
     }
     return ListView(
       padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
@@ -1144,12 +1286,18 @@ class OnlineHomePageState extends State<OnlineHomePage> {
           ),
         ];
       }
-      if (_searchError != null) {
+      final tabError = _searchErrors[_searchTab];
+      final tabEmpty = switch (_searchTab) {
+        1 => _aggArtists.isEmpty,
+        2 => _aggSheets.isEmpty,
+        _ => _aggSongs.isEmpty,
+      };
+      if (tabError != null && tabEmpty) {
         return [
           SizedBox(
             height: MediaQuery.sizeOf(context).height * 0.35,
             child: QEmpty(
-              _searchError!,
+              tabError,
               icon: QIcons.warning,
               actionLabel: '重试',
               onAction: () => _runSearch(query),
@@ -1494,6 +1642,7 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
   int _page = 1;
   String? _error;
   String? _loadMoreError;
+  bool _complete = true;
   int _loadSeq = 0;
 
   @override
@@ -1527,6 +1676,7 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
       setState(() {
         _songs = page == 1 ? result.items : [..._songs, ...result.items];
         _isEnd = result.isEnd;
+        _complete = result.complete;
         _page = page;
         _loading = false;
         _loadingMore = false;
@@ -1633,7 +1783,12 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
                 ),
                 const SizedBox(height: 14),
                 if (_songs.isEmpty)
-                  const QEmpty('这个歌单暂时没有歌曲', icon: QIcons.music)
+                  QEmpty(
+                    '这个歌单暂时没有歌曲',
+                    icon: QIcons.music,
+                    actionLabel: '重试',
+                    onAction: () => _load(page: 1),
+                  )
                 else
                   QCard(
                     child: Column(
@@ -1644,7 +1799,16 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
                             rank: widget.isTopList ? i + 1 : null,
                             onTap: () => _play(i),
                           ),
-                        if (_loadMoreError != null)
+                        if (!_complete && _isEnd)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: QButton(
+                              label: '只拉到前 ${_songs.length} 首，后面的没拉完，点此重试',
+                              secondary: true,
+                              onTap: () => _load(page: 1),
+                            ),
+                          )
+                        else if (_loadMoreError != null)
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: QButton(
@@ -1691,6 +1855,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
   bool _parsing = false;
   bool _saving = false;
   String? _error;
+  bool _complete = true;
   List<OnlineSong> _songs = const [];
   List<SongFile?> _localMatches = const [];
 
@@ -1720,6 +1885,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
       );
       setState(() {
         _songs = result.songs;
+        _complete = result.complete;
         _localMatches = matches;
         _parsing = false;
         if (_nameController.text.trim().isEmpty) {
@@ -1749,12 +1915,17 @@ class _LinkImportPageState extends State<LinkImportPage> {
           _localMatches[i] ?? _songs[i].toSongFile(),
       ];
       final added = await PlaylistService.addSongs(playlist.id, files);
-      if (!mounted) return;
-      if (added == 0 && files.isNotEmpty) {
-        qSnack(context, '保存失败，未保存，请重试');
-        return;
+      if (added <= 0) {
+        await PlaylistService.delete(playlist.id);
+        throw const OnlineException('保存失败，请稍后再试');
       }
-      qSnack(context, '已保存到歌单「${playlist.name}」，共 $added 首');
+      if (!mounted) return;
+      qSnack(
+        context,
+        _complete
+            ? '已保存到歌单「${playlist.name}」，共 $added 首'
+            : '已保存到歌单「${playlist.name}」，共 $added 首，只拉到一部分，后面的没拉完',
+      );
       Navigator.pop(context);
     } catch (e) {
       if (mounted) {
@@ -1820,7 +1991,8 @@ class _LinkImportPageState extends State<LinkImportPage> {
                 children: [
                   QSection(
                     '预览 · ${_songs.length} 首'
-                    '${localCount > 0 ? ' · 本地已有 $localCount 首' : ''}',
+                    '${localCount > 0 ? ' · 本地已有 $localCount 首' : ''}'
+                    '${_complete ? '' : ' · 只拉到一部分，后面的没拉完'}',
                   ),
                   TextField(
                     controller: _nameController,
@@ -1889,16 +2061,12 @@ class SourceSettingsPage extends StatelessWidget {
                 const QSection('导入'),
                 ValueListenableBuilder<List<OnlineSourceMeta>>(
                   valueListenable: OnlineService.sourcesNotifier,
-                  builder: (context, sources, _) => QRow(
-                    leading: const QIconTile(QIcons.download),
-                    title: '导入音源插件',
+                  builder: (context, sources, _) => _ImportPluginRow(
                     subtitle: sources.isEmpty
                         ? '选择插件文件（.js），导入后边栏出现「在线」，管理在在线页「音源」标签'
                         : '已导入 ${sources.length} 个（启用 '
                               '${sources.where((m) => m.enabled).length} 个），'
                               '管理在在线页「音源」标签',
-                    trailing: const QChevron(),
-                    onTap: () => importSourcePlugin(context),
                   ),
                 ),
               ],
@@ -1915,8 +2083,6 @@ class SourceSettingsPage extends StatelessWidget {
 /// 不内置、不推荐、不托管任何具体音源插件。
 class SourceManageBody extends StatelessWidget {
   const SourceManageBody({super.key});
-
-  Future<void> _import(BuildContext context) => importSourcePlugin(context);
 
   Future<void> _editVariables(
     BuildContext context,
@@ -1963,10 +2129,12 @@ class SourceManageBody extends StatelessWidget {
         ),
       );
       if (ok == true) {
-        await OnlineService.setUserVariableValues(meta.id, {
+        final saved = await OnlineService.setUserVariableValues(meta.id, {
           for (final e in controllers.entries) e.key: e.value.text.trim(),
         });
-        if (context.mounted) qSnack(context, '已保存');
+        if (context.mounted) {
+          qSnack(context, saved ? '已保存' : '插件设置保存失败，刚才的修改未保存');
+        }
       }
     } catch (_) {
       if (context.mounted) qSnack(context, '插件设置保存失败');
@@ -1985,8 +2153,15 @@ class SourceManageBody extends StatelessWidget {
     return ValueListenableBuilder<List<OnlineSourceMeta>>(
       valueListenable: OnlineService.sourcesNotifier,
       builder: (context, sources, _) {
+        // 底部留一体底栏高度（与在线列表同公式），
+        // 插件多时最后的导入行不被底栏压住点不到。
+        final dockInset =
+            MediaQuery.paddingOf(context).bottom +
+            QTokens.dockCardHeightPlaying +
+            QTokens.dockBottomMargin +
+            14;
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          padding: EdgeInsets.fromLTRB(16, 8, 16, dockInset),
           children: [
             QCard(
               child: Column(
@@ -2027,13 +2202,7 @@ class SourceManageBody extends StatelessWidget {
                       icon: QIcons.sourcePlugin,
                       compact: true,
                     ),
-                    QRow(
-                      leading: const QIconTile(QIcons.download),
-                      title: '导入音源插件',
-                      subtitle: '选择插件文件（.js），可多选批量导入',
-                      trailing: const QChevron(),
-                      onTap: () => _import(context),
-                    ),
+                    const _ImportPluginRow(subtitle: '选择插件文件（.js），可多选批量导入'),
                   ] else ...[
                     // 全停用仍渲染列表：提示条在上，行尾开关
                     // 就地重新启用，不留死路。
@@ -2063,11 +2232,16 @@ class SourceManageBody extends StatelessWidget {
                                     index,
                                     animation,
                                   ),
-                              onReorderItem: (oldIndex, newIndex) =>
-                                  OnlineService.reorderSource(
-                                    oldIndex,
-                                    newIndex,
-                                  ),
+                              onReorderItem: (oldIndex, newIndex) async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final ok = await OnlineService.reorderSource(
+                                  oldIndex,
+                                  newIndex,
+                                );
+                                if (!ok) {
+                                  qSnackMessenger(messenger, '顺序调整保存失败，已恢复原顺序');
+                                }
+                              },
                               itemBuilder: (context, si) {
                                 final meta = sources[si];
                                 // 无手柄：长按行任意位置拖动排序。
@@ -2124,11 +2298,21 @@ class SourceManageBody extends StatelessWidget {
                                           ),
                                         QSwitch(
                                           value: meta.enabled,
-                                          onChanged: (v) =>
-                                              OnlineService.setEnabled(
-                                                meta.id,
-                                                v,
-                                              ),
+                                          onChanged: (v) async {
+                                            final messenger =
+                                                ScaffoldMessenger.of(context);
+                                            final ok =
+                                                await OnlineService.setEnabled(
+                                                  meta.id,
+                                                  v,
+                                                );
+                                            if (!ok) {
+                                              qSnackMessenger(
+                                                messenger,
+                                                '启用状态保存失败，已恢复原状态',
+                                              );
+                                            }
+                                          },
                                         ),
                                         IconButton(
                                           icon: const Icon(
@@ -2147,9 +2331,18 @@ class SourceManageBody extends StatelessWidget {
                                               danger: true,
                                             );
                                             if (ok) {
-                                              await OnlineService.deleteSource(
-                                                meta.id,
-                                              );
+                                              final messenger =
+                                                  ScaffoldMessenger.of(context);
+                                              final deleted =
+                                                  await OnlineService.deleteSource(
+                                                    meta.id,
+                                                  );
+                                              if (!deleted) {
+                                                qSnackMessenger(
+                                                  messenger,
+                                                  '删除失败，插件仍保留',
+                                                );
+                                              }
                                             }
                                           },
                                         ),
@@ -2173,12 +2366,8 @@ class SourceManageBody extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const QSection('导入'),
-                  QRow(
-                    leading: const QIconTile(QIcons.download),
-                    title: '导入音源插件',
+                  const _ImportPluginRow(
                     subtitle: '可多选插件文件（.js）批量导入，导入后可在边栏进入「在线」',
-                    trailing: const QChevron(),
-                    onTap: () => _import(context),
                   ),
                 ],
               ),
@@ -2257,7 +2446,7 @@ class _SourceDetailPage extends StatelessWidget {
                             subtitle: health.lastFailAtMs <= 0
                                 ? '无记录'
                                 : '${_timeText(health.lastFailAtMs)}'
-                                      '${health.lastError.isEmpty ? '' : '\n${health.lastError}'}',
+                                      '${health.lastError.isEmpty ? '' : '\n${cleanPluginErrorForDisplay(health.lastError)}'}',
                           ),
                           if (updateLog != null)
                             QRow(title: '有更新', subtitle: updateLog),
@@ -2317,71 +2506,132 @@ class _SourceDetailPage extends StatelessWidget {
   }
 }
 
-/// 导入音源插件（设置与在线页共用同一入口逻辑）。
-Future<void> importSourcePlugin(BuildContext context) async {
-  final result = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: ['js'],
-    allowMultiple: true,
-  );
-  final paths = [
-    for (final f in result?.files ?? const <PlatformFile>[])
-      if (f.path != null) f.path!,
-  ];
-  if (paths.isEmpty || !context.mounted) return;
-  final ok = await qConfirm(
-    context,
-    title: '导入音源插件',
-    content:
-        '音源插件是 JavaScript 代码，运行时可以联网请求数据。'
-        '清聆会把它放在受限环境里运行（不能访问你的文件与曲库），'
-        '但仍请只导入你信任来源的插件。',
-    confirm: '导入',
-  );
-  if (!ok || !context.mounted) return;
-  final outcomes = await OnlineService.importPluginFiles(
-    paths,
-    // 同名插件替换前逐个确认（新增确认流程，走现有
-    // QDialog，不动菜单样式行为）；取消只跳过该文件。
-    confirmReplace: (existing, incoming) async {
-      if (!context.mounted) return false;
-      final replace = await showDialog<bool>(
-        context: context,
-        builder: (c) => QDialog(
-          title: const Text('替换现有插件'),
-          content: Text(
-            '已导入同名插件「${existing.platform}」'
-            '${existing.version.isEmpty ? '' : ' v${existing.version}'}，'
-            '新文件为${incoming.version.isEmpty ? '未标注版本' : ' v${incoming.version}'}。'
-            '\n替换后保留现有启用状态与插件设置，旧文件会被删除。',
-          ),
-          actions: [
-            QButton(
-              label: '不替换',
-              secondary: true,
-              onTap: () => Navigator.pop(c, false),
-            ),
-            QButton(label: '替换', onTap: () => Navigator.pop(c, true)),
-          ],
-        ),
-      );
-      return replace ?? false;
-    },
-  );
-  if (!context.mounted) return;
-  final summary = summarizePluginImports(outcomes);
-  if (outcomes.length == 1 && outcomes.single.skipped) {
-    qSnack(context, '已取消替换，现有插件保持不变');
-  } else if (outcomes.length == 1 && outcomes.single.ok) {
-    final o = outcomes.single;
-    qSnack(
-      context,
-      o.replaced
-          ? '音源插件「${o.importedName}」${o.replacedText}'
-          : '已导入音源插件「${o.importedName}」',
+/// 插件导入进度（跨页面共享）：导入中各入口行显示
+/// 进度并禁用，防重入；离页后结果走根 Navigator /
+/// ScaffoldMessenger，不依赖当前页 context。
+final _pluginImportProgress = ValueNotifier<String?>(null);
+bool _pluginImporting = false;
+
+/// 导入入口行：忙碌时显示进度文案并禁用点按。
+class _ImportPluginRow extends StatelessWidget {
+  const _ImportPluginRow({required this.subtitle});
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: _pluginImportProgress,
+      builder: (context, progress, _) => QRow(
+        leading: const QIconTile(QIcons.download),
+        title: '导入音源插件',
+        subtitle: progress ?? subtitle,
+        trailing: progress == null
+            ? const QChevron()
+            : const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+        onTap: progress == null ? () => importSourcePlugin(context) : null,
+      ),
     );
-  } else {
-    await qConfirm(context, title: '导入结果', content: summary, confirm: '知道了');
+  }
+}
+
+/// 导入音源插件（设置与在线页共用同一入口逻辑）。
+/// 全程防重入；探针/批量导入期间入口行显示进度；
+/// 用户中途离页，替换确认与结果汇总仍经根
+/// Navigator / ScaffoldMessenger 送达，不丢结果、
+/// 不把替换确认误当取消。
+Future<void> importSourcePlugin(BuildContext context) async {
+  if (_pluginImporting) {
+    qSnack(context, '正在导入音源插件，请等这次完成');
+    return;
+  }
+  _pluginImporting = true;
+  final messenger = ScaffoldMessenger.of(context);
+  final rootContext = Navigator.of(context, rootNavigator: true).context;
+  try {
+    _pluginImportProgress.value = '正在选择插件文件…';
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['js'],
+      allowMultiple: true,
+    );
+    final paths = [
+      for (final f in result?.files ?? const <PlatformFile>[])
+        if (f.path != null) f.path!,
+    ];
+    if (paths.isEmpty || !rootContext.mounted) return;
+    final ok = await qConfirm(
+      rootContext,
+      title: '导入音源插件',
+      content:
+          '音源插件是 JavaScript 代码，运行时可以联网请求数据。'
+          '清聆会把它放在受限环境里运行（不能访问你的文件与曲库），'
+          '但仍请只导入你信任来源的插件。',
+      confirm: '导入',
+    );
+    if (!ok) return;
+    _pluginImportProgress.value = '正在导入 ${paths.length} 个插件…';
+    final outcomes = await OnlineService.importPluginFiles(
+      paths,
+      onProgress: (index, total, fileName) {
+        _pluginImportProgress.value = '正在导入第 ${index + 1}/$total 个：$fileName';
+      },
+      // 同名插件替换前逐个确认（走根 Navigator，
+      // 离开当前页也能确认，不被当成取消）。
+      confirmReplace: (existing, incoming) async {
+        if (!rootContext.mounted) return false;
+        final replace = await showDialog<bool>(
+          context: rootContext,
+          builder: (c) => QDialog(
+            title: const Text('替换现有插件'),
+            content: Text(
+              '已导入同名插件「${existing.platform}」'
+              '${existing.version.isEmpty ? '' : ' v${existing.version}'}，'
+              '新文件为${incoming.version.isEmpty ? '未标注版本' : ' v${incoming.version}'}。'
+              '\n替换后保留现有启用状态与插件设置，旧文件会被删除。',
+            ),
+            actions: [
+              QButton(
+                label: '不替换',
+                secondary: true,
+                onTap: () => Navigator.pop(c, false),
+              ),
+              QButton(label: '替换', onTap: () => Navigator.pop(c, true)),
+            ],
+          ),
+        );
+        return replace ?? false;
+      },
+    );
+    final summary = summarizePluginImports(outcomes);
+    if (outcomes.length == 1 && outcomes.single.skipped) {
+      qSnackMessenger(messenger, '已取消替换，现有插件保持不变');
+    } else if (outcomes.length == 1 && outcomes.single.ok) {
+      final o = outcomes.single;
+      qSnackMessenger(
+        messenger,
+        o.replaced
+            ? '音源插件「${o.importedName}」${o.replacedText}'
+            : '已导入音源插件「${o.importedName}」',
+      );
+    } else if (rootContext.mounted) {
+      await qConfirm(
+        rootContext,
+        title: '导入结果',
+        content: summary,
+        confirm: '知道了',
+      );
+    } else {
+      qSnackMessenger(messenger, summary);
+    }
+  } catch (_) {
+    qSnackMessenger(messenger, '导入没完成，请稍后再试');
+  } finally {
+    _pluginImportProgress.value = null;
+    _pluginImporting = false;
   }
 }
 

@@ -586,9 +586,133 @@ String formatPlayCount(num count) {
 
 /// 分页结果（搜索/歌单详情/排行榜详情共用形状）。
 class OnlinePage<T> {
-  const OnlinePage({required this.items, required this.isEnd});
+  const OnlinePage({
+    required this.items,
+    required this.isEnd,
+    this.complete = true,
+  });
   final List<T> items;
   final bool isEnd;
+
+  /// 这批是否确认拉全：内置歌单后页失败保留已拉
+  /// 部分时 isEnd=true（界面不再分页）但 complete
+  /// 为 false，界面明示只拉到一部分，不报拉完。
+  final bool complete;
+}
+
+/// 插件原话分类成人话（#34）：原话可含堆栈、链接、令牌与
+/// 英文技术词，绝不直显；只按关键词归类，归不了类用调用方
+/// 给的中性 [fallback]。原话由调用方记日志（写入层脱敏）。
+String pluginFailureText(String raw, String fallback) {
+  final s = raw.toLowerCase();
+  bool has(List<String> keys) => keys.any(s.contains);
+  if (has(['timeout', 'timed out', '超时'])) {
+    return '音源响应超时，请稍后再试';
+  }
+  if (has(['429', 'rate limit', 'too many', '请求太频繁', '频繁'])) {
+    return '请求太频繁，请稍后再试';
+  }
+  if (has([
+    '401',
+    '403',
+    'unauthorized',
+    'forbidden',
+    '未授权',
+    '无权限',
+    '登录',
+    'signature',
+    '签名',
+  ])) {
+    return '音源拒绝了请求，可能需要更新音源或填写插件设置';
+  }
+  if (has(['404', 'not found', '不存在', '下架', '无版权', '版权'])) {
+    return '音源没有找到相关内容，可能已下架';
+  }
+  if (RegExp(r'\b5\d\d\b').hasMatch(s) ||
+      has(['server error', '服务器错误', '服务不可用', '后端'])) {
+    return '音源服务暂时不可用，请稍后再试';
+  }
+  if (has([
+    'socket',
+    'connection',
+    'network',
+    'dns',
+    'econn',
+    'fetch failed',
+    'failed to fetch',
+    '网络',
+    '连接失败',
+    '连接被',
+    '无法连接',
+  ])) {
+    return '网络连接失败，请检查网络或代理后重试';
+  }
+  if (has(['not supported', 'unsupported', '不支持'])) {
+    return '这个音源不支持该操作';
+  }
+  if (has([
+    'syntaxerror',
+    'referenceerror',
+    'typeerror',
+    'is not defined',
+    'is not a function',
+    'cannot read',
+    'undefined',
+    'json',
+    'parse',
+    '格式',
+    '脚本',
+  ])) {
+    return '音源脚本出错，可能已失效，请更新或换一个音源';
+  }
+  return fallback;
+}
+
+/// 健康页展示清洗（#34）：旧版本存下的最近失败原因可能是
+/// 插件原话，展示前再过一道——带链接/令牌/堆栈/技术词或
+/// 过长的，一律换分类人话；本就是人话的限长保留。
+String cleanPluginErrorForDisplay(String raw) {
+  final s = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (s.isEmpty) return '';
+  final lower = s.toLowerCase();
+  const humanPrefixes = [
+    '音源',
+    '落雪源',
+    '插件',
+    '请求太频繁',
+    '网络连接失败',
+    '这个音源',
+    '同步',
+    '加入',
+    '歌单',
+    '解析失败',
+    '播放地址',
+  ];
+  final dirty =
+      !humanPrefixes.any(s.startsWith) ||
+      s.length > 80 ||
+      lower.contains('http://') ||
+      lower.contains('https://') ||
+      RegExp(r'\b[0-9a-f]{24,}\b').hasMatch(lower) ||
+      const [
+        'token',
+        'cookie',
+        'authorization',
+        'bearer',
+        'inited',
+        'musicurl',
+        'zlib',
+        'runtime',
+        'exception',
+        'stack',
+        '宿主',
+        '运行时',
+        'request 处理',
+      ].any(lower.contains);
+  if (dirty) {
+    return pluginFailureText(s, '音源调用失败，详情见诊断导出');
+  }
+  return s;
 }
 
 /// 在线调用失败（插件抛错/超时/不支持）：message 给界面直显，

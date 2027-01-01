@@ -71,7 +71,7 @@ class PluginIsolateRuntime {
       } else {
         spawnFailed = true;
         if (!handshake.isCompleted) {
-          handshake.completeError(OnlineException('运行时启动失败：$why'));
+          handshake.completeError(const OnlineException('音源启动失败，请重试'));
         }
       }
     }
@@ -95,7 +95,7 @@ class PluginIsolateRuntime {
         const Duration(seconds: 10),
       );
       if (spawnFailed) {
-        throw const OnlineException('运行时启动失败');
+        throw const OnlineException('音源启动失败，请重试');
       }
       runtime = PluginIsolateRuntime._withSub(
         isolate,
@@ -207,14 +207,14 @@ class PluginIsolateRuntime {
       return;
     }
     if (queue.length >= maxQueue) {
-      throw const OnlineException('宿主请求排队过多，已拒绝');
+      throw const OnlineException('音源请求排队过多，已拒绝');
     }
     final waiter = _SlotWaiter();
     register?.call(waiter);
     queue.add(waiter);
     waiter.timer = Timer(_hostQueueTimeout, () {
       if (queue.remove(waiter) && !waiter.completer.isCompleted) {
-        waiter.completer.completeError(const OnlineException('宿主请求排队超时'));
+        waiter.completer.completeError(const OnlineException('音源请求排队超时'));
       }
     });
     try {
@@ -307,7 +307,7 @@ class PluginIsolateRuntime {
   }) async {
     if (_dead) throw const OnlineException('音源已停止，请重试');
     if (_pending.length >= 16) {
-      throw const OnlineException('运行时命令排队过多，已拒绝');
+      throw const OnlineException('音源调用排队过多，已拒绝');
     }
     final id = _nextId++;
     final completer = Completer<({bool isError, String result})>();
@@ -334,7 +334,7 @@ class PluginIsolateRuntime {
         // 正式调用撞上已终止运行时。迟到回复无处投递，
         // 摘掉 pending 即可；真卡死由正式调用超时硬终止。
         _pending.remove(id);
-        AppLog.warn('online plugin wait abandoned on timeout type=$type');
+        AppLog.info('online plugin wait abandoned on timeout type=$type');
         rethrow;
       }
       // 同步死循环硬终止：kill 整个插件 isolate，

@@ -124,7 +124,7 @@ class PluginHost {
           }
         }
       default:
-        throw OnlineException('不支持的 zlib 操作：$op');
+        throw const OnlineException('音源请求了不支持的操作');
     }
   }
 
@@ -210,13 +210,29 @@ class PluginHost {
     AppLog.info('online direct $kind host=$host');
   }
 
+  /// 宿主代发超时钳制：插件自带 timeout 下限 15 秒
+  /// （脚本常按 10 秒写、首次解析更慢），上限 60 秒
+  /// 防挂死；内置可信调用传 [allowShortTimeout] 时
+  /// 允许更短（封面补齐的总时限剩余），不被下限架空。
+  /// 该参数只由本体代码传，插件请求里写什么都不算数。
+  static int clampHostTimeoutMs(
+    int? requestedMs, {
+    bool allowShortTimeout = false,
+  }) => (requestedMs ?? 15000).clamp(allowShortTimeout ? 1 : 15000, 60000);
+
   static Future<Map<String, dynamic>> hostHttp(
     Map<String, dynamic> req, {
     String pluginLabel = 'unknown',
     Future<void>? cancelSignal,
+    bool allowShortTimeout = false,
   }) async {
     try {
-      return await _hostHttp(req, pluginLabel, cancelSignal);
+      return await _hostHttp(
+        req,
+        pluginLabel,
+        cancelSignal,
+        allowShortTimeout: allowShortTimeout,
+      );
     } catch (e) {
       final host = Uri.tryParse(req['url'] as String? ?? '')?.host ?? '';
       AppLog.warn('online http failed plugin=$pluginLabel host=$host', e);
@@ -227,8 +243,9 @@ class PluginHost {
   static Future<Map<String, dynamic>> _hostHttp(
     Map<String, dynamic> req,
     String pluginLabel,
-    Future<void>? cancelSignal,
-  ) async {
+    Future<void>? cancelSignal, {
+    bool allowShortTimeout = false,
+  }) async {
     var cancelled = false;
     HttpClientRequest? inFlight;
     cancelSignal?.then((_) {
@@ -262,11 +279,9 @@ class PluginHost {
       throw const OnlineException('音源请求地址不正确');
     }
     if (uri.userInfo.isNotEmpty) uri = uri.replace(userInfo: '');
-    // 脚本自带 timeout 常按 10s 写，落雪源首次解析的
-    // 单请求可能更慢：下限抬到 15s、上限 60s 防挂死。
-    final timeoutMs = ((req['timeout'] as num?)?.toInt() ?? 15000).clamp(
-      15000,
-      60000,
+    final timeoutMs = clampHostTimeoutMs(
+      (req['timeout'] as num?)?.toInt(),
+      allowShortTimeout: allowShortTimeout,
     );
     final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
     List<int>? bodyBytes;

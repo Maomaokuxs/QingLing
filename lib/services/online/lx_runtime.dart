@@ -98,7 +98,7 @@ class LxRuntime {
         asciiEscapeJs(_loadScript(code, info)),
       );
       if (load.isError) {
-        throw OnlineException('落雪源加载失败：${_shortError(load.result)}');
+        throw _pluginError('落雪源加载失败，请确认选的是有效的落雪源脚本', load.result);
       }
       // 代理环境下脚本初始化联网可能慢过 8 秒，放宽到 20 秒；
       // 等待超时不杀运行时，探针结束统一 dispose。
@@ -108,7 +108,7 @@ class LxRuntime {
         killOnTimeout: false,
       );
       if (result.isError) {
-        throw OnlineException('落雪源初始化失败：${_shortError(result.result)}');
+        throw _pluginError('落雪源初始化失败，无法导入', result.result);
       }
       if (result.result.length > 8 * 1024 * 1024) {
         throw const OnlineException('音源返回数据过大，已拒绝');
@@ -117,10 +117,10 @@ class LxRuntime {
       if (decoded is! Map) throw const OnlineException('落雪源格式不正确');
       final map = Map<String, dynamic>.from(decoded);
       if (map['inited'] == null) {
-        throw const OnlineException('落雪源未完成初始化（没有发送 inited），无法导入');
+        throw const OnlineException('落雪源未完成初始化，无法导入，请确认脚本完整');
       }
       if (map['hasRequestHandler'] != true) {
-        throw const OnlineException('落雪源没有注册 request 处理，无法导入');
+        throw const OnlineException('落雪源不支持播放解析，无法导入');
       }
       final inited = map['inited'];
       final initedMap = inited is Map
@@ -140,9 +140,10 @@ class LxRuntime {
     }
   }
 
-  static String _shortError(String raw) {
-    final s = raw.trim();
-    return s.length > 160 ? '${s.substring(0, 160)}…' : s;
+  /// 插件原话只进日志（写入层脱敏限长），界面只看分类人话。
+  static OnlineException _pluginError(String fallback, String raw) {
+    AppLog.warn('lx plugin raw error', raw);
+    return OnlineException(pluginFailureText(raw, fallback));
   }
 
   static String _loadScript(String code, LxScriptInfo info) {
@@ -188,9 +189,7 @@ class LxRuntime {
         );
         if (load.isError) {
           runtime.dispose();
-          throw OnlineException(
-            '落雪源「${meta.platform}」加载失败：${_shortError(load.result)}',
-          );
+          throw _pluginError('落雪源「${meta.platform}」加载失败，请稍后再试', load.result);
         }
         if (_disposed) {
           runtime.dispose();
@@ -337,9 +336,7 @@ class LxRuntime {
         timeout: callTimeout,
       );
       if (result.isError) {
-        throw OnlineException(
-          '落雪源「${meta.platform}」调用失败：${_shortError(result.result)}',
-        );
+        throw _pluginError('落雪源「${meta.platform}」解析失败，请稍后再试', result.result);
       }
       if (result.result.length > 8 * 1024 * 1024) {
         throw const OnlineException('音源返回数据过大，已拒绝');
@@ -347,9 +344,10 @@ class LxRuntime {
       final decoded = jsonDecode(result.result);
       if (decoded is Map && decoded['ok'] == true) return decoded['data'];
       final error = decoded is Map ? '${decoded['error'] ?? ''}' : '';
-      throw OnlineException(
-        error.isEmpty ? '落雪源「${meta.platform}」解析失败' : error,
-      );
+      if (error.isEmpty) {
+        throw OnlineException('落雪源「${meta.platform}」解析失败，请稍后再试');
+      }
+      throw _pluginError('落雪源「${meta.platform}」解析失败，请稍后再试', error);
     } on TimeoutException {
       AppLog.warn('lx plugin timeout platform=${meta.platform} $source');
       _runtime?.dispose();

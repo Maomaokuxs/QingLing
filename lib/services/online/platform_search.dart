@@ -231,6 +231,16 @@ OnlineSong _song({
 OnlineException _fail(String platform, String what) =>
     OnlineException('${builtinPlatformLabel(platform)}$what失败，平台接口可能已失效或网络不通');
 
+/// 分页歌单是否拉到末页：本页不满一页，或 total
+/// 已知且已拉够。total 缺失（0）时满页绝不算拉完，
+/// 否则第一页满页就被误判结束、后面的歌全丢。
+bool playlistPageIsEnd({
+  required int itemCount,
+  required int pageSize,
+  required int fetched,
+  required int total,
+}) => itemCount < pageSize || (total > 0 && fetched >= total);
+
 // ---------- HTTP（宿主代发） ----------
 
 Future<Map<String, dynamic>> _request(
@@ -241,16 +251,22 @@ Future<Map<String, dynamic>> _request(
   Map<String, String>? headers,
   String? body,
   int timeoutMs = 15000,
+  bool allowShortTimeout = false,
 }) async {
   final Map<String, dynamic> resp;
   try {
-    resp = await PluginHost.hostHttp({
-      'method': method,
-      'url': url,
-      'headers': ?headers,
-      'body': ?body,
-      'timeout': timeoutMs,
-    });
+    resp = await PluginHost.hostHttp(
+      {
+        'method': method,
+        'url': url,
+        'headers': ?headers,
+        'body': ?body,
+        'timeout': timeoutMs,
+      },
+      // 内置调用可信短超时：封面补齐传总时限剩余，
+      // 不被插件路径的 15 秒下限架空。
+      allowShortTimeout: allowShortTimeout,
+    );
   } on OnlineException {
     rethrow;
   } catch (_) {
@@ -430,7 +446,7 @@ OnlineSong? _wyDetailSong(Map<String, dynamic> item) {
   );
 }
 
-Future<List<OnlineSong>> _wyPlaylist(String id) async {
+Future<({List<OnlineSong> items, bool complete})> _wyPlaylist(String id) async {
   final body = await _getJson(
     'wy',
     '歌单解析',
@@ -438,7 +454,9 @@ Future<List<OnlineSong>> _wyPlaylist(String id) async {
     headers: const {'Referer': 'https://music.163.com/'},
   );
   final parsed = parseWyPlaylist(body);
-  if (parsed.trackIds.length <= parsed.songs.length) return parsed.songs;
+  if (parsed.trackIds.length <= parsed.songs.length) {
+    return (items: parsed.songs, complete: true);
+  }
   // 大歌单 tracks 会截断：按 trackIds 顺序用歌曲详情
   // 补齐（落雪 musicDetail 同思路），上限 2000 首。
   final have = {for (final s in parsed.songs) s.onlineId: s};
@@ -464,7 +482,15 @@ Future<List<OnlineSong>> _wyPlaylist(String id) async {
       break;
     }
   }
-  return [for (final tid in parsed.trackIds.take(2000)) ?have['$tid']];
+  final items = [for (final tid in parsed.trackIds.take(2000)) ?have['$tid']];
+  // 补齐批次失败或歌单超过 2000 首上限：只拉到
+  // 一部分，明示不完整，不报拉完。
+  return (
+    items: items,
+    complete:
+        parsed.trackIds.length <= 2000 &&
+        items.length >= parsed.trackIds.length,
+  );
 }
 
 Future<({String rawLrc, String translation})> _wyLyric(String songmid) async {
@@ -648,7 +674,7 @@ List<OnlineSong> parseTxPlaylist(Map<String, dynamic> body) {
   return [for (final item in _list(cdlist['songlist'])) ?_txSong(_map(item))];
 }
 
-Future<List<OnlineSong>> _txPlaylist(String id) async {
+Future<({List<OnlineSong> items, bool complete})> _txPlaylist(String id) async {
   final body = await _getJson(
     'tx',
     '歌单解析',
@@ -661,7 +687,7 @@ Future<List<OnlineSong>> _txPlaylist(String id) async {
       'Referer': 'https://y.qq.com/n/yqq/playsquare/$id.html',
     },
   );
-  return parseTxPlaylist(body);
+  return (items: parseTxPlaylist(body), complete: true);
 }
 
 /// 歌词换行归一：字面转义与网页换行标签还原成真换行，
@@ -690,10 +716,7 @@ Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
     if (raw.isEmpty) return '';
     try {
       return normalizeLyricNewlines(
-        decodePlatformName(
-          utf8.decode(base64Decode(raw)),
-          keepNewlines: true,
-        ),
+        decodePlatformName(utf8.decode(base64Decode(raw)), keepNewlines: true),
       );
     } catch (_) {
       return '';
@@ -844,6 +867,7 @@ Future<List<OnlineSong>> fillKwCovers(
                       '&type=rid_pic&pictype=$size&size=$size'
                       '&rid=${out[i].onlineId}',
                   timeoutMs: timeout.inMilliseconds,
+                  allowShortTimeout: true,
                 );
                 text = _s(resp['dataText']);
               }
@@ -912,23 +936,47 @@ List<OnlineSong> parseKwPlaylist(Map<String, dynamic> body) {
   return songs;
 }
 
-Future<List<OnlineSong>> _kwPlaylist(String id) async {
+Future<({List<OnlineSong> items, bool complete})> _kwPlaylist(String id) async {
   final songs = <OnlineSong>[];
   // nplserver 单页上限按落雪 limit_song=1000，
   // 大歌单分页拉完（上限 5000 首防失控）。
   for (var page = 1; page <= 5; page++) {
-    final body = await _getJson(
-      'kw',
-      '歌单解析',
-      'http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id'
-          '&pn=${page - 1}&rn=1000&encode=utf8&keyset=pl2012'
-          '&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1',
-    );
-    final items = parseKwPlaylist(body);
+    final Map<String, dynamic> body;
+    final List<OnlineSong> items;
+    try {
+      body = await _getJson(
+        'kw',
+        '歌单解析',
+        'http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id'
+            '&pn=${page - 1}&rn=1000&encode=utf8&keyset=pl2012'
+            '&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1',
+      );
+      items = parseKwPlaylist(body);
+    } catch (_) {
+      // 后页失败保留已拉部分并标不完整，不整单丢弃。
+      if (songs.isEmpty) rethrow;
+      return (items: songs, complete: false);
+    }
     songs.addAll(items);
-    if (items.length < 1000 || songs.length >= _i(body['total'])) break;
+    final total = _i(body['total']);
+    if (items.isEmpty) {
+      return (
+        items: songs,
+        complete: page == 1 || total <= 0 || songs.length >= total,
+      );
+    }
+    if (playlistPageIsEnd(
+      // 按接口原始条数判满页，解析丢弃的坏条目
+      // 不让满页被误判成末页。
+      itemCount: _list(body['musiclist']).length,
+      pageSize: 1000,
+      fetched: songs.length,
+      total: total,
+    )) {
+      return (items: songs, complete: true);
+    }
   }
-  return songs;
+  return (items: songs, complete: false);
 }
 
 /// 酷我逐字歌词（lrcx）解码：TP=content 头 + zlib
@@ -1156,21 +1204,46 @@ List<OnlineSong> parseKgPlaylist(Map<String, dynamic> body) {
   return songs;
 }
 
-Future<List<OnlineSong>> _kgPlaylist(String id) async {
+Future<({List<OnlineSong> items, bool complete})> _kgPlaylist(String id) async {
   // plist 接口每页 10 首，分页拉完（上限 100 页）。
   final songs = <OnlineSong>[];
   for (var page = 1; page <= 100; page++) {
-    final body = await _getJson(
-      'kg',
-      '歌单解析',
-      'https://m.kugou.com/plist/list/$id/?json=true&page=$page',
-    );
-    final items = parseKgPlaylist(body);
-    songs.addAll(items);
+    final Map<String, dynamic> body;
+    try {
+      body = await _getJson(
+        'kg',
+        '歌单解析',
+        'https://m.kugou.com/plist/list/$id/?json=true&page=$page',
+      );
+    } catch (_) {
+      if (songs.isEmpty) rethrow;
+      return (items: songs, complete: false);
+    }
     final total = _i(_map(_map(body['list'])['list'])['total']);
-    if (items.length < 10 || songs.length >= total) break;
+    // 后页空 info：已拉部分保留。total 说还有更多
+    // 才标不完整，否则空页就是末页信号。
+    final info = _list(_map(_map(body['list'])['list'])['info']);
+    if (info.isEmpty && songs.isNotEmpty) {
+      return (items: songs, complete: total <= 0 || songs.length >= total);
+    }
+    final List<OnlineSong> items;
+    try {
+      items = parseKgPlaylist(body);
+    } catch (_) {
+      if (songs.isEmpty) rethrow;
+      return (items: songs, complete: false);
+    }
+    songs.addAll(items);
+    if (playlistPageIsEnd(
+      itemCount: info.length,
+      pageSize: 10,
+      fetched: songs.length,
+      total: total,
+    )) {
+      return (items: songs, complete: true);
+    }
   }
-  return songs;
+  return (items: songs, complete: false);
 }
 
 /// 酷狗 KRC 解码：base64 去头 4 字节 + 固定密钥异或
@@ -1447,7 +1520,7 @@ List<OnlineSong> parseMgPlaylist(Map<String, dynamic> body) {
   return songs;
 }
 
-Future<List<OnlineSong>> _mgPlaylist(String id) async {
+Future<({List<OnlineSong> items, bool complete})> _mgPlaylist(String id) async {
   const headers = {
     'User-Agent':
         'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) '
@@ -1457,19 +1530,39 @@ Future<List<OnlineSong>> _mgPlaylist(String id) async {
   };
   final songs = <OnlineSong>[];
   for (var page = 1; page <= 20; page++) {
-    final body = await _getJson(
-      'mg',
-      '歌单解析',
-      'https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0'
-          '?pageNo=$page&pageSize=100&playlistId=$id',
-      headers: headers,
-    );
-    final items = parseMgPlaylist(body);
+    final Map<String, dynamic> body;
+    final List<OnlineSong> items;
+    try {
+      body = await _getJson(
+        'mg',
+        '歌单解析',
+        'https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0'
+            '?pageNo=$page&pageSize=100&playlistId=$id',
+        headers: headers,
+      );
+      items = parseMgPlaylist(body);
+    } catch (_) {
+      if (songs.isEmpty) rethrow;
+      return (items: songs, complete: false);
+    }
     songs.addAll(items);
     final total = _i(_map(body['data'])['totalCount']);
-    if (items.length < 100 || songs.length >= total) break;
+    if (items.isEmpty) {
+      return (
+        items: songs,
+        complete: page == 1 || total <= 0 || songs.length >= total,
+      );
+    }
+    if (playlistPageIsEnd(
+      itemCount: _list(_map(body['data'])['songList']).length,
+      pageSize: 100,
+      fetched: songs.length,
+      total: total,
+    )) {
+      return (items: songs, complete: true);
+    }
   }
-  return songs;
+  return (items: songs, complete: false);
 }
 
 /// 榜单歌词回退挑候选：标识对上优先；标识对不上时
@@ -1582,12 +1675,14 @@ String? extractPlatformPlaylistId(String platform, String url) {
   };
 }
 
-/// 内置平台歌单详情（链接导入用）。
-Future<List<OnlineSong>> platformPlaylistSongs(
+/// 内置平台歌单详情（链接导入/加入/同步用）。
+/// complete=false 表示只拉到一部分（后页失败或
+/// 触上限），调用方必须明示，不能报拉完。
+Future<({List<OnlineSong> items, bool complete})> platformPlaylistSongs(
   String platform,
   String playlistId,
 ) async {
-  final songs = await switch (platform) {
+  final result = await switch (platform) {
     'wy' => _wyPlaylist(playlistId),
     'tx' => _txPlaylist(playlistId),
     'kw' => _kwPlaylist(playlistId),
@@ -1595,17 +1690,20 @@ Future<List<OnlineSong>> platformPlaylistSongs(
     // mg 歌单页是榜单聚合：rank:hot / rank:new 直达榜单歌曲。
     'mg' =>
       playlistId.startsWith('rank:')
-          ? browseRankSongsOf('mg', hot: playlistId == 'rank:hot')
+          ? browseRankSongsOf(
+              'mg',
+              hot: playlistId == 'rank:hot',
+            ).then((items) => (items: items, complete: true))
           : _mgPlaylist(playlistId),
     _ => throw OnlineException('不支持的平台：$platform'),
   };
-  if (songs.isEmpty) {
+  if (result.items.isEmpty) {
     throw OnlineException(
       '${builtinPlatformLabel(platform)}歌单没有解析出歌曲，'
       '链接可能已失效或歌单为空',
     );
   }
-  return songs;
+  return result;
 }
 
 /// 内置平台歌词：酷我/酷狗逐字，其余整行+译文。
