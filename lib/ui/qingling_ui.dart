@@ -5,6 +5,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import '../models/song_file.dart';
 import '../services/media_tags_service.dart';
@@ -1188,6 +1189,42 @@ class QCover extends StatelessWidget {
   }
 }
 
+/// 封面回填分帧器：封面异步读到后不立刻各自 setState，
+/// 统一排队、每帧最多揭示 4 个。原先整列封面同帧读完
+/// 时逐个 setState 加图片解码挤在一帧，形成回填风暴
+/// 掉帧；分帧后揭示摊到后续几帧，肉眼仍是陆续出图。
+class CoverRevealBatcher {
+  CoverRevealBatcher._();
+  static final _queue = <VoidCallback>[];
+  static bool _scheduled = false;
+  static const perFrame = 4;
+
+  /// 待揭示数量（测试观测）。
+  static int get pendingCount => _queue.length;
+
+  static void schedule(VoidCallback reveal) {
+    _queue.add(reveal);
+    if (_scheduled) return;
+    _scheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback(_flush);
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  static void _flush(Duration _) {
+    _scheduled = false;
+    var done = 0;
+    while (_queue.isNotEmpty && done < perFrame) {
+      _queue.removeAt(0)();
+      done++;
+    }
+    if (_queue.isNotEmpty) {
+      _scheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback(_flush);
+      SchedulerBinding.instance.scheduleFrame();
+    }
+  }
+}
+
 /// 带真实封面的封面组件：异步读取内嵌图，无图回退占位。
 class QSongCover extends StatefulWidget {
   const QSongCover({
@@ -1226,16 +1263,20 @@ class _QSongCoverState extends State<QSongCover> {
       _resolved = false;
       OnlineService.coverBytes(widget.song.artworkUrl)
           .then((bytes) {
-            if (!mounted || generation != _generation) return;
-            setState(() {
-              _bytes = bytes;
-              _resolved = true;
+            CoverRevealBatcher.schedule(() {
+              if (!mounted || generation != _generation) return;
+              setState(() {
+                _bytes = bytes;
+                _resolved = true;
+              });
             });
           })
           .catchError((_) {
-            if (mounted && generation == _generation) {
-              setState(() => _resolved = true);
-            }
+            CoverRevealBatcher.schedule(() {
+              if (mounted && generation == _generation) {
+                setState(() => _resolved = true);
+              }
+            });
           });
       return;
     }
@@ -1262,10 +1303,12 @@ class _QSongCoverState extends State<QSongCover> {
       maxSize: _maxSize,
       mtime: widget.song.dateModified,
     ).then((bytes) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _bytes = bytes;
-        _resolved = true;
+      CoverRevealBatcher.schedule(() {
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _bytes = bytes;
+          _resolved = true;
+        });
       });
     });
   }
@@ -1355,16 +1398,20 @@ class _QArtworkCoverState extends State<QArtworkCover> {
     _resolved = false;
     OnlineService.coverBytes(widget.artworkUrl)
         .then((bytes) {
-          if (!mounted || generation != _generation) return;
-          setState(() {
-            _bytes = bytes;
-            _resolved = true;
+          CoverRevealBatcher.schedule(() {
+            if (!mounted || generation != _generation) return;
+            setState(() {
+              _bytes = bytes;
+              _resolved = true;
+            });
           });
         })
         .catchError((_) {
-          if (mounted && generation == _generation) {
-            setState(() => _resolved = true);
-          }
+          CoverRevealBatcher.schedule(() {
+            if (mounted && generation == _generation) {
+              setState(() => _resolved = true);
+            }
+          });
         });
   }
 
