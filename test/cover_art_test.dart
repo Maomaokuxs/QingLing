@@ -188,7 +188,7 @@ void main() {
     expect(calls, 20, reason: '预建后列表行只读磁盘');
   });
 
-  test('同步命中：预建后冷启动首帧出真图/无封面直接占位不闪', () async {
+  test('同步命中只查内存：冷启动不读盘，磁盘命中走异步 load', () async {
     final dir = await Directory.systemTemp.createTemp('cover_thumbs');
     addTearDown(() => dir.delete(recursive: true));
     CoverArtService.debugDiskDir = dir;
@@ -206,22 +206,40 @@ void main() {
     await CoverArtService.load(1, '/x/has.mp3', 100, maxSize: 156, mtime: 7);
     await CoverArtService.load(2, '/x/none.mp3', 100, maxSize: 156, mtime: 7);
     CoverArtService.debugReset(); // 冷启动：内存清、磁盘留
-    final (hitHas, bytesHas) = CoverArtService.peekSync(
+    // 构建期同步命中只查内存：磁盘有图也不算命中，
+    // 不在 build 里同步读盘堵帧。
+    final (hitHas, _) = CoverArtService.peekSync(
       '/x/has.mp3',
       100,
       maxSize: 156,
       mtime: 7,
     );
-    expect(hitHas, isTrue);
-    expect(bytesHas, [9, 9]);
-    final (hitNone, bytesNone) = CoverArtService.peekSync(
+    expect(hitHas, isFalse, reason: '冷启动同步命中不读盘');
+    final (hitNone, _) = CoverArtService.peekSync(
       '/x/none.mp3',
       100,
       maxSize: 156,
       mtime: 7,
     );
-    expect(hitNone, isTrue, reason: '负缓存同步命中，直接占位不闪');
-    expect(bytesNone, isNull);
+    expect(hitNone, isFalse, reason: '负缓存同样不走同步读盘');
+    // 磁盘命中走异步 load：真图与无封面都读得到，
+    // 且回填内存后同步命中恢复。
+    expect(
+      await CoverArtService.load(1, '/x/has.mp3', 100, maxSize: 156, mtime: 7),
+      [9, 9],
+    );
+    expect(
+      await CoverArtService.load(2, '/x/none.mp3', 100, maxSize: 156, mtime: 7),
+      isNull,
+    );
+    final (hitWarm, bytesWarm) = CoverArtService.peekSync(
+      '/x/has.mp3',
+      100,
+      maxSize: 156,
+      mtime: 7,
+    );
+    expect(hitWarm, isTrue);
+    expect(bytesWarm, [9, 9]);
     final (hitMiss, _) = CoverArtService.peekSync(
       '/x/never.mp3',
       100,

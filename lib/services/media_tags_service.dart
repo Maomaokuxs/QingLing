@@ -283,9 +283,6 @@ class CoverArtService {
   /// 测试注入磁盘缓存目录；生产为 null 走 cache/cover_thumbs。
   static Directory? debugDiskDir;
 
-  /// 已解析的磁盘缓存目录：同步命中（peekSync）靠它首帧出图。
-  static Directory? _resolvedDir;
-
   static void debugReset() {
     _cache.clear();
     _inflight.clear();
@@ -293,7 +290,6 @@ class CoverArtService {
     _failAt.clear();
     _pathGenerations.clear();
     _cacheBytes = 0;
-    _resolvedDir = null;
     debugMaxConcurrent = 0;
     _prebuildGen++;
   }
@@ -333,7 +329,6 @@ class CoverArtService {
           debugDiskDir ??
           Directory('${(await CacheService.cacheDir()).path}/cover_thumbs');
       if (!await dir.exists()) await dir.create(recursive: true);
-      _resolvedDir = dir;
       return dir;
     } catch (e) {
       AppLog.warn('cover thumb dir failed', e);
@@ -470,11 +465,12 @@ class CoverArtService {
     }
   }
 
-  /// 同步命中：内存缓存或磁盘缩略图（负缓存含在内）已建好时，
-  /// 首帧直接给结果，不走 Future、不闪占位。返回 (是否命中, 字节)；
-  /// 字节为 null 且命中 = 确认无封面，可直接显示占位。
-  /// 同步读盘只读 ~10KB 缩略图且只发生在可见行构建时，
-  /// 预建完成后跳字母/滚动新行都靠它首帧出真图。
+  /// 同步命中：只查内存缓存，绝不在构建期同步读盘。
+  /// 原先磁盘缩略图也同步读（existsSync+readAsBytesSync），
+  /// 可见行同帧逐行读盘堵帧；磁盘命中改走 load 的异步
+  /// _diskRead，首帧透明占位、读到再回填（不闪占位图）。
+  /// 返回 (是否命中, 字节)；字节为 null 且命中 = 确认
+  /// 无封面，可直接显示占位。
   static (bool, Uint8List?) _peekSync(String key) {
     if (_cache.containsKey(key)) {
       final hit = _cache.remove(key);
@@ -490,32 +486,6 @@ class CoverArtService {
     }
     if (!shouldRetryCoverFail(_failAt[key], DateTime.now())) {
       return (true, null);
-    }
-    final dir = debugDiskDir ?? _resolvedDir;
-    if (dir == null) return (false, null);
-    try {
-      final name = _diskName(key);
-      final none = File('${dir.path}/$name.none');
-      if (none.existsSync()) {
-        if (!isNegativeExpired(none.lastModifiedSync(), DateTime.now())) {
-          _remember(key, null);
-          return (true, null);
-        }
-        try {
-          none.deleteSync();
-        } catch (_) {}
-        return (false, null);
-      }
-      final f = File('${dir.path}/$name.jpg');
-      if (f.existsSync()) {
-        final bytes = f.readAsBytesSync();
-        if (bytes.isNotEmpty) {
-          _remember(key, bytes);
-          return (true, bytes);
-        }
-      }
-    } catch (e) {
-      AppLog.warn('cover thumb sync read failed', e);
     }
     return (false, null);
   }

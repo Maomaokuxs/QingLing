@@ -745,60 +745,55 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
       default:
         final hot = _rankCache['$_platform:hot'] ?? const <OnlineSong>[];
         final fresh = _rankCache['$_platform:new'] ?? const <OnlineSong>[];
-        return ListView(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
-          children: [
-            const QSection('热歌榜'),
-            QCard(
-              child: Column(
-                children: [
-                  for (var i = 0; i < hot.length; i++)
-                    OnlineSongRow(
-                      song: hot[i],
-                      rank: i + 1,
-                      onTap: () => _playSongs(hot, i),
-                    ),
-                ],
+        return CustomScrollView(
+          slivers: [
+            const SliverToBoxAdapter(child: SizedBox(height: 4)),
+            _sectionSliver('热歌榜'),
+            OnlineLazyCardSliver(
+              itemCount: hot.length,
+              itemBuilder: (context, i) => OnlineSongRow(
+                song: hot[i],
+                rank: i + 1,
+                onTap: () => _playSongs(hot, i),
               ),
             ),
-            const SizedBox(height: 14),
-            const QSection('新歌榜'),
-            QCard(
-              child: Column(
-                children: [
-                  for (var i = 0; i < fresh.length; i++)
-                    OnlineSongRow(
-                      song: fresh[i],
-                      rank: i + 1,
-                      onTap: () => _playSongs(fresh, i),
-                    ),
-                ],
+            const SliverToBoxAdapter(child: SizedBox(height: 14)),
+            _sectionSliver('新歌榜'),
+            OnlineLazyCardSliver(
+              itemCount: fresh.length,
+              itemBuilder: (context, i) => OnlineSongRow(
+                song: fresh[i],
+                rank: i + 1,
+                onTap: () => _playSongs(fresh, i),
               ),
             ),
+            SliverToBoxAdapter(child: SizedBox(height: _dockInset)),
           ],
         );
     }
   }
 
+  /// 分组标题 sliver：左右 16 与卡片对齐（原 ListView
+  /// 横向内边距），标题自身内边距不变。
+  Widget _sectionSliver(String title) => SliverPadding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    sliver: SliverToBoxAdapter(child: QSection(title)),
+  );
+
   Widget _songList(QTokens t, String title, List<OnlineSong> songs) {
     if (songs.isEmpty) {
       return const QEmpty('暂时没有歌曲', icon: QIcons.music);
     }
-    return ListView(
-      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
-      children: [
-        QSection(title),
-        QCard(
-          child: Column(
-            children: [
-              for (var i = 0; i < songs.length; i++)
-                OnlineSongRow(
-                  song: songs[i],
-                  onTap: () => _playSongs(songs, i),
-                ),
-            ],
-          ),
+    return CustomScrollView(
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: 4)),
+        _sectionSliver(title),
+        OnlineLazyCardSliver(
+          itemCount: songs.length,
+          itemBuilder: (context, i) =>
+              OnlineSongRow(song: songs[i], onTap: () => _playSongs(songs, i)),
         ),
+        SliverToBoxAdapter(child: SizedBox(height: _dockInset)),
       ],
     );
   }
@@ -854,61 +849,60 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     List<OnlinePlaylist> sheets, {
     String title = '推荐歌单',
   }) {
-    return ListView(
-      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
-      children: [
-        QSection(title),
+    final joined = _joined.entries.toList();
+    return CustomScrollView(
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: 4)),
+        _sectionSliver(title),
         if (sheets.isEmpty)
-          const QEmpty('暂时没有推荐歌单', icon: QIcons.playlist, compact: true)
-        else
-          QCard(
-            child: Column(children: [for (final s in sheets) _sheetRow(t, s)]),
-          ),
-        if (_joined.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          const QSection('已加入主页'),
-          QCard(
-            child: Column(
-              children: [
-                for (final entry in _joined.entries)
-                  Builder(
-                    builder: (context) {
-                      final info = entry.value;
-                      final alive =
-                          PlaylistService.byId(info['playlistId'] ?? '') !=
-                          null;
-                      return QRow(
-                        leading: QArtworkCover(
-                          artworkUrl:
-                              PlaylistService.byId(
-                                info['playlistId'] ?? '',
-                              )?.effectiveArtworkUrl ??
-                              info['artworkUrl'],
-                          size: 44,
-                        ),
-                        title: info['title'] ?? '',
-                        subtitle: alive ? '主页歌单 · 可同步更新' : '主页歌单已删除',
-                        trailing: alive
-                            ? QButton(
-                                label: '同步',
-                                secondary: true,
-                                compact: true,
-                                onTap: () => _syncJoined(info),
-                              )
-                            : QButton(
-                                label: '移除',
-                                secondary: true,
-                                compact: true,
-                                onTap: () => _removeJoined(entry.key),
-                              ),
-                      );
-                    },
-                  ),
-              ],
+          const SliverPadding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverToBoxAdapter(
+              child: QEmpty('暂时没有推荐歌单', icon: QIcons.playlist, compact: true),
             ),
+          )
+        else
+          OnlineLazyCardSliver(
+            itemCount: sheets.length,
+            itemBuilder: (context, i) => _sheetRow(t, sheets[i]),
+          ),
+        if (joined.isNotEmpty) ...[
+          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+          _sectionSliver('已加入主页'),
+          OnlineLazyCardSliver(
+            itemCount: joined.length,
+            itemBuilder: (context, i) => _joinedRow(joined[i]),
           ),
         ],
+        SliverToBoxAdapter(child: SizedBox(height: _dockInset)),
       ],
+    );
+  }
+
+  Widget _joinedRow(MapEntry<String, Map<String, String>> entry) {
+    final info = entry.value;
+    final playlist = PlaylistService.byId(info['playlistId'] ?? '');
+    final alive = playlist != null;
+    return QRow(
+      leading: QArtworkCover(
+        artworkUrl: playlist?.effectiveArtworkUrl ?? info['artworkUrl'],
+        size: 44,
+      ),
+      title: info['title'] ?? '',
+      subtitle: alive ? '主页歌单 · 可同步更新' : '主页歌单已删除',
+      trailing: alive
+          ? QButton(
+              label: '同步',
+              secondary: true,
+              compact: true,
+              onTap: () => _syncJoined(info),
+            )
+          : QButton(
+              label: '移除',
+              secondary: true,
+              compact: true,
+              onTap: () => _removeJoined(entry.key),
+            ),
     );
   }
 
@@ -921,34 +915,33 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     if (artists.isEmpty) {
       return const QEmpty('暂时没有歌手', icon: QIcons.artist);
     }
-    return ListView(
-      padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
-      children: [
-        QSection(title),
-        QCard(
-          child: Column(
-            children: [
-              for (final a in artists)
-                QRow(
-                  leading: ClipOval(
-                    child: OnlineCover(artworkUrl: a.artworkUrl, size: 44),
-                  ),
-                  title: a.name,
-                  subtitle: [
-                    a.sourceName,
-                    if (a.songCount != null && a.songCount! > 0)
-                      '${a.songCount}首',
-                  ].join(' · '),
-                  trailing: const QChevron(),
-                  highlightQuery: highlight,
-                  onTap: () {
-                    if (highlight.isNotEmpty) _recordSearch(_query);
-                    _openArtist(a);
-                  },
-                ),
-            ],
-          ),
+    return CustomScrollView(
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: 4)),
+        _sectionSliver(title),
+        OnlineLazyCardSliver(
+          itemCount: artists.length,
+          itemBuilder: (context, i) {
+            final a = artists[i];
+            return QRow(
+              leading: ClipOval(
+                child: OnlineCover(artworkUrl: a.artworkUrl, size: 44),
+              ),
+              title: a.name,
+              subtitle: [
+                a.sourceName,
+                if (a.songCount != null && a.songCount! > 0) '${a.songCount}首',
+              ].join(' · '),
+              trailing: const QChevron(),
+              highlightQuery: highlight,
+              onTap: () {
+                if (highlight.isNotEmpty) _recordSearch(_query);
+                _openArtist(a);
+              },
+            );
+          },
         ),
+        SliverToBoxAdapter(child: SizedBox(height: _dockInset)),
       ],
     );
   }
@@ -1301,6 +1294,57 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
   }
 }
 
+/// 懒加载分组卡片（sliver）：外观与 QCard 一致（30 圆角、
+/// 卡面色、同款阴影、11 内边距、左右 16 页边距），但行走
+/// SliverList.builder 只构建可见与预取范围内的行。原先
+/// ListView+QCard+Column 同帧全量构建所有行与封面，切标签
+/// 时整表构建加封面解码挤在一帧掉帧。DecoratedSliver 的
+/// 装饰按整段滚动范围绘制，圆角与阴影只出现在卡片真首尾，
+/// 滚动中途不冒假圆角。
+class OnlineLazyCardSliver extends StatelessWidget {
+  const OnlineLazyCardSliver({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.footer,
+  });
+  final int itemCount;
+  final Widget Function(BuildContext context, int index) itemBuilder;
+
+  /// 卡片内尾部（如加载更多按钮）：作为最后一行懒构建，
+  /// 滚到底才出现，不随整表提前构建。
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = QTokens.of(context);
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      sliver: DecoratedSliver(
+        decoration: BoxDecoration(
+          color: t.card,
+          borderRadius: BorderRadius.circular(QTokens.cardRadius),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: t.dark ? 0.25 : 0.045),
+              blurRadius: 28,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        sliver: SliverPadding(
+          padding: const EdgeInsets.all(11),
+          sliver: SliverList.builder(
+            itemCount: itemCount + (footer == null ? 0 : 1),
+            itemBuilder: (context, i) =>
+                i < itemCount ? itemBuilder(context, i) : footer!,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 在线封面图：共用 QArtworkCover（下载缓存/失败重试）。
 class OnlineCover extends StatelessWidget {
   const OnlineCover({super.key, required this.artworkUrl, this.size = 54});
@@ -1570,62 +1614,69 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
               actionLabel: '重试',
               onAction: () => _load(page: 1),
             )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-              children: [
-                Row(
-                  children: [
-                    OnlineCover(artworkUrl: sheet.artworkUrl, size: 84),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            [
-                              sheet.sourceName,
-                              if (sheet.playCount != null)
-                                '${formatPlayCount(sheet.playCount!)}次播放',
-                              '${_songs.length}首',
-                            ].join(' · '),
-                            style: t.caption,
-                          ),
-                          if (sheet.description.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              sheet.description,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: t.rowSub,
-                            ),
-                          ],
-                          const SizedBox(height: 10),
-                          QButton(
-                            label: '播放全部',
-                            icon: QIcons.play,
-                            compact: true,
-                            onTap: _songs.isEmpty ? null : () => _play(0),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                if (_songs.isEmpty)
-                  const QEmpty('这个歌单暂时没有歌曲', icon: QIcons.music)
-                else
-                  QCard(
-                    child: Column(
+          : CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
                       children: [
-                        for (var i = 0; i < _songs.length; i++)
-                          OnlineSongRow(
-                            song: _songs[i],
-                            rank: widget.isTopList ? i + 1 : null,
-                            onTap: () => _play(i),
+                        OnlineCover(artworkUrl: sheet.artworkUrl, size: 84),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                [
+                                  sheet.sourceName,
+                                  if (sheet.playCount != null)
+                                    '${formatPlayCount(sheet.playCount!)}次播放',
+                                  '${_songs.length}首',
+                                ].join(' · '),
+                                style: t.caption,
+                              ),
+                              if (sheet.description.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  sheet.description,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: t.rowSub,
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              QButton(
+                                label: '播放全部',
+                                icon: QIcons.play,
+                                compact: true,
+                                onTap: _songs.isEmpty ? null : () => _play(0),
+                              ),
+                            ],
                           ),
-                        if (_loadMoreError != null)
-                          Padding(
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 14)),
+                if (_songs.isEmpty)
+                  const SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverToBoxAdapter(
+                      child: QEmpty('这个歌单暂时没有歌曲', icon: QIcons.music),
+                    ),
+                  )
+                else
+                  OnlineLazyCardSliver(
+                    itemCount: _songs.length,
+                    itemBuilder: (context, i) => OnlineSongRow(
+                      song: _songs[i],
+                      rank: widget.isTopList ? i + 1 : null,
+                      onTap: () => _play(i),
+                    ),
+                    footer: _loadMoreError != null
+                        ? Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: QButton(
                               label: '$_loadMoreError，点此重试',
@@ -1635,8 +1686,8 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
                                   : () => _load(page: _page + 1),
                             ),
                           )
-                        else if (!_isEnd)
-                          Padding(
+                        : !_isEnd
+                        ? Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: QButton(
                               label: _loadingMore ? '加载中…' : '加载更多',
@@ -1645,10 +1696,10 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
                                   ? null
                                   : () => _load(page: _page + 1),
                             ),
-                          ),
-                      ],
-                    ),
+                          )
+                        : null,
                   ),
+                const SliverToBoxAdapter(child: SizedBox(height: 16)),
               ],
             ),
     );
