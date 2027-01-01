@@ -191,19 +191,31 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (fmt == null || !mounted) return;
-    try {
-      await ExportListService.save(widget.groups);
-    } catch (_) {
-      if (mounted) qSnack(context, '清单记录保存失败（历史清单可能损坏）');
-      return;
-    }
     final content = fmt == 'm3u'
         ? ExportListService.buildM3u(widget.groups)
         : ExportListService.buildText(widget.groups);
-    await ShareService.shareText(
+    // 先分享、成功后再存记录：分享没拉起就不产生记录，
+    // 重试不会堆重复记录；同内容已有手动记录时去重复用。
+    final shared = await ShareService.shareText(
       content,
       title: fmt == 'm3u' ? '分享重复清单（M3U）' : '分享重复清单',
     );
+    if (!mounted) return;
+    if (!shared) {
+      qSnack(context, '分享未完成，未保存导出记录，可重试');
+      return;
+    }
+    try {
+      final saved = await ExportListService.saveManualOnce(widget.groups);
+      if (mounted) {
+        qSnack(
+          context,
+          saved.created ? '已分享，导出记录已保存' : '已分享，已有相同导出记录，未重复保存',
+        );
+      }
+    } catch (_) {
+      if (mounted) qSnack(context, '已分享，但导出记录保存失败（历史清单可能损坏）');
+    }
     if (mounted) _load();
   }
 
@@ -280,7 +292,7 @@ class _TrashScreenState extends State<TrashScreen> {
                     title: '导出当前清单',
                     subtitle: widget.groups.isEmpty
                         ? '暂无重复清单，请先扫描'
-                        : '${widget.groups.length} 组 · ${widget.groups.fold(0, (p, g) => p + g.songs.length)} 首，导出为文本或播放列表并分享，同时保存一条删除记录',
+                        : '${widget.groups.length} 组 · ${widget.groups.fold(0, (p, g) => p + g.songs.length)} 首，导出为文本或播放列表并分享，分享成功后保存一条手动导出记录',
                     trailing: const QChevron(),
                     onTap: _exportCurrent,
                   ),
@@ -349,11 +361,11 @@ class _TrashScreenState extends State<TrashScreen> {
                             leading: const QIconTile(QIcons.list),
                             title: _fmtTime(list.savedAt),
                             subtitle:
-                                '${list.source == 'delete'
-                                    ? '删除备份 · '
-                                    : list.source == 'delete-pending'
-                                    ? '删除待确认 · '
-                                    : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
+                                '${switch (list.source) {
+                                  'delete' => '删除备份 · ',
+                                  'delete-pending' => '删除待确认 · ',
+                                  _ => '手动导出 · ',
+                                }}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
                             trailing: QIconButton(
                               icon: QIcons.delete,
                               tooltip: '删除记录',

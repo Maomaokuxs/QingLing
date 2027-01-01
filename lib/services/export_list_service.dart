@@ -105,6 +105,34 @@ class ExportListService {
     });
   }
 
+  /// 手动导出记录保存（去重）：已有歌曲路径集合完全相同
+  /// 的手动导出记录时直接复用、不再新增，分享取消后重试
+  /// 或重复导出同一清单都不会堆重复记录。删除备份不参与
+  /// 去重（来源不同、用途不同）。返回 (记录, 是否新建)。
+  static Future<({ExportList list, bool created})> saveManualOnce(
+    List<DuplicateGroup> groups,
+  ) {
+    return DataOpQueue.run('exportList.saveManualOnce', () async {
+      final songs = groups.expand((g) => g.songs).toList();
+      final key = (songs.map((s) => s.path).toList()..sort()).join('\n');
+      final all = await _readStrict();
+      for (final e in all) {
+        if (e.source != 'manual') continue;
+        final eKey = (e.songs.map((s) => s.path).toList()..sort()).join('\n');
+        if (eKey == key) return (list: e, created: false);
+      }
+      final list = ExportList(
+        id: _newId(),
+        savedAt: DateTime.now(),
+        songs: songs,
+        source: 'manual',
+      );
+      all.insert(0, list);
+      await _write(all);
+      return (list: list, created: true);
+    });
+  }
+
   /// 删除前先行保存 pending 清单并回读验证：验证不过抛错，
   /// 调用方必须中止删除。返回的 id 供定案/取消。
   static Future<ExportList> savePendingDelete(List<SongFile> songs) async {

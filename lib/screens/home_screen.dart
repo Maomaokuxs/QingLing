@@ -621,10 +621,13 @@ class _HomeScreenState extends State<HomeScreen> {
             QButton(
               label: '导出报告',
               secondary: true,
-              onTap: () => ShareService.shareText(
-                _buildDeleteReport(deletedRecords),
-                title: '分享清理报告',
-              ),
+              onTap: () async {
+                final ok = await ShareService.shareText(
+                  _buildDeleteReport(deletedRecords),
+                  title: '分享清理报告',
+                );
+                if (!ok && c.mounted) qSnack(c, '分享未完成，可重试');
+              },
             ),
             QButton(label: '完成', onTap: () => Navigator.pop(c)),
           ],
