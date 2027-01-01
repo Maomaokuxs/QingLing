@@ -169,7 +169,9 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
         ((tab == 0 && _hotCache.containsKey(platform)) ||
             (tab == 1 && _sheetCache.containsKey(platform)) ||
             (tab == 2 && _artistCache.containsKey(platform)) ||
-            (tab == 3 && _rankCache.containsKey('$platform:hot')))) {
+            (tab == 3 &&
+                _rankCache.containsKey('$platform:hot') &&
+                _rankCache.containsKey('$platform:new')))) {
       return;
     }
     final seq = ++_browseSeq;
