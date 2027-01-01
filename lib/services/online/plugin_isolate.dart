@@ -163,7 +163,7 @@ class PluginIsolateRuntime {
   }
 
   Future<void> _acquireHostSlot() async {
-    if (_dead) throw const OnlineException('运行时已终止');
+    if (_dead) throw const OnlineException('音源已停止，请重试');
     await _acquire(
       active: () => _hostActive,
       bump: (d) => _hostActive += d,
@@ -190,7 +190,7 @@ class PluginIsolateRuntime {
     }
     if (_dead) {
       _releaseHostSlot();
-      throw const OnlineException('运行时已终止');
+      throw const OnlineException('音源已停止，请重试');
     }
   }
 
@@ -262,7 +262,7 @@ class PluginIsolateRuntime {
       return;
     }
     try {
-      if (_dead) throw const OnlineException('运行时已终止');
+      if (_dead) throw const OnlineException('音源已停止，请重试');
       final req = args is String
           ? jsonDecode(args) as Map<String, dynamic>
           : Map<String, dynamic>.from(args as Map);
@@ -305,7 +305,7 @@ class PluginIsolateRuntime {
     Duration timeout, {
     bool killOnTimeout = true,
   }) async {
-    if (_dead) throw const OnlineException('音源运行时已终止');
+    if (_dead) throw const OnlineException('音源已停止，请重试');
     if (_pending.length >= 16) {
       throw const OnlineException('运行时命令排队过多，已拒绝');
     }
@@ -369,7 +369,7 @@ class PluginIsolateRuntime {
     for (final waiter in _hostQueue) {
       waiter.timer?.cancel();
       if (!waiter.completer.isCompleted) {
-        waiter.completer.completeError(const OnlineException('运行时已终止'));
+        waiter.completer.completeError(const OnlineException('音源已停止，请重试'));
       }
     }
     _hostQueue.clear();
@@ -377,7 +377,7 @@ class PluginIsolateRuntime {
       waiter.timer?.cancel();
       _globalHostQueue.remove(waiter);
       if (!waiter.completer.isCompleted) {
-        waiter.completer.completeError(const OnlineException('运行时已终止'));
+        waiter.completer.completeError(const OnlineException('音源已停止，请重试'));
       }
     }
     _myGlobalWaiters.clear();
@@ -391,7 +391,7 @@ class PluginIsolateRuntime {
     _errorPort.close();
     for (final c in _pending.values) {
       if (!c.isCompleted) {
-        c.completeError(const OnlineException('音源运行时已终止'));
+        c.completeError(const OnlineException('音源已停止，请重试'));
       }
     }
     _pending.clear();
@@ -405,7 +405,7 @@ void _pluginIsolateMain(SendPort mainPort) {
   mainPort.send(port.sendPort);
   // 不传 memoryLimit：flutter_js_runtime 1.1.0 自带原生库
   // 没有 jsSetMemoryLimit 符号（Android/Linux 实查均缺），
-  // 传了 isolate 构造即抛错死亡、所有音源报运行时已终止。
+  // 传了 isolate 构造即抛错死亡、所有音源报音源已停止，请重试。
   // 堆上限暂无原生支持，靠超时硬终止+响应/并发上限兜底；
   // OOM 文案检测保留，待原生库补符号再启用上限。
   final runtime = QuickJsRuntime2(stackSize: 1024 * 1024)

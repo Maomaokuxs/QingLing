@@ -1312,7 +1312,7 @@ class OnlineService {
       if (!loopbackOk &&
           PluginHost.validateDirectUrl(current.toString()) == null) {
         AppLog.warn('online direct blocked $kind host=${current.host}');
-        throw const OnlineException('直链地址不正确或指向本地网络，已拦截');
+        throw const OnlineException('链接不正确或指向本地网络，已拦截');
       }
       PluginHost.logDirectUrl(kind, current.toString());
       final req = await client.getUrl(current);

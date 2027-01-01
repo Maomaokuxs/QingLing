@@ -323,7 +323,7 @@ class LxRuntime {
       runtime = await _ensureRuntime();
       await _waitInitedOnce(runtime);
       if (runtime.isDead) {
-        throw OnlineException('落雪源「${meta.platform}」运行时已终止，请重试');
+        throw OnlineException('落雪源「${meta.platform}」已停止，请重试');
       }
     }
     try {
