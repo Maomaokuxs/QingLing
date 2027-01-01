@@ -45,6 +45,10 @@ class DataDir {
   /// 单元测试按根描述注入存储的钩子；生产保持 null。
   static DataStore Function(Map<String, dynamic> desc)? testStoreForDesc;
 
+  /// 单元测试注入 prefs 写成败的钩子（value 为 null 表示删除）；
+  /// 生产保持 null 走 SharedPreferences。
+  static Future<bool> Function(String key, String? value)? testPrefWriter;
+
   static bool get isCustom => _mode == 'custom' && _uri != null;
   static String get displayPath => isCustom ? _displayPath : defaultDisplayPath;
 
@@ -155,22 +159,40 @@ class DataDir {
         final ok = await moveBetweenStores(oldStore, newStore);
         if (!ok) return false;
       }
+      // 先落盘、全部成功才切内存（#7）：写失败内存保持旧根，
+      // 已写一半的 prefs 尽力恢复旧值，内存与落盘不分叉。
       final prefs = await SharedPreferences.getInstance();
-      if (uri == null) {
-        _mode = 'default';
-        _uri = null;
-        _displayPath = defaultDisplayPath;
-        if (!await prefs.setString(_prefMode, 'default')) return false;
-        if (!await prefs.remove(_prefUri)) return false;
-        if (!await prefs.remove(_prefPath)) return false;
-      } else {
-        _mode = 'custom';
-        _uri = uri;
-        _displayPath = (path == null || path.isEmpty) ? '自定义目录' : path;
-        if (!await prefs.setString(_prefMode, 'custom')) return false;
-        if (!await prefs.setString(_prefUri, uri)) return false;
-        if (!await prefs.setString(_prefPath, _displayPath)) return false;
+      Future<bool> writePref(String key, String? value) async {
+        final hook = testPrefWriter;
+        if (hook != null) return hook(key, value);
+        return value == null
+            ? prefs.remove(key)
+            : prefs.setString(key, value);
       }
+
+      final newMode = uri == null ? 'default' : 'custom';
+      final newPath = uri == null
+          ? defaultDisplayPath
+          : (path == null || path.isEmpty)
+          ? '自定义目录'
+          : path;
+      final ok =
+          await writePref(_prefMode, newMode) &&
+          await writePref(_prefUri, uri) &&
+          await writePref(_prefPath, uri == null ? null : newPath);
+      if (!ok) {
+        await writePref(_prefMode, _mode);
+        await writePref(_prefUri, _uri);
+        await writePref(
+          _prefPath,
+          _mode == 'custom' ? _displayPath : null,
+        );
+        AppLog.error('[song_dedup] data dir switch prefs write failed');
+        return false;
+      }
+      _mode = newMode;
+      _uri = uri;
+      _displayPath = newPath;
       legacyTrashFallback = false;
       return true;
     } catch (e) {
