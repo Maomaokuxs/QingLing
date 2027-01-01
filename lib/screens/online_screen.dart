@@ -546,8 +546,8 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         qSnack(
           context,
           pulled.complete
-              ? '已加入主页歌单「${sheet.title}」，共 $added 首'
-              : '已加入主页歌单「${sheet.title}」，只拉到前 ${songs.length} 首，后面的没拉完，已加入 $added 首',
+              ? '已加入主页歌单「${sheet.title}」，共 $addedCount 首'
+              : '已加入主页歌单「${sheet.title}」，只拉到前 ${songs.length} 首，后面的没拉完，已加入 $addedCount 首',
         );
       }
     } catch (e) {

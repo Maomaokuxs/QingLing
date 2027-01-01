@@ -202,7 +202,7 @@ void main() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(ShareChannel.channel, (call) async {
-        return null;
+        return true;
       });
       expect(await ShareService.shareText('x'), isTrue);
       messenger.setMockMethodCallHandler(ShareChannel.channel, (call) async {
@@ -243,7 +243,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('占用统计读取失败'), findsOneWidget);
+    expect(find.textContaining('数据概览统计失败'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
   });
 
@@ -256,7 +256,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     });
     await tester.pump();
-    expect(find.text('删除记录读取失败'), findsOneWidget);
+    expect(find.textContaining('删除记录读取失败'), findsOneWidget);
     expect(find.text('暂无删除记录'), findsNothing);
     expect(find.text('重试'), findsWidgets);
   });

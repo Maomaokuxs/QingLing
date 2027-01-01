@@ -15,7 +15,7 @@ class ShareService {
         'shareText',
         {'text': text, 'title': title},
       );
-      return ok ?? true;
+      return ok ?? false;
     } catch (e) {
       AppLog.error('share_service error', e);
       return false;

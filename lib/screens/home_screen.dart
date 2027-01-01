@@ -653,6 +653,12 @@ class _HomeScreenState extends State<HomeScreen> {
               label: '导出报告',
               secondary: true,
               onTap: () async {
+                final messenger = ScaffoldMessenger.of(c);
+                final ok = await ShareService.shareText(
+                  '共 ${deleted.length} 个文件，预计释放 ${_fmt(freedBytes)}。'
+                  '${exportPath != null ? "清单已导出到 $exportPath。" : ""}',
+                  title: '清理报告',
+                );
                 if (!ok) qSnackMessenger(messenger, '分享没打开，请重试');
               },
             ),

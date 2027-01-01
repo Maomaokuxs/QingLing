@@ -535,7 +535,6 @@ class ScanCoordinator extends ChangeNotifier {
       const error = EmptyScanScopeError();
       lastScanError = error;
       needsRescan = true;
-      status = '未选择扫描目录';
       notifyListeners();
       onScanError?.call(error);
       return ScanOutcome.failed;

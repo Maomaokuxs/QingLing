@@ -39,8 +39,8 @@ class ScanAllResult {
 
 /// 扫描范围为空（选了「以下目录」却没选任何目录）：
 /// 入口直接拒绝，不扫成 0 首、不盖完整章。
-class EmptyScanScopeError implements Exception {
-  const EmptyScanScopeError();
+class EmptyScanScopeError extends ServiceError {
+  const EmptyScanScopeError() : super(ServiceErrorCode.scanScopeEmpty);
   @override
   String toString() => 'EmptyScanScopeError';
 }
