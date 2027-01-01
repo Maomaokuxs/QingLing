@@ -941,13 +941,14 @@ class OnlineService {
       }
       final detail = lx.error;
       final kind = classifyResolveError(detail);
-      final tried = lx.candidates > 0 ? '已试 ${lx.candidates} 个支持$label的源，' : '';
-      final suffix = detail == null || detail.isEmpty ? '' : '（$detail）';
+      // 报错只留短句：原始原因进日志与健康记录，
+      // 不拼进提示里刷屏。
+      final tried = lx.candidates > 0 ? '已试 ${lx.candidates} 个音源，' : '';
       throw OnlineException(switch (kind) {
-        ResolveFailKind.restricted => '$tried该歌曲受平台限制，暂无法播放$suffix',
-        ResolveFailKind.timeout => '$tried解析超时，网络或音源后端较慢，请稍后再试$suffix',
-        ResolveFailKind.backend => '$tried音源后端暂时不可用，请稍后再试$suffix',
-        ResolveFailKind.unknown => '$tried没能解析这首$label歌曲的播放地址，请稍后再试$suffix',
+        ResolveFailKind.restricted => '$tried该歌曲受平台限制，暂无法播放',
+        ResolveFailKind.timeout => '$tried解析超时，请稍后再试',
+        ResolveFailKind.backend => '$tried音源暂时不可用，请稍后再试',
+        ResolveFailKind.unknown => '$tried没能解析这首$label歌曲，请稍后再试',
       });
     }
     Map? raw;
