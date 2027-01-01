@@ -664,12 +664,23 @@ class TrashService {
     return {'root': DataDir.rootDesc, 'sub': sub, 'name': r.trashName};
   }
 
-  static Future<List<TrashRecord>> loadLog() =>
+  /// 后台读：日志损坏隔离副本并返回空（备份等路径用）。
+  /// 界面展示请走 [loadLogStrict]，免得把读取失败
+  /// 渲染成回收站为空。
+  static Future<List<TrashRecord>> loadLog() => _loadLog(strict: false);
+
+  /// 界面读：日志损坏抛 [TrashLogCorruptException]
+  /// （隔离副本照常留存），调用方据此显示错误态+重试，
+  /// 不冒充空回收站、也不把歌误判为无法恢复。
+  static Future<List<TrashRecord>> loadLogStrict() => _loadLog(strict: true);
+
+  static Future<List<TrashRecord>> _loadLog({required bool strict}) =>
       DataOpQueue.run('trash.loadLog', () async {
         final (:store, :sub) = await _ctx();
         final list = await _readLogStrict(store, sub);
         if (list == null) {
           await _quarantine(store, sub);
+          if (strict) throw const TrashLogCorruptException();
           return <TrashRecord>[];
         }
         final out = <TrashRecord>[];
@@ -911,4 +922,12 @@ class TrashService {
     }
     return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
+}
+
+/// 回收站日志损坏：严格读抛错，界面显示错误态，
+/// 历史记录不被覆盖、隔离副本另存。
+class TrashLogCorruptException implements Exception {
+  const TrashLogCorruptException();
+  @override
+  String toString() => 'TrashLogCorruptException';
 }

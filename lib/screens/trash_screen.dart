@@ -27,6 +27,11 @@ class _TrashScreenState extends State<TrashScreen> {
   bool loading = true;
   bool _acting = false;
 
+  // 两区各自的读取失败标记：失败显示错误态+重试，
+  // 不渲染空状态冒充真空，一区失败不拖垮另一区。
+  bool _recordsFailed = false;
+  bool _listsFailed = false;
+
   @override
   void initState() {
     super.initState();
@@ -36,14 +41,32 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _load() async {
     if (mounted) setState(() => loading = true);
     try {
-      records = await TrashService.loadLog();
-      records.sort((a, b) => b.time.compareTo(a.time));
-      lists = await ExportListService.loadAll();
+      final loaded = await TrashService.loadLogStrict();
+      loaded.sort((a, b) => b.time.compareTo(a.time));
+      records = loaded;
+      _recordsFailed = false;
     } catch (_) {
-      if (mounted) qSnack(context, '回收站记录读取失败');
-    } finally {
-      if (mounted) setState(() => loading = false);
+      records = [];
+      _recordsFailed = true;
     }
+    try {
+      lists = await ExportListService.loadAllStrict();
+      _listsFailed = false;
+    } catch (_) {
+      lists = [];
+      _listsFailed = true;
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  /// 区块读取失败态：说明+重试，与真空状态明确区分。
+  Widget _errorState(String text) {
+    return QEmpty(
+      text,
+      icon: QIcons.warning,
+      actionLabel: '重试',
+      onAction: _load,
+    );
   }
 
   Future<void> _guarded(Future<void> Function() action) async {
@@ -268,7 +291,9 @@ class _TrashScreenState extends State<TrashScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const QSection('回收站文件'),
-                      if (records.isEmpty)
+                      if (_recordsFailed)
+                        _errorState('回收站记录读取失败，文件可能还在。\n点重试重新读取。')
+                      else if (records.isEmpty)
                         const QEmpty(
                           '回收站为空',
                           icon: QIcons.box,
@@ -309,7 +334,9 @@ class _TrashScreenState extends State<TrashScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const QSection('删除记录'),
-                      if (lists.isEmpty)
+                      if (_listsFailed)
+                        _errorState('删除记录读取失败，记录可能还在。\n点重试重新读取。')
+                      else if (lists.isEmpty)
                         const QEmpty(
                           '暂无删除记录',
                           icon: QIcons.list,

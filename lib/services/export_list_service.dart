@@ -185,7 +185,9 @@ class ExportListService {
 
 
   /// 全部清单，最新在前。文件不存在返回空；损坏时隔离副本
-  /// 并返回空给界面展示，但保存路径走严格读、拒绝覆盖（D7）。
+  /// 并返回空（备份等后台路径用），保存路径走严格读、
+  /// 拒绝覆盖（D7）。界面展示请走 [loadAllStrict]，
+  /// 免得把读取失败渲染成真空状态。
   static Future<List<ExportList>> loadAll() =>
       DataOpQueue.run('exportList.loadAll', () async {
         try {
@@ -194,6 +196,11 @@ class ExportListService {
           return <ExportList>[];
         }
       });
+
+  /// 界面读：损坏抛 [ExportListCorruptException]（隔离副本
+  /// 照常留存），调用方据此显示错误态+重试，不冒充空清单。
+  static Future<List<ExportList>> loadAllStrict() =>
+      DataOpQueue.run('exportList.loadAllStrict', _readStrict);
 
   /// 严格读：损坏抛 [ExportListCorruptException] 并隔离副本，
   /// 调用方（删除流程）据此中止，绝不覆盖历史清单。
