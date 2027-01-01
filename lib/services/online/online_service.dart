@@ -635,6 +635,11 @@ class OnlineService {
     String platform, {
     required bool hot,
   }) => browseRankSongsOf(platform, hot: hot);
+
+  /// 热榜+新歌榜成对取，单榜失败只降级该榜。
+  static Future<(List<OnlineSong>, List<OnlineSong>)> browseRankPair(
+    String platform,
+  ) => rankPairOrDegrade(platform);
   static Future<List<OnlinePlaylist>> browseRecommendPlaylists(
     String platform,
   ) => browseRecommendPlaylistsOf(platform);

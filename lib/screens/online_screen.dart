@@ -190,12 +190,11 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
             platform,
           );
         case 3:
-          final results = await Future.wait([
-            OnlineService.browseRankSongs(platform, hot: true),
-            OnlineService.browseRankSongs(platform, hot: false),
-          ]);
-          _rankCache['$platform:hot'] = results[0];
-          _rankCache['$platform:new'] = results[1];
+          // 单榜失败只降级该榜（空分区），另一榜照常展示；
+          // 降级的空榜不进缓存，下次进排行页自动重试。
+          final pair = await OnlineService.browseRankPair(platform);
+          if (pair.$1.isNotEmpty) _rankCache['$platform:hot'] = pair.$1;
+          if (pair.$2.isNotEmpty) _rankCache['$platform:new'] = pair.$2;
       }
     } catch (e) {
       _browseError[key] = e is OnlineException ? e.message : '加载失败';

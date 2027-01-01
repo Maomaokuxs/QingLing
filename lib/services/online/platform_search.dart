@@ -1788,12 +1788,17 @@ Future<List<OnlineSong>> browseRankSongsOf(
 
 /// 热榜+新歌榜成对取：单榜失败降级为空、另一榜照常，
 /// 两榜都失败才抛第一个错误（不整页陪葬）。
-Future<(List<OnlineSong>, List<OnlineSong>)> _rankPairOrDegrade(
-  String platform,
-) async {
+/// [fetch] 仅供测试注入单榜结果/失败。
+Future<(List<OnlineSong>, List<OnlineSong>)> rankPairOrDegrade(
+  String platform, {
+  Future<List<OnlineSong>> Function(bool hot)? fetch,
+}) async {
   Future<(List<OnlineSong>, Object?)> one(bool hot) async {
     try {
-      return (await browseRankSongsOf(platform, hot: hot), null);
+      final songs = fetch != null
+          ? await fetch(hot)
+          : await browseRankSongsOf(platform, hot: hot);
+      return (songs, null);
     } catch (e) {
       return (<OnlineSong>[], e);
     }
@@ -1892,7 +1897,7 @@ Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
       // 无免登录推荐歌单接口：用热歌/新歌榜作可逛列表，
       // 标题与分区如实标注榜单聚合，不冒充推荐歌单。
       // 单榜失败降级只出另一榜，不整页报错；两榜都挂才抛。
-      final ranks = await _rankPairOrDegrade('mg');
+      final ranks = await rankPairOrDegrade('mg');
       return [
         if (ranks.$1.isNotEmpty)
           _sheet(
@@ -2025,7 +2030,7 @@ Future<List<OnlineArtist>> browseHotArtistsOf(String platform) async {
       ];
     case 'kw':
     case 'mg':
-      final pair = await _rankPairOrDegrade(platform);
+      final pair = await rankPairOrDegrade(platform);
       final ranks = [pair.$1, pair.$2];
       final artists = aggregateArtistsFromSongs(platform, [
         ...ranks[0],
