@@ -4368,7 +4368,17 @@ class _OrganizePage extends StatelessWidget {
               ),
               TrashRetentionRow(
                 onTap: () =>
-                    _push(context, TrashScreen(groups: coordinator.groups)),
+                    _push(
+                      context,
+                      TrashScreen(
+                        groups: coordinator.groups,
+                        onRestored: () {
+                          if (coordinator.scanning) return false;
+                          coordinator.scan().ignore();
+                          return true;
+                        },
+                      ),
+                    ),
               ),
               QRow(
                 leading: const QIconTile(QIcons.chart),

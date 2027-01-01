@@ -671,7 +671,16 @@ class _HomeScreenState extends State<HomeScreen> {
           tooltip: '回收站',
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => TrashScreen(groups: groups)),
+            MaterialPageRoute(
+              builder: (_) => TrashScreen(
+                groups: groups,
+                onRestored: () {
+                  if (coordinator.scanning) return false;
+                  coordinator.scan().ignore();
+                  return true;
+                },
+              ),
+            ),
           ),
         ),
       ],

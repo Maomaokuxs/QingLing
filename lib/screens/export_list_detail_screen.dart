@@ -43,7 +43,15 @@ ExportSongStatus songStatus(
 class ExportListDetailScreen extends StatefulWidget {
   final ExportList list;
 
-  const ExportListDetailScreen({super.key, required this.list});
+  /// 恢复成功后回填曲库（同回收站页口径）：返回是否已
+  /// 启动刷新，未启动时明示下拉刷新。
+  final bool Function()? onRestored;
+
+  const ExportListDetailScreen({
+    super.key,
+    required this.list,
+    this.onRestored,
+  });
 
   @override
   State<ExportListDetailScreen> createState() => _ExportListDetailScreenState();
@@ -130,12 +138,12 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     }
     final result = await TrashService.restoreOneDetailed(record);
     if (!mounted) return;
+    final refreshStarted = result.ok && (widget.onRestored?.call() ?? false);
     qSnack(
       context,
       result.ok
-          ? result.renamed
-                ? '原位置已有文件，已恢复为 ${result.restoredPath}'
-                : '已恢复 ${s.displayName}'
+          ? '${result.renamed ? '原位置已有文件，已恢复为 ${result.restoredPath}' : '已恢复 ${s.displayName}'}'
+                '${refreshStarted ? '，正在刷新曲库' : '，回曲库下拉刷新后可见'}'
           : '恢复失败',
     );
     if (result.ok) _load();

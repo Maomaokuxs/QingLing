@@ -13,10 +13,15 @@ import '../ui/qingling_ui.dart';
 /// 回收站：回收站文件 + 删除记录（原导出清单并入此处，
 /// 整理页不再有独立入口）。导出当前清单分享也在本页。
 class TrashScreen extends StatefulWidget {
-  const TrashScreen({super.key, this.groups = const []});
+  const TrashScreen({super.key, this.groups = const [], this.onRestored});
 
   /// 当前重复分组，用于导出当前清单分享。
   final List<DuplicateGroup> groups;
+
+  /// 恢复成功后回填曲库：调用方触发增量扫描并返回是否
+  /// 已启动刷新；未提供或返回 false 时界面明示下拉刷新，
+  /// 不让恢复的歌在曲库里无声缺席。
+  final bool Function()? onRestored;
   @override
   State<TrashScreen> createState() => _TrashScreenState();
 }
@@ -86,12 +91,12 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _restoreInner(TrashRecord r) async {
     final result = await TrashService.restoreOneDetailed(r);
     if (!mounted) return;
+    final refreshStarted = result.ok && (widget.onRestored?.call() ?? false);
     qSnack(
       context,
       result.ok
-          ? result.renamed
-                ? '原位置已有文件，已恢复为 ${result.restoredPath}'
-                : '已恢复 ${r.name}'
+          ? '${result.renamed ? '原位置已有文件，已恢复为 ${result.restoredPath}' : '已恢复 ${r.name}'}'
+                '${refreshStarted ? '，正在刷新曲库' : '，回曲库下拉刷新后可见'}'
           : '恢复失败',
     );
     if (result.ok) _load();
@@ -374,8 +379,10 @@ class _TrashScreenState extends State<TrashScreen> {
                             onTap: () => Navigator.push(
                               context,
                               QSlidePageRoute(
-                                builder: (_) =>
-                                    ExportListDetailScreen(list: list),
+                                builder: (_) => ExportListDetailScreen(
+                                  list: list,
+                                  onRestored: widget.onRestored,
+                                ),
                               ),
                             ).then((_) => _load()),
                           ),
