@@ -23,7 +23,11 @@ class PlaylistsScreen extends StatelessWidget {
     );
     if (name == null || !context.mounted) return;
     final created = await PlaylistService.create(name);
-    if (created == null || !context.mounted) return;
+    if (!context.mounted) return;
+    if (created == null) {
+      qSnack(context, '新建歌单失败，未保存，请重试');
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -42,8 +46,11 @@ class PlaylistsScreen extends StatelessWidget {
       initial: p.name,
       confirm: '保存',
     );
-    if (name == null) return;
-    await PlaylistService.rename(p.id, name);
+    if (name == null || name == p.name) return;
+    final ok = await PlaylistService.rename(p.id, name);
+    if (!ok && context.mounted) {
+      qSnack(context, '重命名失败，未保存，请重试');
+    }
   }
 
   Future<void> _delete(BuildContext context, Playlist p) async {
@@ -55,8 +62,10 @@ class PlaylistsScreen extends StatelessWidget {
       danger: true,
     );
     if (!ok) return;
-    await PlaylistService.delete(p.id);
-    if (context.mounted) qSnack(context, '已删除「${p.name}」');
+    final deleted = await PlaylistService.delete(p.id);
+    if (context.mounted) {
+      qSnack(context, deleted ? '已删除「${p.name}」' : '删除歌单失败，未保存，请重试');
+    }
   }
 
   @override
@@ -268,33 +277,49 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   }
 
   /// 条目解析结果：能播的歌曲对象（曲库优先、快照兜底）与是否失效。
-  ({SongFile? song, bool missing}) _resolve(
+  ({SongFile? song, bool missing, bool unverifiedMissing}) _resolve(
     PlaylistEntry entry,
     Map<String, SongFile> library,
   ) {
     final inLibrary = library[entry.path];
-    if (inLibrary != null) return (song: inLibrary, missing: false);
+    if (inLibrary != null) {
+      return (song: inLibrary, missing: false, unverifiedMissing: false);
+    }
     if (entry.isOnline) {
-      return (song: entry.toSongFile(), missing: false);
+      return (
+        song: entry.toSongFile(),
+        missing: false,
+        unverifiedMissing: false,
+      );
     }
     // 异步 stat（M26）：build 里不再 existsSync 卡帧；
     // 未确认前按快照可播、不判失效，确认缺失后才标失效。
     final exists = _existsCache[entry.path];
     if (exists == null) {
       _scheduleExistsCheck(entry.path);
-      return (song: entry.toSongFile(), missing: false);
+      return (
+        song: entry.toSongFile(),
+        missing: false,
+        unverifiedMissing: false,
+      );
     }
-    if (exists) return (song: entry.toSongFile(), missing: false);
+    if (exists) {
+      return (
+        song: entry.toSongFile(),
+        missing: false,
+        unverifiedMissing: false,
+      );
+    }
     // 曲库为空可能只是还没扫完，不判失效、不给清理，免得误删收藏。
-    return (
-      song: null,
-      missing: playlistEntryMissing(
-        inLibrary: false,
-        isOnline: false,
-        exists: exists,
-        libraryEmpty: library.isEmpty,
-      ),
+    final missing = playlistEntryMissing(
+      inLibrary: false,
+      isOnline: false,
+      exists: exists,
+      libraryEmpty: library.isEmpty,
     );
+    // 文件确认不在、但曲库为空未判失效：单独标记，文案只说
+    // 未扫描待确认，不再提示可清理（此时没有清理入口）。
+    return (song: null, missing: missing, unverifiedMissing: !missing);
   }
 
   Future<void> _playAll(List<SongFile> valid) async {
@@ -330,7 +355,9 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       playlist.id,
       (e) => missingPaths.contains(e.path),
     );
-    if (mounted) qSnack(context, '已清理 $removed 首失效歌曲');
+    if (mounted) {
+      qSnack(context, removed > 0 ? '已清理 $removed 首失效歌曲' : '清理失败，未保存，请重试');
+    }
   }
 
   Future<void> _rename(Playlist p) async {
@@ -340,8 +367,9 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       initial: p.name,
       confirm: '保存',
     );
-    if (name == null) return;
-    await PlaylistService.rename(p.id, name);
+    if (name == null || name == p.name) return;
+    final ok = await PlaylistService.rename(p.id, name);
+    if (!ok && mounted) qSnack(context, '重命名失败，未保存，请重试');
   }
 
   Future<void> _delete(Playlist p) async {
@@ -353,8 +381,13 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       danger: true,
     );
     if (!ok || !mounted) return;
-    await PlaylistService.delete(p.id);
-    if (mounted) Navigator.pop(context);
+    final deleted = await PlaylistService.delete(p.id);
+    if (!mounted) return;
+    if (deleted) {
+      Navigator.pop(context);
+    } else {
+      qSnack(context, '删除歌单失败，未保存，请重试');
+    }
   }
 
   @override
@@ -493,12 +526,17 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                           buildDefaultDragHandles: false,
                           padding: const EdgeInsets.fromLTRB(10, 0, 10, 32),
                           itemCount: playlist.entries.length,
-                          onReorderItem: (oldIndex, newIndex) =>
-                              PlaylistService.reorder(
-                                playlist.id,
-                                oldIndex,
-                                newIndex,
-                              ),
+                          onReorderItem: (oldIndex, newIndex) async {
+                            if (oldIndex == newIndex) return;
+                            final ok = await PlaylistService.reorder(
+                              playlist.id,
+                              oldIndex,
+                              newIndex,
+                            );
+                            if (!ok && context.mounted) {
+                              qSnack(context, '排序保存失败，已恢复原顺序');
+                            }
+                          },
                           proxyDecorator: (child, _, _) => Material(
                             color: t.card,
                             elevation: 8,
@@ -532,7 +570,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
     BuildContext context,
     Playlist playlist,
     int i,
-    ({SongFile? song, bool missing}) resolved,
+    ({SongFile? song, bool missing, bool unverifiedMissing}) resolved,
     List<SongFile> validSongs,
     QTokens t,
   ) {
@@ -554,13 +592,25 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         ),
         child: const Icon(QIcons.delete, color: Colors.white, size: 22),
       ),
-      onDismissed: (_) async {
-        await PlaylistService.removeSong(playlist.id, entry.path);
-        if (context.mounted) qSnack(context, '已从「${playlist.name}」移出');
+      // 先落盘移除再放行滑动消失；失败保留该行并提示，
+      // 不出现行已消失、重启又回来的假移除。
+      confirmDismiss: (_) async {
+        final removed = await PlaylistService.removeSong(
+          playlist.id,
+          entry.path,
+        );
+        if (context.mounted) {
+          qSnack(context, removed ? '已从「${playlist.name}」移出' : '移出失败，未保存，请重试');
+        }
+        return removed;
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
+          if (resolved.unverifiedMissing) {
+            qSnack(context, '曲库尚未扫描，扫描后才能确认这首歌是否失效');
+            return;
+          }
           if (missing || song == null) {
             qSnack(context, '这首歌文件已不存在，可清理失效歌曲');
             return;
@@ -607,6 +657,8 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                     Text(
                       missing
                           ? '已失效 · ${entry.path}'
+                          : resolved.unverifiedMissing
+                          ? '曲库未扫描，暂无法确认 · ${entry.path}'
                           : entry.subtitle.isEmpty
                           ? entry.path
                           : entry.subtitle,
@@ -618,6 +670,10 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                 ),
               ),
               if (missing) ...[const QBadge('已失效'), const SizedBox(width: 6)],
+              if (resolved.unverifiedMissing) ...[
+                const QBadge('待确认'),
+                const SizedBox(width: 6),
+              ],
               if (isCurrent && player.playing) ...[
                 const QEqBars(),
                 const SizedBox(width: 2),

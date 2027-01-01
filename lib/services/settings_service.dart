@@ -77,6 +77,10 @@ class SettingsService {
   static final ValueNotifier<bool> scanAllDirsNotifier = ValueNotifier(true);
   static final ValueNotifier<List<String>> scanDirsNotifier = ValueNotifier([]);
 
+  /// 空扫描范围判定：限定目录但一个有效目录都没选（含旧设置迁移出的空清单）。
+  static bool isEmptyScanScope(bool scanAllDirs, List<String> scanDirs) =>
+      !scanAllDirs && scanDirs.every((d) => d.trim().isEmpty);
+
   /// 扫描短音频开关：默认关闭（短于 30 秒的不扫）；打开后也扫描 30 秒以下的
   /// 短音频（游戏 BGM、片段等），扫描总数会变多。
   static final ValueNotifier<bool> includeShortSongsNotifier = ValueNotifier(

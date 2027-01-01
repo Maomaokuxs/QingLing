@@ -58,7 +58,7 @@ class DeleteService {
     for (final t in targets) {
       if (!seen.add(t.path)) continue;
       if (dataDirs.any((d) => isPathInside(t.path, d))) {
-        AppLog.warn('delete refuse path inside data dir: ${t.path}');
+        AppLog.warn('delete refuse path inside data dir');
         refused.add(t.path);
         continue;
       }
@@ -76,7 +76,7 @@ class DeleteService {
         case IdentityCheck.notRegularFile:
           // 不是备份的那份（或目录/符号链接）：拒绝删除，
           // 回收站副本保留待用户处理。
-          AppLog.warn('delete refuse identity $check: ${t.path}');
+          AppLog.warn('delete refuse identity $check');
           refused.add(t.path);
         case IdentityCheck.unknown:
           undecidable.add(t.path);

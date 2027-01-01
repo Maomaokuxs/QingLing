@@ -52,7 +52,9 @@ class QIcons {
   static const share = MingCuteFilledConst.share_2;
   static const delete = MingCuteFilledConst.delete_2;
   static const deleteSweep = MingCuteFilledConst.broom;
-  static const restore = MingCuteFilledConst.restore;
+  // 恢复：逆时针箭头。MingCute restore 字形像复制双页，
+  // 真机反馈看不懂，换 history_anticlockwise。
+  static const restore = MingCuteFilledConst.history_anticlockwise;
   static const edit = MingCuteFilledConst.edit;
   static const tag = MingCuteFilledConst.tag;
   static const more = MingCuteFilledConst.more_1;

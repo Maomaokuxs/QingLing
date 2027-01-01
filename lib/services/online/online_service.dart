@@ -133,6 +133,46 @@ String downgradeMediaUrl(String url) => url.toLowerCase().startsWith('https://')
     ? 'http://${url.substring(8)}'
     : url;
 
+/// 聚合搜索全失败判定：至少一个平台成功返回（哪怕
+/// 空列表）才算「没有结果」；全部失败抛错，不拿空
+/// 列表冒充无结果，也不猜失败原因。
+void throwIfAggregateAllFailed(int succeeded, String message) {
+  if (succeeded <= 0) throw OnlineException(message);
+}
+
+/// 循环拉完分页歌单：直到 isEnd、空页或上限。
+/// 后页失败/空页冒充未完/触顶时保留已拉部分并标
+/// complete=false，调用方明示只拉到一部分；
+/// 第一页就失败原样抛，不拿空冒充拉完。
+Future<({List<OnlineSong> items, bool complete})> collectPagedSongs(
+  Future<OnlinePage<OnlineSong>> Function(int page) fetch, {
+  int maxPages = 50,
+  int maxItems = 5000,
+}) async {
+  final items = <OnlineSong>[];
+  for (var page = 1; page <= maxPages; page++) {
+    final OnlinePage<OnlineSong> result;
+    try {
+      result = await fetch(page);
+    } catch (_) {
+      if (items.isEmpty) rethrow;
+      return (items: items, complete: false);
+    }
+    items.addAll(result.items);
+    if (result.isEnd) return (items: items, complete: result.complete);
+    if (result.items.isEmpty || items.length >= maxItems) {
+      return (items: items, complete: false);
+    }
+  }
+  return (items: items, complete: false);
+}
+
+/// 浏览缓存 TTL（#17）：10 分钟内算新鲜，过期重拉；
+/// 无时间戳（旧缓存/未记录）算过期。纯函数可测。
+const browseCacheTtl = Duration(minutes: 10);
+bool browseCacheFresh(DateTime? cachedAt, DateTime now) =>
+    cachedAt != null && now.difference(cachedAt) < browseCacheTtl;
+
 class OnlineService {
   OnlineService._();
 
@@ -228,22 +268,37 @@ class OnlineService {
     _health.pruneTo({for (final m in sources) m.id});
   }
 
-  static Future<void> saveLastPageOnline(bool online) async {
+  static Future<bool> saveLastPageOnline(bool online) async {
+    final prev = restoreOnlinePage;
     restoreOnlinePage = online;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('last_page_online', online);
+    final ok = await prefs.setBool('last_page_online', online);
+    if (!ok) {
+      restoreOnlinePage = prev;
+      AppLog.warn('online prefs write failed last_page_online');
+    }
+    return ok;
   }
 
-  static Future<void> saveBrowseTab(int tab) async {
+  static Future<bool> saveBrowseTab(int tab) async {
+    final prev = restoreBrowseTab;
     restoreBrowseTab = tab.clamp(0, 4);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('online_browse_tab', restoreBrowseTab);
+    final ok = await prefs.setInt('online_browse_tab', restoreBrowseTab);
+    if (!ok) {
+      restoreBrowseTab = prev;
+      AppLog.warn('online prefs write failed online_browse_tab');
+    }
+    return ok;
   }
 
   static void _saveHealth() {
     SharedPreferences.getInstance()
         .then((prefs) => prefs.setString(_healthKey, _health.encode()))
-        .catchError((_) => false);
+        .then((ok) {
+          if (!ok) AppLog.warn('online prefs write failed health');
+        })
+        .catchError((_) {});
   }
 
   /// 预热已启用落雪源运行时（进在线页/导入后调用）：
@@ -371,10 +426,13 @@ class OnlineService {
     List<String> paths, {
     Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
     confirmReplace,
+    void Function(int index, int total, String fileName)? onProgress,
   }) async {
     final outcomes = <PluginImportOutcome>[];
-    for (final path in paths) {
+    for (var i = 0; i < paths.length; i++) {
+      final path = paths[i];
       final fileName = path.split('/').last;
+      onProgress?.call(i, paths.length, fileName);
       try {
         final result = await importPluginFile(
           path,
@@ -417,12 +475,15 @@ class OnlineService {
     return outcomes;
   }
 
-  static Future<void> setEnabled(String id, bool enabled) async {
-    await _store.setEnabled(id, enabled);
-    if (!enabled) {
+  /// 返回是否保存成功，界面据此提示；失败已回滚，
+  /// 运行时不跟着假状态走。
+  static Future<bool> setEnabled(String id, bool enabled) async {
+    final ok = await _store.setEnabled(id, enabled);
+    if (ok && !enabled) {
       _pool.invalidate(id);
       _lxPool.invalidate(id);
     }
+    return ok;
   }
 
   /// 用户拖动调整手动顺序后的短期优先窗口：窗口内手动
@@ -443,29 +504,37 @@ class OnlineService {
 
   /// 拖动调整音源手动顺序：落盘保持，下次解析即时按
   /// 新顺序，并开启短期优先窗口。
-  static Future<void> reorderSource(int oldIndex, int newIndex) async {
-    _manualPriorityUntil = DateTime.now().add(manualPriorityWindow);
-    await _store.reorder(oldIndex, newIndex);
+  static Future<bool> reorderSource(int oldIndex, int newIndex) async {
+    final ok = await _store.reorder(oldIndex, newIndex);
+    if (ok) {
+      _manualPriorityUntil = DateTime.now().add(manualPriorityWindow);
+    }
+    return ok;
   }
 
-  static Future<void> deleteSource(String id) async {
+  static Future<bool> deleteSource(String id) async {
+    final ok = await _store.delete(id);
+    if (!ok) return false;
     _pool.invalidate(id);
     _lxPool.invalidate(id);
-    await _store.delete(id);
     // 健康记录与更新提示一并清，不留孤儿键。
     _recordHealth(() => _health.removeSource(id));
     if (updateAlerts.value.containsKey(id)) {
       updateAlerts.value = {...updateAlerts.value}..remove(id);
     }
+    return true;
   }
 
-  static Future<void> setUserVariableValues(
+  static Future<bool> setUserVariableValues(
     String id,
     Map<String, String> values,
   ) async {
-    await _store.setUserVariableValues(id, values);
-    _pool.invalidate(id);
-    _lxPool.invalidate(id);
+    final ok = await _store.setUserVariableValues(id, values);
+    if (ok) {
+      _pool.invalidate(id);
+      _lxPool.invalidate(id);
+    }
+    return ok;
   }
 
   static OnlineSourceMeta _metaOf(String sourceId) {
@@ -497,7 +566,7 @@ class OnlineService {
         () => _health.recordFail(
           meta.id,
           'library',
-          e is OnlineException ? e.message : '$e',
+          cleanPluginErrorForDisplay(e is OnlineException ? e.message : '$e'),
         ),
       );
       rethrow;
@@ -570,13 +639,19 @@ class OnlineService {
     return validBrowsePlatform(prefs.getString('online_browse_platform'));
   }
 
-  static Future<void> saveBrowsePlatform(String platform) async {
+  static Future<bool> saveBrowsePlatform(String platform) async {
+    final prev = restoreBrowsePlatform;
     restoreBrowsePlatform = validBrowsePlatform(platform);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final ok = await prefs.setString(
       'online_browse_platform',
-      validBrowsePlatform(platform),
+      restoreBrowsePlatform,
     );
+    if (!ok) {
+      restoreBrowsePlatform = prev;
+      AppLog.warn('online prefs write failed online_browse_platform');
+    }
+    return ok;
   }
 
   /// 默认音质（落盘保持）：128k/320k/flac，解析失败降档。
@@ -588,10 +663,16 @@ class OnlineService {
     return validQuality(prefs.getString('online_quality'));
   }
 
-  static Future<void> saveQuality(String quality) async {
+  static Future<bool> saveQuality(String quality) async {
+    final prev = _quality;
     _quality = validQuality(quality);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('online_quality', _quality);
+    final ok = await prefs.setString('online_quality', _quality);
+    if (!ok) {
+      _quality = prev;
+      AppLog.warn('online prefs write failed online_quality');
+    }
+    return ok;
   }
 
   static String _quality = '320k';
@@ -603,10 +684,19 @@ class OnlineService {
     return validQuality(prefs.getString('online_download_quality'));
   }
 
-  static Future<void> saveDownloadQuality(String quality) async {
+  static Future<bool> saveDownloadQuality(String quality) async {
+    final prev = _downloadQuality;
     _downloadQuality = validQuality(quality);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('online_download_quality', _downloadQuality);
+    final ok = await prefs.setString(
+      'online_download_quality',
+      _downloadQuality,
+    );
+    if (!ok) {
+      _downloadQuality = prev;
+      AppLog.warn('online prefs write failed online_download_quality');
+    }
+    return ok;
   }
 
   static String _downloadQuality = '320k';
@@ -620,19 +710,35 @@ class OnlineService {
       };
 
   /// 聚合搜索：五平台并行查、交错合并、去重，
-  /// 单平台失败不拖垮整次搜索；全失败才报错。
-  static Future<List<AggregatedSong>> searchAggregated(String query) async {
+  /// 单平台失败不拖垮整次搜索；至少一平台成功返回
+  /// 空才算没有结果，五平台全失败才报错。
+  static Future<List<AggregatedSong>> searchAggregated(String query) async =>
+      (await searchAggregatedResult(query)).items;
+
+  /// 聚合搜索带部分失败信息（#13）：部分平台失败时
+  /// failedPlatforms 非空，界面明示，不把部分失败吞成
+  /// 「没有找到」；全失败仍抛错。
+  static Future<({List<AggregatedSong> items, List<String> failedPlatforms})>
+  searchAggregatedResult(String query) async {
+    var succeeded = 0;
+    final failed = <String>[];
     final results = await Future.wait([
       for (final platform in builtinPlatformKeys)
-        searchPlatform(
-          platform,
-          query,
-        ).then((page) => page.items).catchError((_) => <OnlineSong>[]),
+        searchPlatform(platform, query)
+            .then((page) {
+              succeeded++;
+              return page.items;
+            })
+            .catchError((_) {
+              failed.add(builtinPlatformLabel(platform));
+              return <OnlineSong>[];
+            }),
     ]);
-    if (results.every((e) => e.isEmpty)) {
-      throw const OnlineException('聚合搜索没有结果，检查网络后再试');
-    }
-    return aggregateSongs(interleaveSongs(results));
+    throwIfAggregateAllFailed(succeeded, '歌曲搜索没完成，请稍后再试');
+    return (
+      items: aggregateSongs(interleaveSongs(results)),
+      failedPlatforms: failed,
+    );
   }
 
   /// 浏览（分平台）：热门/推荐/歌手/排行走内置平台接口；
@@ -656,36 +762,64 @@ class OnlineService {
   static Future<List<OnlineSong>> browseArtistSongs(OnlineArtist artist) =>
       browseArtistSongsOf(artist);
 
-  /// 聚合歌单/歌手搜索：各平台并行，失败平台跳过。
+  /// 聚合歌单/歌手搜索：只有网易/酷狗有公开接口，
+  /// 两平台并行，单平台失败跳过；至少一平台成功
+  /// 返回空才算没有结果，两平台全失败抛错，不把
+  /// 失败吞成空列表冒充无结果。
   static Future<List<OnlinePlaylist>> searchAggregatedPlaylists(
     String query,
-  ) async {
+  ) async => (await searchAggregatedPlaylistsResult(query)).items;
+
+  static Future<({List<OnlinePlaylist> items, List<String> failedPlatforms})>
+  searchAggregatedPlaylistsResult(String query) async {
+    var succeeded = 0;
+    final failed = <String>[];
     final results = await Future.wait([
-      for (final platform in builtinPlatformKeys)
-        searchPlatformPlaylists(
-          platform,
-          query,
-        ).catchError((_) => <OnlinePlaylist>[]),
+      for (final platform in const ['wy', 'kg'])
+        searchPlatformPlaylists(platform, query)
+            .then((items) {
+              succeeded++;
+              return items;
+            })
+            .catchError((_) {
+              failed.add(builtinPlatformLabel(platform));
+              return <OnlinePlaylist>[];
+            }),
     ]);
-    return [for (final r in results) ...r];
+    throwIfAggregateAllFailed(succeeded, '歌单搜索没完成，请稍后再试');
+    return (items: [for (final r in results) ...r], failedPlatforms: failed);
   }
 
   static Future<List<OnlineArtist>> searchAggregatedArtists(
     String query,
-  ) async {
+  ) async => (await searchAggregatedArtistsResult(query)).items;
+
+  static Future<({List<OnlineArtist> items, List<String> failedPlatforms})>
+  searchAggregatedArtistsResult(String query) async {
+    var succeeded = 0;
+    final failed = <String>[];
     final results = await Future.wait([
-      for (final platform in builtinPlatformKeys)
-        searchPlatformArtists(
-          platform,
-          query,
-        ).catchError((_) => <OnlineArtist>[]),
+      for (final platform in const ['wy', 'kg'])
+        searchPlatformArtists(platform, query)
+            .then((items) {
+              succeeded++;
+              return items;
+            })
+            .catchError((_) {
+              failed.add(builtinPlatformLabel(platform));
+              return <OnlineArtist>[];
+            }),
     ]);
+    throwIfAggregateAllFailed(succeeded, '歌手搜索没完成，请稍后再试');
     final seen = <String>{};
-    return [
-      for (final r in results)
-        for (final a in r)
-          if (seen.add(a.name)) a,
-    ];
+    return (
+      items: [
+        for (final r in results)
+          for (final a in r)
+            if (seen.add(a.name)) a,
+      ],
+      failedPlatforms: failed,
+    );
   }
 
   /// 某平台当前有没有可用的播放解析源（已启用落雪源
@@ -778,20 +912,33 @@ class OnlineService {
   }) async {
     final builtin = builtinPlatformOf(sheet.sourceId);
     if (builtin != null) {
-      final songs = await platformPlaylistSongs(builtin, sheet.onlineId);
-      return OnlinePage(items: songs, isEnd: true);
+      final result = await platformPlaylistSongs(builtin, sheet.onlineId);
+      return OnlinePage(
+        items: result.items,
+        isEnd: true,
+        complete: result.complete,
+      );
     }
     final meta = _metaOf(sheet.sourceId);
     final raw = await _call(sheet.sourceId, 'getMusicSheetInfo', [
       sheet.raw,
       page,
     ]);
-    if (raw is! Map) return const OnlinePage(items: [], isEnd: true);
+    if (raw is! Map) {
+      return const OnlinePage(items: [], isEnd: true, complete: false);
+    }
     return OnlinePage(
       items: _songs(raw['musicList'], meta),
       isEnd: raw['isEnd'] == true,
+      complete: raw['isEnd'] == true,
     );
   }
+
+  /// 加入/同步用：循环拉完所有页，不只取第一页就
+  /// 报完成。后页失败保留已拉部分并标不完整。
+  static Future<({List<OnlineSong> items, bool complete})> sheetSongsAll(
+    OnlinePlaylist sheet,
+  ) => collectPagedSongs((page) => sheetSongs(sheet, page: page));
 
   /// 排行榜详情歌曲。
   static Future<OnlinePage<OnlineSong>> topListSongs(
@@ -800,18 +947,25 @@ class OnlineService {
   }) async {
     final builtin = builtinPlatformOf(topList.sourceId);
     if (builtin != null) {
-      final songs = await platformPlaylistSongs(builtin, topList.onlineId);
-      return OnlinePage(items: songs, isEnd: true);
+      final result = await platformPlaylistSongs(builtin, topList.onlineId);
+      return OnlinePage(
+        items: result.items,
+        isEnd: true,
+        complete: result.complete,
+      );
     }
     final meta = _metaOf(topList.sourceId);
     final raw = await _call(topList.sourceId, 'getTopListDetail', [
       topList.raw,
       page,
     ]);
-    if (raw is! Map) return const OnlinePage(items: [], isEnd: true);
+    if (raw is! Map) {
+      return const OnlinePage(items: [], isEnd: true, complete: false);
+    }
     return OnlinePage(
       items: _songs(raw['musicList'], meta),
       isEnd: raw['isEnd'] == true,
+      complete: raw['isEnd'] == true,
     );
   }
 
@@ -881,7 +1035,9 @@ class OnlineService {
     } on RaceAllFailed catch (e) {
       final last = e.lastError;
       if (last is OnlineException) throw last;
-      throw OnlineException(last == null ? '没能解析播放地址，请稍后再试' : '$last');
+      // 插件原话不上屏（#34）：只给中性短句，原话进日志脱敏。
+      if (last != null) AppLog.warn('online resolve race failed', last);
+      throw const OnlineException('没能解析播放地址，请稍后再试');
     }
   }
 
@@ -907,6 +1063,7 @@ class OnlineService {
         song.onlineUrl = up.url;
         song.onlineUrlUpgraded = true;
       }
+      await PluginHost.precheckDirectHost(Uri.parse(song.onlineUrl!));
       PluginHost.logDirectUrl('media-cache', song.onlineUrl!);
       return (
         url: song.onlineUrl!,
@@ -931,6 +1088,7 @@ class OnlineService {
     );
     final lxUrl = lx.url;
     if (lxUrl != null) {
+      await PluginHost.precheckDirectHost(Uri.parse(lxUrl));
       if (writeCache) {
         song.onlineUrl = lxUrl;
         song.onlineHeaders = null;
@@ -999,15 +1157,14 @@ class OnlineService {
         'online resolve library failed source=$name '
         'kind=${classifyResolveError(detail).name}',
       );
-      // 与落雪解析同一分类口径：限制/超时/后端分开提示，
-      // 未知类带上插件原话（截断），方便定位是源的问题
-      // 还是网络的问题。
-      final short = detail.length > 80 ? '${detail.substring(0, 80)}…' : detail;
+      // 与落雪解析同一分类口径：限制/超时/后端分开提示；
+      // 插件原话不上屏（#34），只记日志（写入层脱敏）。
+      AppLog.warn('online resolve raw error source=$name', detail);
       throw OnlineException(switch (classifyResolveError(detail)) {
         ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
         ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
         ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
-        ResolveFailKind.unknown => '音源「$name」解析失败（$short）',
+        ResolveFailKind.unknown => '音源「$name」解析失败，请稍后再试',
       });
     }
     final rawUrl = raw['url'] as String;
@@ -1024,6 +1181,7 @@ class OnlineService {
       };
       if (headers.isEmpty) headers = null;
     }
+    await PluginHost.precheckDirectHost(Uri.parse(url));
     AppLog.info('online resolve via musicfree source=${song.sourceName ?? ''}');
     PluginHost.logDirectUrl('media', url);
     if (writeCache) {
@@ -1170,9 +1328,13 @@ class OnlineService {
               () => _health.recordFail(
                 meta.id,
                 lxPlatform,
-                e.error is OnlineException
-                    ? (e.error! as OnlineException).message
-                    : e.error?.toString(),
+                e.error == null
+                    ? null
+                    : cleanPluginErrorForDisplay(
+                        e.error is OnlineException
+                            ? (e.error! as OnlineException).message
+                            : '${e.error}',
+                      ),
               ),
             );
           }
@@ -1197,12 +1359,12 @@ class OnlineService {
         candidates: candidates.length,
       );
     } on RaceAllFailed catch (e) {
-      var message = e.lastError is OnlineException
-          ? (e.lastError! as OnlineException).message
-          : '${e.lastError ?? ''}';
-      if (message.length > 80) {
-        message = '${message.substring(0, 80)}…';
-      }
+      // 插件原话不上屏（#34）：非 OnlineException 只给中性句。
+      final message = e.lastError is OnlineException
+          ? cleanPluginErrorForDisplay(
+              (e.lastError! as OnlineException).message,
+            )
+          : (e.lastError == null ? '' : '解析失败，请稍后再试');
       return (
         url: null,
         error: message.isEmpty ? null : message,
@@ -1236,13 +1398,18 @@ class OnlineService {
     }
   }
 
+  /// 清在线缓存（#35）：任一删除失败都抛错，不吞成假成功；
+  /// 调用方据此提示清理失败。内存封面无论成败都同步清。
   static Future<void> clearCache() async {
+    Object? failure;
     try {
       final dir = await _cacheDir();
       await for (final e in dir.list()) {
         await e.delete(recursive: true);
       }
-    } catch (_) {}
+    } catch (e) {
+      failure = e;
+    }
     // 封面磁盘目录与内存/失败记录同步清（M24）
     _coverCache.clear();
     _coverCacheBytes = 0;
@@ -1255,8 +1422,10 @@ class OnlineService {
         }
       }
     } catch (e) {
-      AppLog.warn('cover cache clear failed', e);
+      AppLog.error('cover cache clear failed', e);
+      failure ??= e;
     }
+    if (failure != null) throw failure;
   }
 
   static Future<void> _trimCache() async {
@@ -1300,11 +1469,18 @@ class OnlineService {
     Map<String, String>? headers,
     String kind, {
     bool allowLoopbackForTest = false,
+    Duration timeout = const Duration(seconds: 60),
   }) async {
+    // 直链严管（#21）：每一跳过字面校验 + DNS 预检/固定连接
+    // （fake-IP 窄口径保留），跨域重定向剥凭证头，总时限封顶。
+    final deadline = DateTime.now().add(timeout);
     var current = uri;
+    var currentHeaders = headers;
     for (var hop = 0; ; hop++) {
-      // 测试放行只窄到回环地址：其余私网与非法地址
-      // 照常拦截，重定向每一跳都重查。
+      final remain = deadline.difference(DateTime.now());
+      if (remain <= Duration.zero) {
+        throw const OnlineException('直链请求超时');
+      }
       final loopbackOk =
           allowLoopbackForTest &&
           (current.scheme == 'http' || current.scheme == 'https') &&
@@ -1315,10 +1491,15 @@ class OnlineService {
         throw const OnlineException('链接不正确或指向本地网络，已拦截');
       }
       PluginHost.logDirectUrl(kind, current.toString());
-      final req = await client.getUrl(current);
+      final hopClient = loopbackOk
+          ? client
+          : await PluginHost.clientForDirect(current, remain);
+      final req = await hopClient.getUrl(current).timeout(remain);
       req.followRedirects = false;
-      headers?.forEach(req.headers.set);
-      final resp = await req.close();
+      currentHeaders?.forEach(req.headers.set);
+      final resp = await req.close().timeout(
+        deadline.difference(DateTime.now()),
+      );
       final redirect = PluginHost.nextRedirect(
         method: 'GET',
         uri: current,
@@ -1327,14 +1508,22 @@ class OnlineService {
       );
       if (redirect == null) return resp;
       try {
-        await resp.drain<void>();
+        await resp.drain<void>().timeout(deadline.difference(DateTime.now()));
       } catch (_) {}
       if (hop >= 5) {
         throw const OnlineException('直链重定向次数过多');
       }
+      currentHeaders = PluginHost.headersForRedirect(
+        currentHeaders,
+        current,
+        redirect.uri,
+      );
       current = redirect.uri;
     }
   }
+
+  /// 直链下载体积上限（#21）：单曲封顶 512MiB，超限整份拒绝。
+  static const maxDirectDownloadBytes = 512 * 1024 * 1024;
 
   static Future<int> fetchToFile(
     Uri uri,
@@ -1344,25 +1533,40 @@ class OnlineService {
     // 仅测试夹具用：本地回环服务器模拟下载，生产调用不传、
     // 直链校验照常拦截私网地址。
     bool allowLoopbackForTest = false,
+    int maxBytes = maxDirectDownloadBytes,
+    Duration timeout = const Duration(minutes: 10),
   }) async {
     final client = HttpClient();
     try {
+      final deadline = DateTime.now().add(timeout);
       final resp = await _openDirect(
         client,
         uri,
         headers,
         'download',
         allowLoopbackForTest: allowLoopbackForTest,
+        timeout: timeout,
       );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
       }
       final total = resp.contentLength;
+      if (total > maxBytes) {
+        throw const OnlineException('下载失败（文件过大）');
+      }
       var received = 0;
       final sink = file.openWrite();
       try {
-        await for (final chunk in resp) {
+        // 空闲超时 60 秒 + 总时限 + 体积上限（#21）：慢滴流
+        // 与无限流都拖不住、撑不爆。
+        await for (final chunk in resp.timeout(const Duration(seconds: 60))) {
+          if (DateTime.now().isAfter(deadline)) {
+            throw const OnlineException('下载超时');
+          }
           received += chunk.length;
+          if (received > maxBytes) {
+            throw const OnlineException('下载失败（文件过大）');
+          }
           sink.add(chunk);
           onProgress?.call(received, total);
         }
@@ -1537,7 +1741,9 @@ class OnlineService {
   /// 内置平台歌单接口并存——有匹配插件先走插件，
   /// 插件失败/无匹配插件时走内置平台接口；
   /// 纯落雪源也能导入（播放再走落雪解析）。
-  static Future<({LinkPlatform platform, List<OnlineSong> songs})>
+  static Future<
+    ({LinkPlatform platform, List<OnlineSong> songs, bool complete})
+  >
   importSheetByLink(String text) async {
     final detected = detectLinkPlatform(text);
     if (detected == null) {
@@ -1551,7 +1757,7 @@ class OnlineService {
       LinkPlatform.migu => 'mg',
     };
     final playlistId = extractPlatformPlaylistId(platformKey, detected.url);
-    Future<List<OnlineSong>> viaBuiltin() async {
+    Future<({List<OnlineSong> items, bool complete})> viaBuiltin() async {
       if (playlistId == null) {
         throw OnlineException(
           '没从链接里识别出${detected.platform.label}歌单，'
@@ -1570,7 +1776,12 @@ class OnlineService {
     // 无匹配插件：直接走内置平台接口。
     if (matched.isEmpty) {
       try {
-        return (platform: detected.platform, songs: await viaBuiltin());
+        final result = await viaBuiltin();
+        return (
+          platform: detected.platform,
+          songs: result.items,
+          complete: result.complete,
+        );
       } on OnlineException {
         if (candidates.isEmpty) rethrow;
         // 内置失败再逐个试支持导入的插件兜底。
@@ -1581,7 +1792,11 @@ class OnlineService {
             ]);
             final songs = _songs(raw, meta);
             if (songs.isNotEmpty) {
-              return (platform: detected.platform, songs: songs);
+              return (
+                platform: detected.platform,
+                songs: songs,
+                complete: true,
+              );
             }
           } on OnlineException {
             continue;
@@ -1597,7 +1812,7 @@ class OnlineService {
         final raw = await _call(meta.id, 'importMusicSheet', [detected.url]);
         final songs = _songs(raw, meta);
         if (songs.isNotEmpty) {
-          return (platform: detected.platform, songs: songs);
+          return (platform: detected.platform, songs: songs, complete: true);
         }
         lastError = OnlineException('音源「${meta.platform}」没有解析出歌曲');
       } on OnlineException catch (e) {
@@ -1605,7 +1820,12 @@ class OnlineService {
       }
     }
     try {
-      return (platform: detected.platform, songs: await viaBuiltin());
+      final result = await viaBuiltin();
+      return (
+        platform: detected.platform,
+        songs: result.items,
+        complete: result.complete,
+      );
     } on OnlineException {
       throw lastError ?? const OnlineException('歌单链接解析失败');
     }

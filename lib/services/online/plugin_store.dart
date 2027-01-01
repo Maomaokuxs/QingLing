@@ -93,7 +93,7 @@ class PluginStore {
         sources.value = const [];
         _preservedRaw = [];
         loadIssue.value = '插件索引已损坏，现有插件未加载。重新导入插件即可恢复。';
-        AppLog.warn('plugin store index malformed');
+        AppLog.error('plugin store index malformed');
         return;
       }
       final list = <OnlineSourceMeta>[];
@@ -136,7 +136,7 @@ class PluginStore {
       ];
       loadIssue.value = issues.isEmpty ? null : '${issues.join('；')}。';
     } catch (e) {
-      AppLog.warn('plugin store load failed', e);
+      AppLog.error('plugin store load failed', e);
       try {
         await _backupCorruptIndex(await _dir());
       } catch (_) {}
@@ -201,8 +201,8 @@ class PluginStore {
       saveIssue.value = null;
       return true;
     } catch (e) {
-      AppLog.warn('plugin store save failed', e);
-      saveIssue.value = '插件索引保存失败，刚才的变更已撤销，请检查存储空间后重试。';
+      AppLog.error('plugin store save failed', e);
+      saveIssue.value = '插件索引保存失败，刚才的变更已撤销，请重试。';
       try {
         await tmp?.delete();
       } catch (_) {}
@@ -304,7 +304,7 @@ class PluginStore {
           await backupFile.rename(finalFile.path);
         } catch (_) {}
       }
-      throw const OnlineException('插件保存失败：文件写不进去，请检查存储空间后重试');
+      throw const OnlineException('插件保存失败：文件写不进去，请重试');
     }
     // 保留条目里同名/同 id 的被这次导入取代，清掉。
     final preservedBefore = _preservedRaw;
@@ -335,7 +335,7 @@ class PluginStore {
           await backupFile.rename(finalFile.path);
         } catch (_) {}
       }
-      throw const OnlineException('插件保存失败：索引写不进去，请检查存储空间后重试');
+      throw const OnlineException('插件保存失败：索引写不进去，请重试');
     }
     if (backupFile != null) {
       try {
@@ -357,13 +357,16 @@ class PluginStore {
       final dir = await _dir();
       return await File('${dir.path}/${meta.fileName}').readAsString();
     } catch (e) {
-      AppLog.warn('plugin read failed', e);
+      AppLog.error('plugin read failed', e);
       return null;
     }
   }
 
-  Future<void> setEnabled(String id, bool enabled) => _serialized(() async {
-    await _commit([
+  /// 返回是否落盘成功：失败已回滚，界面据此提示，
+  /// 不再静默装作改好了。id 不存在同样算失败。
+  Future<bool> setEnabled(String id, bool enabled) => _serialized(() async {
+    if (byId(id) == null) return false;
+    return _commit([
       for (final s in sources.value)
         if (s.id == id) s.copyWith(enabled: enabled) else s,
     ]);
@@ -373,25 +376,26 @@ class PluginStore {
   /// （ReorderableListView.onReorderItem 口径，newIndex
   /// 已是移动后最终索引）。顺序即手动优先级，落盘保持
   /// 不变，退出应用不丢失；调完即时生效。
-  Future<void> reorder(int oldIndex, int newIndex) =>
+  Future<bool> reorder(int oldIndex, int newIndex) =>
       _serialized(() => _reorder(oldIndex, newIndex));
 
-  Future<void> _reorder(int oldIndex, int newIndex) async {
+  Future<bool> _reorder(int oldIndex, int newIndex) async {
     final list = [...sources.value];
-    if (oldIndex < 0 || oldIndex >= list.length) return;
+    if (oldIndex < 0 || oldIndex >= list.length) return false;
     final target = newIndex.clamp(0, list.length - 1);
-    if (target == oldIndex) return;
+    if (target == oldIndex) return true;
     list.insert(target, list.removeAt(oldIndex));
-    await _commit(list);
+    return _commit(list);
   }
 
-  Future<void> setUserVariableValues(String id, Map<String, String> values) =>
+  Future<bool> setUserVariableValues(String id, Map<String, String> values) =>
       _serialized(() async {
+        if (byId(id) == null) return false;
         final capped = {
           for (final e in values.entries.take(32))
             if (e.key.length <= 128 && e.value.length <= 4096) e.key: e.value,
         };
-        await _commit([
+        return _commit([
           for (final s in sources.value)
             if (s.id == id) s.copyWith(userVariableValues: capped) else s,
         ]);
@@ -399,10 +403,12 @@ class PluginStore {
 
   /// 删除音源：索引与 .js 一并清掉。队列/歌单里已有的
   /// 在线歌保留快照，播放时因音源不存在解析失败跳过不崩。
-  Future<void> delete(String id) => _serialized(() => _delete(id));
+  Future<bool> delete(String id) => _serialized(() => _delete(id));
 
-  Future<void> _delete(String id) async {
+  Future<bool> _delete(String id) async {
     final meta = byId(id);
+    final hadPreserved = _preservedRaw.any((raw) => raw['id'] == id);
+    if (meta == null && !hadPreserved) return false;
     final preservedBefore = _preservedRaw;
     _preservedRaw = [
       for (final raw in _preservedRaw)
@@ -411,14 +417,19 @@ class PluginStore {
     final ok = await _commit(sources.value.where((s) => s.id != id).toList());
     if (!ok) {
       _preservedRaw = preservedBefore;
-      return; // 索引没写进去就不删文件，状态已回滚。
+      return false; // 索引没写进去就不删文件，状态已回滚。
     }
     if (meta != null && _isSafeFileName(meta.fileName)) {
       try {
         final dir = await _dir();
         await File('${dir.path}/${meta.fileName}').delete();
-      } catch (_) {}
+      } catch (e) {
+        // 索引已删、插件已不可见，残留文件只是孤儿，
+        // 记日志即可，不把已完成的删除报成失败。
+        AppLog.warn('plugin file delete failed', e);
+      }
     }
+    return true;
   }
 
   @visibleForTesting

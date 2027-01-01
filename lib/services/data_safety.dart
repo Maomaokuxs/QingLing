@@ -24,7 +24,7 @@ class DataOpQueue {
         final result = await runZoned(op, zoneValues: {_zoneKey: true});
         completer.complete(result);
       } catch (e, st) {
-        AppLog.warn('data_op $label failed', e);
+        AppLog.error('data_op $label failed', e);
         completer.completeError(e, st);
       }
     });
@@ -155,7 +155,7 @@ Future<FileIdentity?> captureIdentity(String path) async {
     if (stat.type != FileSystemEntityType.file) return null;
     return FileIdentity(path, stat.size, stat.modified.millisecondsSinceEpoch);
   } catch (e) {
-    AppLog.warn('captureIdentity failed $path', e);
+    AppLog.warn('captureIdentity failed', e);
     return null;
   }
 }
@@ -190,7 +190,7 @@ Future<IdentityCheck> verifyIdentity(
     }
     return IdentityCheck.ok;
   } catch (e) {
-    AppLog.warn('verifyIdentity failed $path', e);
+    AppLog.warn('verifyIdentity failed', e);
     return IdentityCheck.unknown;
   }
 }
@@ -267,7 +267,6 @@ DeleteResult classifyDelete({
   );
 }
 
-
 /// 回收站记录语义校验（M19）：路径/唯一性由调用方查，
 /// 这里查单条字段范围。trashPath 须纯文件名（拒绝 '..'
 /// 穿越导入任意覆盖）、originalPath 须绝对路径且无 '..'
@@ -303,8 +302,7 @@ bool isValidTrashRecordMap(Map<String, dynamic> j) {
   final hash = j['contentHash'];
   if (hash != null &&
       (hash is! String ||
-          (hash.isNotEmpty &&
-              !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hash)))) {
+          (hash.isNotEmpty && !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hash)))) {
     return false;
   }
   final batchId = j['batchId'];

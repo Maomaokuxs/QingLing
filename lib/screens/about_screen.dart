@@ -93,7 +93,7 @@ class _AboutScreenState extends State<AboutScreen> {
     try {
       result = await (widget.latestInfo ?? UpdateService.latestInfo)();
     } catch (_) {
-      if (mounted) qSnack(context, '获取最新版本失败，请检查网络');
+      if (mounted) qSnack(context, '获取最新版本失败，请稍后再试');
       return;
     } finally {
       if (mounted) setState(() => _redownloading = false);
@@ -103,7 +103,7 @@ class _AboutScreenState extends State<AboutScreen> {
       qSnack(
         context,
         result.error == null
-            ? '获取最新版本失败，请检查网络'
+            ? '获取最新版本失败，请稍后再试'
             : serviceErrorText(result.error!),
       );
       return;
@@ -211,10 +211,16 @@ class _AboutScreenState extends State<AboutScreen> {
                   subtitle: '日志与扫描摘要，可分享反馈问题',
                   trailing: const QChevron(),
                   onTap: () async {
-                    final path = await DiagnosticsService.exportAndShare();
-                    if (context.mounted) {
-                      qSnack(context, path == null ? '诊断导出失败' : '诊断已导出到 $path');
-                    }
+                    final r = await DiagnosticsService.exportAndShare();
+                    if (!context.mounted) return;
+                    qSnack(
+                      context,
+                      r.path == null
+                          ? '诊断导出失败，详情见日志'
+                          : r.shared
+                          ? '诊断已导出到 ${r.path}'
+                          : '诊断已保存到 ${r.path}，但未能打开分享',
+                    );
                   },
                 ),
               ],

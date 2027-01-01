@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../services/app_log.dart';
 import '../services/data_overview_service.dart';
 import '../ui/qingling_ui.dart';
 import 'online_screen.dart';
@@ -11,10 +12,14 @@ import 'trash_screen.dart';
 /// 样式参考目录统计。缓存可单独/一键清理（二次确认），
 /// 我的数据只展示、点进各自管理页，不给一键清。
 class DataOverviewScreen extends StatefulWidget {
-  const DataOverviewScreen({super.key, this.loader});
+  const DataOverviewScreen({super.key, this.loader, this.clearer});
 
   /// 测试注入统计结果；生产走 [DataOverviewService.collect]。
   final Future<List<DataOverviewItem>> Function()? loader;
+
+  /// 测试注入清理结果（入参 null 为全部缓存）；生产走
+  /// [DataOverviewService.clear] / clearAllCaches。
+  final Future<int> Function(DataItemKind? kind)? clearer;
 
   @override
   State<DataOverviewScreen> createState() => _DataOverviewScreenState();
@@ -24,15 +29,34 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
   List<DataOverviewItem>? _items;
   bool _busy = false;
 
+  // 首次统计失败标记：显示错误态+重试，不无限转圈。
+  // 已有数据时刷新失败保留旧数据，只弹提示。
+  bool _loadFailed = false;
+
   @override
   void initState() {
     super.initState();
     _reload();
   }
 
-  Future<void> _reload() async {
-    final items = await (widget.loader ?? DataOverviewService.collect)();
-    if (mounted) setState(() => _items = items);
+  Future<void> _reload({bool notifyFailure = true}) async {
+    try {
+      final items = await (widget.loader ?? DataOverviewService.collect)();
+      if (mounted) {
+        setState(() {
+          _items = items;
+          _loadFailed = false;
+        });
+      }
+    } catch (e) {
+      AppLog.error('data overview collect failed', e);
+      if (!mounted) return;
+      if (_items == null) {
+        setState(() => _loadFailed = true);
+      } else if (notifyFailure) {
+        qSnack(context, '数据概览刷新失败，显示的是上次统计');
+      }
+    }
   }
 
   static String fmt(int b) {
@@ -99,14 +123,33 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
     );
     if (ok != true || !mounted) return;
     setState(() => _busy = true);
-    final freed = item == null
-        ? await DataOverviewService.clearAllCaches()
-        : await DataOverviewService.clear(item.kind);
-    await _reload();
-    if (!mounted) return;
-    setState(() => _busy = false);
-    qSnack(context, '已清理，释放 ${fmt(freed)}');
+    try {
+      final freed = widget.clearer != null
+          ? await widget.clearer!(item?.kind)
+          : item == null
+          ? await DataOverviewService.clearAllCaches()
+          : await DataOverviewService.clear(item.kind);
+      // 清理后刷新统计；刷新失败保留旧数据，
+      // 不用第二条提示盖掉清理结果。
+      await _reload(notifyFailure: false);
+      if (!mounted) return;
+      qSnack(context, freed > 0 ? '已清理，释放 ${fmt(freed)}' : '没有释放空间，占用未变化');
+    } catch (e) {
+      AppLog.error('data overview clear failed', e);
+      // 清理中途失败可能已释放一部分：刷新统计如实反映，
+      // 提示只报失败，不虚报已清理。
+      await _reload(notifyFailure: false);
+      if (mounted) qSnack(context, '清理失败，请重试');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
+
+  /// 只有真有对应管理页的才给跳转：回收站、音源插件。
+  /// 下载歌曲/备份与诊断/清单/设置与歌单没有单独的清理页，
+  /// 不设计跳转（真机反馈：点了只是退回上一级，像坏了）。
+  bool _hasPage(DataItemKind kind) =>
+      kind == DataItemKind.trash || kind == DataItemKind.plugins;
 
   void _openDataItem(DataOverviewItem item) {
     switch (item.kind) {
@@ -121,8 +164,7 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
           QSlidePageRoute(builder: (_) => const SourceSettingsPage()),
         ).then((_) => _reload());
       default:
-        // 下载/备份/清单/设置的管理入口就在上一级数据页。
-        Navigator.pop(context);
+        break;
     }
   }
 
@@ -132,9 +174,16 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
     final items = _items;
     return QPage(
       title: '数据概览',
-      child: items == null
-          ? const Center(child: CircularProgressIndicator())
-          : _body(t, items),
+      child: items != null
+          ? _body(t, items)
+          : _loadFailed
+          ? QEmpty(
+              '数据概览统计失败。\n点重试重新统计。',
+              icon: QIcons.warning,
+              actionLabel: '重试',
+              onAction: _reload,
+            )
+          : const Center(child: CircularProgressIndicator()),
     );
   }
 
@@ -198,7 +247,12 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
                             color: t.text,
                           ),
                         ),
-                        Text('应用总占用', style: t.caption),
+                        Text(
+                          items.any((i) => i.statFailed)
+                              ? '已统计占用（部分统计失败）'
+                              : '已统计占用',
+                          style: t.caption,
+                        ),
                       ],
                     ),
                   ],
@@ -268,8 +322,10 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
                   icon: _icon(i.kind),
                   barColor: t.muted.withValues(alpha: 0.55),
                   fmt: fmt,
-                  trailing: const QChevron(),
-                  onTap: () => _openDataItem(i),
+                  trailing: _hasPage(i.kind)
+                      ? const QChevron()
+                      : const SizedBox(width: 8),
+                  onTap: _hasPage(i.kind) ? () => _openDataItem(i) : null,
                 ),
             ],
           ),
@@ -278,7 +334,8 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
           padding: const EdgeInsets.fromLTRB(4, 14, 4, 0),
           child: Text(
             '「我的数据」是下载的歌曲、回收站、备份等，不会随清理缓存被删除；'
-            '要释放空间请进各自页面处理。本地曲库歌曲不在应用占用内。',
+            '回收站与音源插件点行可进页面处理，其余只展示占用。'
+            '本地曲库歌曲不在应用占用内。',
             style: t.caption.copyWith(height: 1.7),
           ),
         ),

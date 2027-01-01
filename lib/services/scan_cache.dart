@@ -86,7 +86,11 @@ class ScanCache {
 
   /// 回滚盖章：恢复旧缓存内容；旧内容为 null 时删缓存文件。
   /// 原子写（临时文件+改名），失败返回 false。
+  /// 测试注入回滚成败；生产保持 null。
+  static bool? testRestoreSucceeds;
+
   static Future<bool> restoreRaw(String? raw) async {
+    if (testRestoreSucceeds != null) return testRestoreSucceeds!;
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');
@@ -145,7 +149,7 @@ class ScanCache {
         if (++converted % 600 == 0) {
           await Future<void>.delayed(Duration.zero);
         }
-        if (e is! Map) continue;
+        if (e is! Map) return null; // 坏条目整章失效（#18）
         final m = Map<String, dynamic>.from(e);
         // 旧格式只有 path/mtime/size，没有 title 等字段 → 整体失效
         if (m['title'] is! String || m['durationMs'] is! num) return null;
@@ -165,32 +169,61 @@ class ScanCache {
           return null;
         }
       }
+      // 完整性严格验章（#18）：单组损坏/组内歌曲不在清单/
+      // 组键重复/勾选指向不存在组或歌曲/totalSongs 对不上/
+      // savedAt 解析不了，任一成立整章失效走全局重扫，
+      // 不拿残缺缓存当完整章复用，savedAt 不伪造新鲜。
+      final groupsRaw = raw['groups'];
+      if (groupsRaw is! List) return null;
       final groups = <DuplicateGroup>[];
-      for (final gj in (raw['groups'] as List? ?? [])) {
+      final groupKeys = <String>{};
+      for (final gj in groupsRaw) {
+        if (gj is! Map) return null;
+        final DuplicateGroup group;
         try {
-          groups.add(
-            DuplicateGroup.fromJson(Map<String, dynamic>.from(gj as Map)),
-          );
+          group = DuplicateGroup.fromJson(Map<String, dynamic>.from(gj));
         } catch (e) {
-          AppLog.warn('scan_cache ignored error', e);
+          AppLog.warn('scan_cache group corrupt, stamp invalid', e);
+          return null;
         }
+        if (!groupKeys.add(group.key) || group.songs.length < 2) {
+          return null;
+        }
+        if (group.songs.any((s) => !seenPaths.contains(s.path))) {
+          return null;
+        }
+        groups.add(group);
       }
       final selections = <String, Set<String>>{};
       final selRaw = raw['selections'];
-      if (selRaw is Map<String, dynamic>) {
-        selRaw.forEach((k, v) {
-          if (v is List) selections[k] = v.map((e) => e.toString()).toSet();
-        });
+      if (selRaw != null) {
+        if (selRaw is! Map) return null;
+        for (final e in selRaw.entries) {
+          if (e.key is! String || e.value is! List) return null;
+          final key = e.key as String;
+          if (!groupKeys.contains(key)) return null;
+          final paths = <String>{};
+          for (final v in e.value as List) {
+            if (v is! String || !seenPaths.contains(v)) return null;
+            paths.add(v);
+          }
+          selections[key] = paths;
+        }
       }
+      final totalSongs = raw['totalSongs'];
+      if (totalSongs is! int || totalSongs != allFiles.length) {
+        return null;
+      }
+      final savedAt = DateTime.tryParse(raw['savedAt'] as String? ?? '');
+      if (savedAt == null) return null;
+      if (raw['scopeKey'] is! String) return null;
       return ScanCacheData(
         groups: groups,
         selections: selections,
-        totalSongs: (raw['totalSongs'] as int?) ?? 0,
-        savedAt:
-            DateTime.tryParse(raw['savedAt'] as String? ?? '') ??
-            DateTime.now(),
+        totalSongs: totalSongs,
+        savedAt: savedAt,
         allFiles: allFiles,
-        scopeKey: (raw['scopeKey'] as String?) ?? '',
+        scopeKey: raw['scopeKey'] as String,
         groupingVersion: (raw['groupingVersion'] as int?) ?? 0,
       );
     } catch (e) {

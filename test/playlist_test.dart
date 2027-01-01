@@ -48,14 +48,14 @@ void main() {
     expect(PlaylistService.playlists.value.length, 1);
     expect(PlaylistService.favorites.name, '我喜欢');
     final a = song('/music/a.mp3');
-    expect(await PlaylistService.toggleFavorite(a), isTrue);
+    expect(await PlaylistService.toggleFavorite(a), PlaylistToggleResult.added);
     expect(PlaylistService.isFavorite(a.path), isTrue);
     expect(
       await PlaylistService.addSong(PlaylistService.favoritesId, a),
       isFalse,
     );
     expect(PlaylistService.favorites.entries.length, 1);
-    expect(await PlaylistService.toggleFavorite(a), isFalse);
+    expect(await PlaylistService.toggleFavorite(a), PlaylistToggleResult.removed);
     expect(PlaylistService.favorites.entries, isEmpty);
   });
 
@@ -254,5 +254,56 @@ void main() {
     await PlaylistService.reorderPlaylists(9, 0);
     await PlaylistService.reorderPlaylists(1, 1);
     expect(names(), ['我喜欢', '乙', '丙', '甲']);
+  });
+
+  test('落盘失败：toggle 三态报失败且内存回滚，写操作不虚报成功', () async {
+    final a = song('/music/a.mp3');
+    // 收藏加入失败：报 failed，不是 removed，收藏仍为空
+    PlaylistService.testSaveSucceeds = false;
+    expect(
+      await PlaylistService.toggleFavorite(a),
+      PlaylistToggleResult.failed,
+    );
+    expect(PlaylistService.isFavorite(a.path), isFalse);
+    expect(await PlaylistService.create('失败歌单'), isNull);
+    expect(PlaylistService.playlists.value.length, 1);
+
+    // 先正常收藏，再模拟取消收藏落盘失败：仍保持已收藏
+    PlaylistService.testSaveSucceeds = null;
+    expect(
+      await PlaylistService.toggleFavorite(a),
+      PlaylistToggleResult.added,
+    );
+    final created = await PlaylistService.create('通勤');
+    PlaylistService.testSaveSucceeds = false;
+    expect(
+      await PlaylistService.toggleFavorite(a),
+      PlaylistToggleResult.failed,
+    );
+    expect(PlaylistService.isFavorite(a.path), isTrue);
+    expect(await PlaylistService.rename(created!.id, '夜跑'), isFalse);
+    expect(PlaylistService.byId(created.id)!.name, '通勤');
+    expect(await PlaylistService.delete(created.id), isFalse);
+    expect(PlaylistService.byId(created.id), isNotNull);
+    expect(await PlaylistService.addSong(created.id, a), isFalse);
+    expect(PlaylistService.byId(created.id)!.entries, isEmpty);
+    expect(await PlaylistService.addSongs(created.id, [a]), 0);
+    expect(
+      await PlaylistService.toggleSong('不存在的歌单', a),
+      PlaylistToggleResult.failed,
+    );
+
+    // 恢复落盘后移除/清理口径正常
+    PlaylistService.testSaveSucceeds = null;
+    await PlaylistService.addSong(created.id, a);
+    PlaylistService.testSaveSucceeds = false;
+    expect(await PlaylistService.removeSong(created.id, a.path), isFalse);
+    expect(PlaylistService.byId(created.id)!.entries.length, 1);
+    expect(
+      await PlaylistService.pruneMissing(created.id, (_) => true),
+      0,
+    );
+    expect(PlaylistService.byId(created.id)!.entries.length, 1);
+    PlaylistService.testSaveSucceeds = null;
   });
 }

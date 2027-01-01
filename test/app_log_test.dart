@@ -37,9 +37,9 @@ void main() {
   });
 
   test('单条限长与凭据清洗', () {
-    AppLog.warn('Bearer abcdefghij ${'x' * 5000}');
+    AppLog.warn('Authorization: Bearer SECRETBEARER0 ${'x' * 5000}');
     final text = File('${dir.path}/app.log').readAsStringSync();
-    expect(text, isNot(contains('abcdefghij')));
+    expect(text, isNot(contains('SECRETBEARER0')));
     expect(text, contains('<truncated>'));
     expect(text.length, lessThan(4400));
   });
@@ -93,5 +93,77 @@ void main() {
     final trimmed = CacheService.trimMap(map, 3);
     expect(trimmed.keys.toList(), ['k7', 'k8', 'k9']);
     expect(CacheService.trimMap(map, 20).length, 10);
+  });
+
+  test('#31/#32 歌曲名不落盘', () {
+    AppLog.info(
+      'play title=SecretSong artist=SecretArtist file=SecretSong.flac',
+    );
+    AppLog.event(
+      'play',
+      'start',
+      fields: {'title': 'SecretSong2', 'song': 'SecretSong3'},
+    );
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    expect(text, isNot(contains('SecretSong')));
+    expect(text, isNot(contains('SecretArtist')));
+    AppLog.info('fail: My Secret Song Name.flac missing');
+    AppLog.info('fail: "Another Secret Song.mp3" missing');
+    final text2 = File('${dir.path}/app.log').readAsStringSync();
+    expect(text2, isNot(contains('Secret Song')));
+    expect(text2, isNot(contains('My Secret')));
+    final sim = File('lib/services/similarity_service.dart').readAsStringSync();
+    for (final line in sim.split('\n')) {
+      if (line.contains('[song_dedup]')) {
+        expect(line.contains('displayTitle'), isFalse, reason: line);
+      }
+    }
+  });
+
+  test('#31/#32 旧漏网与scan歌名不落盘', () {
+    AppLog.info("group songs=[SecretOld@320kbps, OtherOld@128kbps]");
+    AppLog.info("name=SecretName displayName=SecretDisp 歌名=SecretCn");
+    AppLog.info("fail: 'Single Quoted Secret.mp3' content://media/external/audio/123");
+    AppLog.info("path /mnt/media_rw/1234/SecretDir/song.flac");
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    for (final w in ['SecretOld','OtherOld','SecretName','SecretDisp','SecretCn','Single Quoted','content://','SecretDir']) {
+      expect(text, isNot(contains(w)), reason: w);
+    }
+    final scan = File('lib/services/scan_coordinator.dart').readAsStringSync();
+    for (final line in scan.split('\n')) {
+      if (line.contains('[song_dedup] group')) {
+        expect(line.contains('displayName'), isFalse, reason: line);
+      }
+    }
+    expect(scan.contains('displayName@'), isFalse);
+    final ps = File('lib/services/online/plugin_store.dart').readAsStringSync();
+    expect(ps.contains('请检查存储空间'), isFalse);
+  });
+
+  test('#31/#32 脱敏五形态种子', () {
+    AppLog.info('Authorization: Bearer SECRETBEARER1 {"access_token":"SECRETACCESS1","refresh_token":"SECRETREFRESH1"}');
+    AppLog.info('{"token":"SECRETJSON1","secret":"SECRETJSON2"}');
+    AppLog.info('Cookie: session=SECRETCOOKIE1; theme=SECRETCOOKIE2');
+    AppLog.info('Authorization: Basic SECRETBASIC1');
+    AppLog.info('{"token":123456789,"secret":987654321}');
+    AppLog.info('title=My Spaced Secret Song, artist=Spaced Artist Name');
+    AppLog.info('open /storage/emulated/0/My Music Folder/notes.txt failed');
+    AppLog.info('open /data/data/com.qingling.app/files/SecretSong.flac');
+    AppLog.recordCrash('0.4.0', StateError('x' * 6000), StackTrace.current);
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    for (final w in [
+      'SECRETBEARER1',
+      'SECRETJSON1','SECRETACCESS1','SECRETREFRESH1',
+      'SECRETJSON2',
+      'SECRETCOOKIE1',
+      'SECRETCOOKIE2','SECRETBASIC1','123456789','987654321','Spaced Secret','My Music Folder',
+      '/data/data/',
+      'SecretSong',
+    ]) {
+      expect(text, isNot(contains(w)), reason: w);
+    }
+    final crash = AppLog.crashFile!.readAsStringSync();
+    expect(crash.length, lessThanOrEqualTo(4096 + 20));
+    expect(crash, contains('<truncated>'));
   });
 }

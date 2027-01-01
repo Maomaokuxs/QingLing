@@ -86,8 +86,27 @@ class _AddSongsSheetState extends State<_AddSongsSheet> {
         for (final path in _selected)
           if (byPath[path] != null) byPath[path]!,
       ];
-      final added = await PlaylistService.addSongs(widget.playlist.id, songs);
+      // 先按当前歌单算真正的新歌：addSongs 返回 0 既可能是
+      // 全已在歌单里，也可能是落盘失败，两者提示不同。
+      final current = PlaylistService.byId(widget.playlist.id);
+      final fresh = [
+        for (final s in songs)
+          if (!(current?.contains(s.path) ?? false)) s,
+      ];
+      if (fresh.isEmpty) {
+        if (!mounted) return;
+        qSnack(context, '所选歌曲已在歌单里');
+        Navigator.pop(context, 0);
+        return;
+      }
+      final added = await PlaylistService.addSongs(widget.playlist.id, fresh);
       if (!mounted) return;
+      if (added == 0) {
+        // 有待加歌曲却一首没加：落盘失败或歌单已删，
+        // 留在弹层保留选择，不报已添加 0 首。
+        qSnack(context, '添加失败，未保存，请重试');
+        return;
+      }
       qSnack(context, '已添加 $added 首到「${widget.playlist.name}」');
       Navigator.pop(context, added);
     } catch (_) {

@@ -75,6 +75,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
   String? _copiedValue;
   Timer? _copiedTimer;
   bool _checking = true;
+  bool _dupCheckFailed = false;
   bool _detailsFailed = false;
   int _loadSeq = 0;
   bool _downloading = false;
@@ -110,7 +111,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       );
       if (mounted && seq == _loadSeq) setState(() => _details = d);
     } catch (e) {
-      AppLog.warn('details load failed', e);
+      AppLog.error('details load failed', e);
       // 失败进终态，不永远显示读取中。
       if (mounted && seq == _loadSeq) {
         setState(() => _detailsFailed = true);
@@ -122,9 +123,16 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     if (_togglingFavorite) return;
     _togglingFavorite = true;
     try {
-      final nowFav = await PlaylistService.toggleFavorite(widget.song);
+      final result = await PlaylistService.toggleFavorite(widget.song);
       if (mounted) {
-        qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
+        qSnack(
+          context,
+          switch (result) {
+            PlaylistToggleResult.added => '已收藏到「我喜欢」',
+            PlaylistToggleResult.removed => '已取消收藏',
+            PlaylistToggleResult.failed => '收藏操作失败，未保存，请重试',
+          },
+        );
       }
     } catch (_) {
       if (mounted) qSnack(context, '收藏操作失败');
@@ -150,7 +158,12 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     try {
       final c = widget.coordinator;
       if (c == null || widget.song.durationMs <= 0) {
-        if (mounted) setState(() => _checking = false);
+        if (mounted) {
+          setState(() {
+            _checking = false;
+            _dupCheckFailed = true;
+          });
+        }
         return;
       }
       for (final g in c.groups) {
@@ -196,7 +209,10 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     } catch (e) {
       AppLog.warn('details duplicate check failed', e);
       if (mounted && seq == _loadSeq) {
-        setState(() => _checking = false);
+        setState(() {
+          _checking = false;
+          _dupCheckFailed = true;
+        });
       }
     }
   }
@@ -797,7 +813,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     );
   }
 
-  /// 二级重复常驻一行三态：检查中 / 唯一一份 / 发现重复去处理。
+  /// 二级重复常驻一行：检查中 / 无法判断 / 唯一一份 / 发现重复去处理。
   Widget _dupStatusRow(QTokens t) {
     final dup = _dupInfo;
     if (dup != null) {
@@ -809,12 +825,13 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       );
     }
     final checking = _checking;
+    final failed = _dupCheckFailed;
     const green = Color(0xFF1A9E54);
     return Container(
       height: 52,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: checking
+        color: checking || failed
             ? t.page
             : Color.alphaBlend(
                 green.withValues(alpha: t.dark ? 0.18 : 0.1),
@@ -828,13 +845,13 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
             width: 9,
             height: 9,
             decoration: BoxDecoration(
-              color: checking ? t.muted : green,
+              color: checking || failed ? t.muted : green,
               shape: BoxShape.circle,
             ),
           ),
           const SizedBox(width: 10),
           Text(
-            checking ? '正在检查重复…' : '唯一一份，无重复',
+            checking ? '正在检查重复…' : failed ? '无法判断是否有重复' : '唯一一份，无重复',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w700,
@@ -955,10 +972,12 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     try {
       pending = await ExportListService.savePendingDelete([widget.song]);
     } catch (e) {
-      AppLog.warn('details pending delete list failed', e);
+      AppLog.error('details pending delete list failed', e);
       if (mounted) qSnack(context, '删除清单保存失败，文件未动');
       return;
     }
+    var backupMade = false;
+    var deleted = false;
     try {
       final records = await TrashService.moveToTrash([widget.song.path]);
       if (records.isEmpty) {
@@ -966,6 +985,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         if (mounted) qSnack(context, '移入回收站失败，文件未动');
         return;
       }
+      backupMade = true;
       final record = records.first;
       final result = await DeleteService.deleteTargets([
         DeleteTarget(
@@ -976,6 +996,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         ),
       ]);
       if (result.deleted.contains(widget.song.path)) {
+        deleted = true;
         await ExportListService.finalizePendingDelete(pending.id, {
           widget.song.path,
         });
@@ -1001,8 +1022,17 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         qSnack(context, result.cancelled.isNotEmpty ? '已取消，文件未动' : '删除失败，文件未动');
       }
     } catch (e) {
-      AppLog.warn('details trash failed', e);
-      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
+      AppLog.error('details trash failed', e);
+      if (mounted) {
+        qSnack(
+          context,
+          deleted
+              ? '已移入回收站，后续处理没完成，请到回收站查看'
+              : backupMade
+              ? '删除没完成，结果无法确认，请到回收站查看'
+              : '移入回收站失败，文件未动',
+        );
+      }
     }
   }
 
@@ -1021,8 +1051,9 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     try {
       result = await LyricoService.editSong(widget.song);
     } catch (e) {
+      AppLog.error('details open lyrico failed', e);
       if (!mounted) return;
-      qSnack(context, '打开 Lyrico 失败：$e');
+      qSnack(context, '打开 Lyrico 失败，原因不明，详情见诊断导出');
       return;
     }
     if (!mounted) return;

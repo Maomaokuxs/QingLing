@@ -288,13 +288,13 @@ Future<void> _downloadAndInstallInner(
     final okSha = await UpdateService.verifyApkSha256(path, expected);
     if (!context.mounted) return;
     if (!okSha) {
-      qSnack(context, '校验不通过，安装包可能损坏，请重新下载');
+      qSnack(context, '安装包校验不通过，请重新下载');
       return;
     }
     final installed = await UpdateService.installApk(path);
     if (!context.mounted) return;
     if (!installed) {
-      qSnack(context, '无法调起安装，请检查存储权限');
+      qSnack(context, '无法调起安装，请在系统设置中允许清聆安装未知应用后重试');
     }
   } catch (_) {
     if (context.mounted) qSnack(context, '校验或调起安装失败，请重试');

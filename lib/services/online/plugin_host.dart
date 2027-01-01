@@ -99,6 +99,11 @@ class PluginHost {
   /// zlib 格式。未知操作抛错，不假成功。
   static const int zlibMaxBytes = 16 * 1024 * 1024;
 
+  /// 宿主代发响应体上限（#23）：超限抛错不截断。
+  static const int hostResponseMaxBytes = 16 * 1024 * 1024;
+  static bool exceedsHostResponseLimit(int bytes) =>
+      bytes > hostResponseMaxBytes;
+
   static Uint8List zlibTransform(
     String op,
     List<int> data, {
@@ -124,7 +129,7 @@ class PluginHost {
           }
         }
       default:
-        throw OnlineException('不支持的 zlib 操作：$op');
+        throw const OnlineException('音源请求了不支持的操作');
     }
   }
 
@@ -204,19 +209,82 @@ class PluginHost {
     return url;
   }
 
+  /// 直链连接（#21）：与宿主代发同规——域名先解析预检
+  /// （任一私网整组拒绝，fake-IP 全段窄口径放行走系统连接），
+  /// 再用只连已校验地址的固定池，堵 DNS 重绑定到内网。
+  static Future<HttpClient> clientForDirect(Uri uri, Duration remain) =>
+      _clientFor(uri, remain);
+
+  /// 直链域名 DNS 预检（#21，播放解析用）：播放器直连前
+  /// 先解析，解析出私网整组拒绝；fake-IP 全段窄口径放行
+  /// （TUN 映射形态，混真私网/CGNAT 仍拦，字面量已在
+  /// [validateDirectUrl] 拦截）。解析失败 fail-closed。
+  static Future<void> precheckDirectHost(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (InternetAddress.tryParse(uri.host) != null) return;
+    final List<InternetAddress> addrs;
+    try {
+      addrs = await InternetAddress.lookup(uri.host).timeout(timeout);
+    } catch (e) {
+      AppLog.warn('online direct dns failed host=${uri.host}', e);
+      throw const OnlineException('播放地址解析失败，请稍后再试');
+    }
+    if (!addressesAllPublic(addrs) && !addressesAllFakeIp(addrs)) {
+      AppLog.warn('online direct dns blocked host=${uri.host}');
+      throw const OnlineException('链接不正确或指向本地网络，已拦截');
+    }
+  }
+
+  /// 重定向带头规则（#21，纯逻辑可测）：跨主机/跨端口或
+  /// https 降级 http 时剥凭证头与 Referer，同源原样带。
+  static Map<String, String> headersForRedirect(
+    Map<String, String>? headers,
+    Uri from,
+    Uri to,
+  ) {
+    if (headers == null) return const {};
+    final crossOrigin = from.host != to.host || from.port != to.port;
+    final downgrade = from.scheme == 'https' && to.scheme == 'http';
+    if (!crossOrigin && !downgrade) return headers;
+    return {
+      for (final e in headers.entries)
+        if (!_credentialHeaders.contains(e.key.toLowerCase()) &&
+            !(crossOrigin && e.key.toLowerCase() == 'referer'))
+          e.key: e.value,
+    };
+  }
+
   /// 直链域名记录：只记 host 与用途，不记路径/参数/签名。
   static void logDirectUrl(String kind, String url) {
     final host = Uri.tryParse(url)?.host ?? '';
     AppLog.info('online direct $kind host=$host');
   }
 
+  /// 宿主代发超时钳制：插件自带 timeout 下限 15 秒
+  /// （脚本常按 10 秒写、首次解析更慢），上限 60 秒
+  /// 防挂死；内置可信调用传 [allowShortTimeout] 时
+  /// 允许更短（封面补齐的总时限剩余），不被下限架空。
+  /// 该参数只由本体代码传，插件请求里写什么都不算数。
+  static int clampHostTimeoutMs(
+    int? requestedMs, {
+    bool allowShortTimeout = false,
+  }) => (requestedMs ?? 15000).clamp(allowShortTimeout ? 1 : 15000, 60000);
+
   static Future<Map<String, dynamic>> hostHttp(
     Map<String, dynamic> req, {
     String pluginLabel = 'unknown',
     Future<void>? cancelSignal,
+    bool allowShortTimeout = false,
   }) async {
     try {
-      return await _hostHttp(req, pluginLabel, cancelSignal);
+      return await _hostHttp(
+        req,
+        pluginLabel,
+        cancelSignal,
+        allowShortTimeout: allowShortTimeout,
+      );
     } catch (e) {
       final host = Uri.tryParse(req['url'] as String? ?? '')?.host ?? '';
       AppLog.warn('online http failed plugin=$pluginLabel host=$host', e);
@@ -227,8 +295,9 @@ class PluginHost {
   static Future<Map<String, dynamic>> _hostHttp(
     Map<String, dynamic> req,
     String pluginLabel,
-    Future<void>? cancelSignal,
-  ) async {
+    Future<void>? cancelSignal, {
+    bool allowShortTimeout = false,
+  }) async {
     var cancelled = false;
     HttpClientRequest? inFlight;
     cancelSignal?.then((_) {
@@ -262,11 +331,9 @@ class PluginHost {
       throw const OnlineException('音源请求地址不正确');
     }
     if (uri.userInfo.isNotEmpty) uri = uri.replace(userInfo: '');
-    // 脚本自带 timeout 常按 10s 写，落雪源首次解析的
-    // 单请求可能更慢：下限抬到 15s、上限 60s 防挂死。
-    final timeoutMs = ((req['timeout'] as num?)?.toInt() ?? 15000).clamp(
-      15000,
-      60000,
+    final timeoutMs = clampHostTimeoutMs(
+      (req['timeout'] as num?)?.toInt(),
+      allowShortTimeout: allowShortTimeout,
     );
     final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
     List<int>? bodyBytes;
@@ -409,8 +476,11 @@ class PluginHost {
         continue;
       }
       final bytes = <int>[];
-      // 响应体总截止 + 16MiB 截断：慢滴流拖不过 deadline，
-      // 超限立即停读不整包进内存。
+      // 响应体总截止 + 16MiB 上限（#23）：慢滴流拖不过
+      // deadline，超限立即停读并抛错，绝不静默截断冒充完整。
+      if (response.contentLength > hostResponseMaxBytes) {
+        throw const OnlineException('音源响应过大，已拒绝');
+      }
       final bodyDone = Completer<void>();
       late StreamSubscription<List<int>> sub;
       final bodyTimer = Timer(deadline.difference(DateTime.now()), () {
@@ -429,9 +499,12 @@ class PluginHost {
             return;
           }
           bytes.addAll(chunk);
-          if (bytes.length > 16 * 1024 * 1024) {
-            bytes.removeRange(16 * 1024 * 1024, bytes.length);
-            if (!bodyDone.isCompleted) bodyDone.complete();
+          if (bytes.length > hostResponseMaxBytes) {
+            if (!bodyDone.isCompleted) {
+              bodyDone.completeError(
+                const OnlineException('音源响应过大，已拒绝'),
+              );
+            }
             unawaited(sub.cancel());
           }
         },

@@ -109,8 +109,10 @@ class TrashService {
         (e) => e.startsWith('/'),
         orElse: () => '/storage/emulated/0',
       );
-      final r = await Process.run('df', ['-k', path])
-          .timeout(const Duration(seconds: 5));
+      final r = await Process.run('df', [
+        '-k',
+        path,
+      ]).timeout(const Duration(seconds: 5));
       if (r.exitCode != 0) return null;
       return parseDfAvailableBytes('${r.stdout}');
     } catch (e) {
@@ -153,10 +155,10 @@ class TrashService {
       final name = 'trash_log.corrupt-${hashText(raw).substring(0, 8)}.json';
       if (!await store.exists(sub, name)) {
         await store.writeTextVerified(sub, name, raw);
-        AppLog.warn('trash log corrupt, quarantined as $name');
+        AppLog.error('trash log corrupt, quarantined as $name');
       }
     } catch (e) {
-      AppLog.warn('trash quarantine failed', e);
+      AppLog.error('trash quarantine failed', e);
     }
   }
 
@@ -167,23 +169,26 @@ class TrashService {
     List<Map<String, dynamic>> records,
   ) => store.writeTextVerified(sub, _logName, encodeTrashLog(records));
 
+  static bool _pendingCorrupt = false;
   static Future<List<Map<String, dynamic>>> _readPending(
     DataStore store,
     String sub,
   ) async {
     final raw = await store.readText(sub, _pendingName);
-    if (raw == null) return [];
+    if (raw == null) { _pendingCorrupt = false; return []; }
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map && decoded['records'] is List) {
+        _pendingCorrupt = false;
         return (decoded['records'] as List)
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       }
     } catch (e) {
-      AppLog.warn('trash pending corrupt', e);
+      AppLog.error('trash pending corrupt', e);
     }
+    _pendingCorrupt = true;
     return [];
   }
 
@@ -192,6 +197,7 @@ class TrashService {
     String sub,
     List<Map<String, dynamic>> records,
   ) {
+    if (_pendingCorrupt) return Future.value(false);
     if (records.isEmpty) return store.delete(sub, _pendingName);
     return store.writeTextVerified(
       sub,
@@ -210,6 +216,7 @@ class TrashService {
     String sub,
   ) async {
     final pending = await _readPending(store, sub);
+    if (_pendingCorrupt) return {'__pending_corrupt__'};
     if (pending.isEmpty) return {};
     final log = await _readLogStrict(store, sub);
     if (log == null) {
@@ -273,7 +280,7 @@ class TrashService {
     final existing = await _readLogStrict(store, sub);
     if (existing == null) {
       await _quarantine(store, sub);
-      AppLog.warn('trash log corrupt, refuse moveToTrash');
+      AppLog.error('trash log corrupt, refuse moveToTrash');
       return [];
     }
     final dataDirs = await _dataDirAbsPaths();
@@ -285,7 +292,7 @@ class TrashService {
       if (!seen.add(p)) continue;
       try {
         if (dataDirs.any((d) => isPathInside(p, d))) {
-          AppLog.warn('trash refuse path inside data dir: $p');
+          AppLog.warn('trash refuse path inside data dir');
           continue;
         }
         final identity = await captureIdentity(p);
@@ -331,7 +338,7 @@ class TrashService {
     final pendingBefore = await _readPending(store, sub);
     final pendingAll = [...pendingBefore, ...planned.map((e) => e.toJson())];
     if (!await _writePending(store, sub, pendingAll)) {
-      AppLog.warn('trash pending write failed, abort moveToTrash');
+      AppLog.error('trash pending write failed, abort moveToTrash');
       return [];
     }
     final copied = <TrashRecord>[];
@@ -353,7 +360,7 @@ class TrashService {
         // 哈希对不上删副本、不返回可删记录。
         if (r.contentHash.isNotEmpty &&
             await store.hashOf(sub, r.trashName) != r.contentHash) {
-          AppLog.warn('trash copy hash mismatch: ${r.trashName}');
+          AppLog.error('trash copy hash mismatch');
           await store.delete(sub, r.trashName);
           continue;
         }
@@ -376,7 +383,7 @@ class TrashService {
     }
     final merged = [...existing, ...copied.map((e) => e.toJson())];
     if (!await _writeLogVerified(store, sub, merged)) {
-      AppLog.warn('trash log write failed, rollback copies');
+      AppLog.error('trash log write failed, rollback copies');
       await rollback();
       return [];
     }
@@ -470,7 +477,7 @@ class TrashService {
       final tmp = File(tmpPath);
       if (await tmp.length() != r.size) return fail;
       if (r.contentHash.isNotEmpty && await hashFile(tmp) != r.contentHash) {
-        AppLog.warn('trash restore hash mismatch: ${r.trashName}');
+        AppLog.error('trash restore hash mismatch');
         return fail;
       }
       // 重命名前复查落点仍空着（POSIX rename 会覆盖）。
@@ -480,7 +487,7 @@ class TrashService {
       }
       await tmp.rename(finalPath);
     } catch (e) {
-      AppLog.warn('trash restore failed', e);
+      AppLog.error('trash restore failed', e);
       return fail;
     } finally {
       try {
@@ -576,10 +583,14 @@ class TrashService {
         try {
           final (:store, :sub) = await _ctx();
           final unresolved = await _reconcilePending(store, sub);
+          if (unresolved.contains('__pending_corrupt__')) {
+            AppLog.error('trash pending corrupt, sweep refused');
+            return 0;
+          }
           final log = await _readLogStrict(store, sub);
           if (log == null) {
             await _quarantine(store, sub);
-            AppLog.warn('trash log corrupt, sweep refused');
+            AppLog.error('trash log corrupt, sweep refused');
             return 0;
           }
           final known = <String>{
@@ -664,12 +675,23 @@ class TrashService {
     return {'root': DataDir.rootDesc, 'sub': sub, 'name': r.trashName};
   }
 
-  static Future<List<TrashRecord>> loadLog() =>
+  /// 后台读：日志损坏隔离副本并返回空（备份等路径用）。
+  /// 界面展示请走 [loadLogStrict]，免得把读取失败
+  /// 渲染成回收站为空。
+  static Future<List<TrashRecord>> loadLog() => _loadLog(strict: false);
+
+  /// 界面读：日志损坏抛 [TrashLogCorruptException]
+  /// （隔离副本照常留存），调用方据此显示错误态+重试，
+  /// 不冒充空回收站、也不把歌误判为无法恢复。
+  static Future<List<TrashRecord>> loadLogStrict() => _loadLog(strict: true);
+
+  static Future<List<TrashRecord>> _loadLog({required bool strict}) =>
       DataOpQueue.run('trash.loadLog', () async {
         final (:store, :sub) = await _ctx();
         final list = await _readLogStrict(store, sub);
         if (list == null) {
           await _quarantine(store, sub);
+          if (strict) throw const TrashLogCorruptException();
           return <TrashRecord>[];
         }
         final out = <TrashRecord>[];
@@ -678,7 +700,7 @@ class TrashService {
           // 逐条隔离（M19）：语义无效/重复条目跳过，不拖垮整表；
           // 原始条目仍留在日志里，清扫认领其文件不误删。
           if (!isValidTrashRecordMap(j)) {
-            AppLog.warn('trash skip invalid record: ${j['trashPath']}');
+            AppLog.warn('trash skip invalid record');
             continue;
           }
           try {
@@ -689,6 +711,59 @@ class TrashService {
           }
         }
         return out;
+      });
+
+  /// 界面展示用读取：日志损坏时 [ok] 为 false，界面显示错误态，
+  /// 不把损坏装成「回收站为空」。[loadLog] 吞错口径保持兼容。
+  static Future<({bool ok, List<TrashRecord> records})> loadLogResult() =>
+      DataOpQueue.run('trash.loadLogResult', () async {
+        final (:store, :sub) = await _ctx();
+        final list = await _readLogStrict(store, sub);
+        if (list == null) {
+          await _quarantine(store, sub);
+          return (ok: false, records: <TrashRecord>[]);
+        }
+        final out = <TrashRecord>[];
+        final seen = <String>{};
+        for (final j in list) {
+          if (!isValidTrashRecordMap(j)) continue;
+          try {
+            final r = TrashRecord.fromJson(j);
+            if (seen.add(r.trashName)) out.add(r);
+          } catch (e) {
+            AppLog.warn('trash skip bad record', e);
+          }
+        }
+        return (ok: true, records: out);
+      });
+
+  /// 清空范围内的实际文件计数（与 [clearAllDetailed] 同口径：
+  /// 日志/pending/.nomedia/隔离副本不算）。[orphan] 为无记录文件数，
+  /// 日志损坏时 [logOk] 为 false、orphan 不可知（记 0，界面不得据此
+  /// 声称没有孤儿）。
+  static Future<({int total, int orphan, bool logOk})> fileCounts() =>
+      DataOpQueue.run('trash.fileCounts', () async {
+        final (:store, :sub) = await _ctx();
+        final list = await _readLogStrict(store, sub);
+        final known = list == null
+            ? const <String>{}
+            : {
+                for (final e in list)
+                  (e['trashPath'] as String).split('/').last,
+              };
+        var total = 0;
+        var orphan = 0;
+        for (final ent in await store.list(sub)) {
+          if (ent.name == _logName ||
+              ent.name == _pendingName ||
+              ent.name == '.nomedia' ||
+              ent.name.startsWith('trash_log.corrupt-')) {
+            continue;
+          }
+          total++;
+          if (list != null && !known.contains(ent.name)) orphan++;
+        }
+        return (total: total, orphan: orphan, logOk: list != null);
       });
 
   /// 备份恢复：合并回收站记录，按文件名+时间去重，返回新增条数。
@@ -842,13 +917,16 @@ class TrashService {
           return (deleted: 0, failed: failed, logUpdated: true);
         }
         list.removeWhere(
-          (e) =>
-              goneNames.contains((e['trashPath'] as String).split('/').last),
+          (e) => goneNames.contains((e['trashPath'] as String).split('/').last),
         );
         final logUpdated = await _writeLogVerified(store, sub, list);
         // 文件已删是事实：日志写失败也如实报 deleted，
         // 不再用 0 虚报没删（M20）。
-        return (deleted: goneNames.length, failed: failed, logUpdated: logUpdated);
+        return (
+          deleted: goneNames.length,
+          failed: failed,
+          logUpdated: logUpdated,
+        );
       });
 
   /// 删除超过 maxAge 的回收站记录，返回实际清理数量。
@@ -911,4 +989,12 @@ class TrashService {
     }
     return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
+}
+
+/// 回收站日志损坏：严格读抛错，界面显示错误态，
+/// 历史记录不被覆盖、隔离副本另存。
+class TrashLogCorruptException implements Exception {
+  const TrashLogCorruptException();
+  @override
+  String toString() => 'TrashLogCorruptException';
 }

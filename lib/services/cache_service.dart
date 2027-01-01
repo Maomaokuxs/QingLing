@@ -19,7 +19,10 @@ class CacheService {
   static const maxTotalBytes = 50 * 1024 * 1024;
 
   /// 映射裁剪：只保留最后插入的 [max] 条（Map 保插入序）。
-  static Map<String, V> trimMap<V>(Map<String, V> map, [int max = maxEntriesPerCache]) {
+  static Map<String, V> trimMap<V>(
+    Map<String, V> map, [
+    int max = maxEntriesPerCache,
+  ]) {
     if (map.length <= max) return map;
     final keys = map.keys.toList();
     return {for (final k in keys.sublist(keys.length - max)) k: map[k] as V};
@@ -27,8 +30,11 @@ class CacheService {
 
   /// 五个扫描缓存统一存放目录：内部文档目录 cache/ 子目录。
   /// 旧位置（文档目录根）的缓存不迁移，启动时清理、重扫重建。
+  /// 测试注入文档目录；生产走 path_provider。
+  static Directory? debugDocumentsDir;
+
   static Future<Directory> cacheDir() async {
-    final base = await getApplicationDocumentsDirectory();
+    final base = debugDocumentsDir ?? await getApplicationDocumentsDirectory();
     final dir = Directory('${base.path}/cache');
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
@@ -42,7 +48,9 @@ class CacheService {
         final f = File('${base.path}/$n');
         if (await f.exists()) await f.delete();
       }
-    } catch (e) { AppLog.warn('cache_service ignored error', e); }
+    } catch (e) {
+      AppLog.warn('cache_service ignored error', e);
+    }
   }
 
   static const _names = [
@@ -77,16 +85,23 @@ class CacheService {
       var total = 0;
       for (final n in _names) {
         final f = File('${dir.path}/$n');
-        if (await f.exists()) { files.add(f); total += await f.length(); }
+        if (await f.exists()) {
+          files.add(f);
+          total += await f.length();
+        }
       }
       if (total <= limit) return;
-      files.sort((a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()));
+      files.sort(
+        (a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()),
+      );
       for (final f in files) {
         if (total <= limit) break;
         final len = await f.length();
         await f.delete();
         total -= len;
-        AppLog.warn('cache evicted over limit: ${f.path.split('/').last} $len bytes');
+        AppLog.info(
+          'cache evicted over limit: ${f.path.split('/').last} $len bytes',
+        );
       }
     } catch (e) {
       AppLog.warn('cache enforce limit failed', e);
@@ -101,7 +116,9 @@ class CacheService {
         final f = File('${dir.path}/$n');
         if (await f.exists()) total += await f.length();
       }
-    } catch (e) { AppLog.warn('cache_service ignored error', e); }
+    } catch (e) {
+      AppLog.warn('cache_service ignored error', e);
+    }
     return total;
   }
 
@@ -118,7 +135,11 @@ class CacheService {
           await f.delete();
         }
       }
-    } catch (e) { AppLog.warn('cache_service ignored error', e); }
+    } catch (e) {
+      // 清缓存失败不吞（#35）：抛给调用方如实提示。
+      AppLog.warn('cache_service clear failed', e);
+      rethrow;
+    }
     return freed;
   }
 }

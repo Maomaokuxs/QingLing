@@ -105,6 +105,34 @@ class ExportListService {
     });
   }
 
+  /// 手动导出记录保存（去重）：已有歌曲路径集合完全相同
+  /// 的手动导出记录时直接复用、不再新增，分享取消后重试
+  /// 或重复导出同一清单都不会堆重复记录。删除备份不参与
+  /// 去重（来源不同、用途不同）。返回 (记录, 是否新建)。
+  static Future<({ExportList list, bool created})> saveManualOnce(
+    List<DuplicateGroup> groups,
+  ) {
+    return DataOpQueue.run('exportList.saveManualOnce', () async {
+      final songs = groups.expand((g) => g.songs).toList();
+      final key = (songs.map((s) => s.path).toList()..sort()).join('\n');
+      final all = await _readStrict();
+      for (final e in all) {
+        if (e.source != 'manual') continue;
+        final eKey = (e.songs.map((s) => s.path).toList()..sort()).join('\n');
+        if (eKey == key) return (list: e, created: false);
+      }
+      final list = ExportList(
+        id: _newId(),
+        savedAt: DateTime.now(),
+        songs: songs,
+        source: 'manual',
+      );
+      all.insert(0, list);
+      await _write(all);
+      return (list: list, created: true);
+    });
+  }
+
   /// 删除前先行保存 pending 清单并回读验证：验证不过抛错，
   /// 调用方必须中止删除。返回的 id 供定案/取消。
   static Future<ExportList> savePendingDelete(List<SongFile> songs) async {
@@ -185,7 +213,9 @@ class ExportListService {
 
 
   /// 全部清单，最新在前。文件不存在返回空；损坏时隔离副本
-  /// 并返回空给界面展示，但保存路径走严格读、拒绝覆盖（D7）。
+  /// 并返回空（备份等后台路径用），保存路径走严格读、
+  /// 拒绝覆盖（D7）。界面展示请走 [loadAllStrict]，
+  /// 免得把读取失败渲染成真空状态。
   static Future<List<ExportList>> loadAll() =>
       DataOpQueue.run('exportList.loadAll', () async {
         try {
@@ -194,6 +224,16 @@ class ExportListService {
           return <ExportList>[];
         }
       });
+
+  /// 界面读：损坏抛 [ExportListCorruptException]（隔离副本
+  /// 照常留存），调用方据此显示错误态+重试，不冒充空清单。
+  static Future<List<ExportList>> loadAllStrict() =>
+      DataOpQueue.run('exportList.loadAllStrict', _readStrict);
+
+  /// [loadAllStrict] 的同义名：损坏/读取失败抛错，界面据此
+  /// 显示错误态，不把失败装成「暂无记录」。
+  static Future<List<ExportList>> loadAllOrThrow() =>
+      DataOpQueue.run('exportList.loadAllOrThrow', _readStrict);
 
   /// 严格读：损坏抛 [ExportListCorruptException] 并隔离副本，
   /// 调用方（删除流程）据此中止，绝不覆盖历史清单。
@@ -204,14 +244,14 @@ class ExportListService {
     try {
       raw = await f.readAsString();
     } catch (e) {
-      AppLog.warn('export_list_service read failed', e);
+      AppLog.error('export_list_service read failed', e);
       throw const ExportListCorruptException();
     }
     final Object? decoded;
     try {
       decoded = jsonDecode(raw);
     } catch (e) {
-      AppLog.warn('export_list_service corrupt', e);
+      AppLog.error('export_list_service corrupt', e);
       await _quarantine(f, raw);
       throw const ExportListCorruptException();
     }
@@ -247,10 +287,10 @@ class ExportListService {
       final dest = File('${f.parent.path}/$name');
       if (!await dest.exists()) {
         await dest.writeAsString(raw, flush: true);
-        AppLog.warn('export lists corrupt, quarantined as $name');
+        AppLog.error('export lists corrupt, quarantined as $name');
       }
     } catch (e) {
-      AppLog.warn('export_list_service quarantine failed', e);
+      AppLog.error('export_list_service quarantine failed', e);
     }
   }
 
@@ -332,7 +372,7 @@ class ExportListService {
         if (!ok) return null;
         return '${DataDir.displayPath}/${DataDir.listSub}/$name';
       } catch (e) {
-        AppLog.warn('export_list_service export text failed', e);
+        AppLog.error('export_list_service export text failed', e);
         return null;
       }
     });

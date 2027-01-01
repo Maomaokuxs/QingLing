@@ -269,7 +269,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
     // 串行队列、后续切歌全排队。不等待，只挂错误处理。
     unawaited(
       _player.play().catchError((Object e) {
-        AppLog.warn('player play failed', e);
+        AppLog.error('player play failed', e);
       }),
     );
   }
@@ -852,7 +852,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       // 陈旧事件：不改点播索引。若引擎真落在错误索引
       // （音频也串到第一首），seek 回点播曲；引擎已在
       // 点播曲只是事件迟到则不动，免得重播开头。
-      AppLog.warn('player stale index event ignored event=$i current=$_index');
+      AppLog.info('player stale index event ignored event=$i current=$_index');
       if (_player.currentIndex == i) {
         // seek 回点播曲进串行队列，执行时按身份重定位：
         // 排队期间用户已改点别的歌就不再 seek 回旧曲。
@@ -1141,7 +1141,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
         ),
       );
     } catch (e) {
-      AppLog.warn('player persist failed', e);
+      AppLog.error('player persist failed', e);
     }
   }
 
@@ -2108,7 +2108,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _persistSoon();
     } catch (e) {
       if (generation != _generation) return;
-      AppLog.warn('player playQueue failed', e);
+      AppLog.error('player playQueue failed', e);
       final c = current;
       if (c != null && c.isOnline) {
         // 直链已解析但设源加载失败（死链）：走引擎错误
@@ -2530,7 +2530,7 @@ class PlayerService extends BaseAudioHandler with ChangeNotifier {
       _persistSoon();
     } catch (e) {
       if (generation != _generation) return;
-      AppLog.warn('player jumpTo failed', e);
+      AppLog.error('player jumpTo failed', e);
       // seek 到死链上抛的源错误走同一换源重试入口，
       // 全失败停曲/封顶，不卡在错误态。
       if (e is PlayerException && e.code == 0) _onPlaybackError(e);

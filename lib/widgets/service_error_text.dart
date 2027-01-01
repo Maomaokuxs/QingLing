@@ -5,7 +5,8 @@ import '../services/service_error.dart';
 String serviceErrorText(ServiceError error) {
   return switch (error.code) {
     ServiceErrorCode.audioPermissionDenied => '未授予音频读取权限，请在系统设置中允许"音乐与音频"权限',
-    ServiceErrorCode.scanIncomplete => '扫描不完整（有目录读不了或文件批量失败），已保留上次完整结果',
+    ServiceErrorCode.scanIncomplete => '扫描未完成，已保留上次完整结果，请重试',
+    ServiceErrorCode.scanScopeEmpty => '扫描范围为空，请先在设置里选择至少一个目录，已保留上次完整结果',
     ServiceErrorCode.backupWriteFailed => '写入备份文件失败',
     ServiceErrorCode.backupVerifyFailed => '备份文件写入后校验失败',
     ServiceErrorCode.backupReadFailed => '备份文件读取失败',
@@ -14,7 +15,7 @@ String serviceErrorText(ServiceError error) {
     ServiceErrorCode.backupMissingFormatVersion => '备份文件缺少格式版本号',
     ServiceErrorCode.backupVersionTooHigh => '备份文件版本过高，请先升级清聆',
     ServiceErrorCode.backupMalformed => '备份文件结构不正确',
-    ServiceErrorCode.backupImportFailed => '恢复失败，已还原到恢复前状态',
+    ServiceErrorCode.backupImportFailed => '恢复失败',
     ServiceErrorCode.updateCurrentVersionUnreadable => '无法读取当前版本',
     ServiceErrorCode.updateServerStatus =>
       error.statusCode == null ? '服务器返回异常' : '服务器返回 ${error.statusCode}',
@@ -37,10 +38,19 @@ String serviceErrorText(ServiceError error) {
   };
 }
 
-/// 任意异常的展示文本：服务层错误按码映射，并保留原 Exception
-/// 前缀（扫描失败状态/提示原样显示 `Exception: <文案>`）；
-/// 其他异常原样 toString。
+/// 任意异常的展示文本：服务层错误按码映射；其他异常不直出
+/// 原文（可能含英文串、路径或链接），只给中性提示，
+/// 原异常由调用方记日志、经诊断导出查看。
 String errorDisplayText(Object error) {
-  if (error is ServiceError) return 'Exception: ${serviceErrorText(error)}';
-  return '$error';
+  if (error is ServiceError) return serviceErrorText(error);
+  return '原因不明，详情见诊断导出';
+}
+
+/// 歌单文件解析的 FormatException 只有这几句是服务层写好的人话，
+/// 其余（如 JSON 解码的英文串）一律换中性文案，不直出 message。
+String playlistImportErrorText(FormatException error) {
+  const known = {'不是歌单文件', '歌单格式损坏', '文件里没有歌单', '文件里没有歌曲'};
+  final msg = error.message;
+  if (known.contains(msg)) return '导入失败：$msg';
+  return '导入失败，文件内容无法识别，请确认选的是歌单文件';
 }

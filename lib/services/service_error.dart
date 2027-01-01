@@ -6,6 +6,9 @@ enum ServiceErrorCode {
   /// 扫描不完整（目录不可读/文件批量失败/缓存写失败），未盖章。
   scanIncomplete,
 
+  /// 扫描范围为空（限定目录但未选任何目录），未扫描、未盖章。
+  scanScopeEmpty,
+
   backupWriteFailed,
 
   backupVerifyFailed,

@@ -43,11 +43,11 @@ class MusicFreeRuntime {
       await _installEnv(runtime, const {});
       final load = await runtime.evaluate(asciiEscapeJs(_loadScript(code)));
       if (load.isError) {
-        throw OnlineException('插件加载失败：${_shortError(load.result)}');
+        throw _pluginError('插件加载失败，请确认选的是有效的插件文件', load.result);
       }
       final result = await runtime.evaluate('__ql_probe()');
       if (result.isError) {
-        throw OnlineException('插件读取失败：${_shortError(result.result)}');
+        throw _pluginError('插件读取失败，请确认选的是有效的插件文件', result.result);
       }
       // 插件返回只当数据解析：超大结果直接拒绝，不进模型层。
       if (result.result.length > 8 * 1024 * 1024) {
@@ -63,9 +63,10 @@ class MusicFreeRuntime {
     }
   }
 
-  static String _shortError(String raw) {
-    final s = raw.trim();
-    return s.length > 160 ? '${s.substring(0, 160)}…' : s;
+  /// 插件原话只进日志（写入层脱敏限长），界面只看分类人话。
+  static OnlineException _pluginError(String fallback, String raw) {
+    AppLog.warn('musicfree plugin raw error', raw);
+    return OnlineException(pluginFailureText(raw, fallback));
   }
 
   static String _loadScript(String code) =>
@@ -121,9 +122,7 @@ class MusicFreeRuntime {
             });
         if (load.isError) {
           runtime.dispose();
-          throw OnlineException(
-            '音源「${meta.platform}」加载失败：${_shortError(load.result)}',
-          );
+          throw _pluginError('音源「${meta.platform}」加载失败，请稍后再试', load.result);
         }
         if (_disposed) {
           runtime.dispose();
@@ -178,9 +177,7 @@ class MusicFreeRuntime {
         timeout: callTimeout,
       );
       if (result.isError) {
-        throw OnlineException(
-          '音源「${meta.platform}」调用失败：${_shortError(result.result)}',
-        );
+        throw _pluginError('音源「${meta.platform}」调用失败，请稍后再试', result.result);
       }
       // 插件返回只当数据解析：超大结果直接拒绝，不进模型层。
       if (result.result.length > 8 * 1024 * 1024) {
@@ -189,7 +186,10 @@ class MusicFreeRuntime {
       final decoded = jsonDecode(result.result);
       if (decoded is Map && decoded['ok'] == true) return decoded['data'];
       final error = decoded is Map ? '${decoded['error'] ?? ''}' : '';
-      throw OnlineException(error.isEmpty ? '音源「${meta.platform}」调用失败' : error);
+      if (error.isEmpty) {
+        throw OnlineException('音源「${meta.platform}」调用失败，请稍后再试');
+      }
+      throw _pluginError('音源「${meta.platform}」调用失败，请稍后再试', error);
     } on TimeoutException {
       // 超时已硬终止插件 isolate，下次调用重建。
       AppLog.warn('online plugin timeout platform=${meta.platform} $method');

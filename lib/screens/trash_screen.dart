@@ -13,10 +13,15 @@ import '../ui/qingling_ui.dart';
 /// 回收站：回收站文件 + 删除记录（原导出清单并入此处，
 /// 整理页不再有独立入口）。导出当前清单分享也在本页。
 class TrashScreen extends StatefulWidget {
-  const TrashScreen({super.key, this.groups = const []});
+  const TrashScreen({super.key, this.groups = const [], this.onRestored});
 
   /// 当前重复分组，用于导出当前清单分享。
   final List<DuplicateGroup> groups;
+
+  /// 恢复成功后回填曲库：调用方触发增量扫描并返回是否
+  /// 已启动刷新；未提供或返回 false 时界面明示下拉刷新，
+  /// 不让恢复的歌在曲库里无声缺席。
+  final bool Function()? onRestored;
   @override
   State<TrashScreen> createState() => _TrashScreenState();
 }
@@ -27,6 +32,14 @@ class _TrashScreenState extends State<TrashScreen> {
   bool loading = true;
   bool _acting = false;
 
+  // 两区各自的读取失败标记：失败显示错误态+重试，
+  // 不渲染空状态冒充真空，一区失败不拖垮另一区。
+  bool _recordsFailed = false;
+  bool _listsFailed = false;
+
+  /// 清空范围实际文件计数（含无记录孤儿），与清空口径一致。
+  ({int total, int orphan, bool logOk})? _counts;
+
   @override
   void initState() {
     super.initState();
@@ -36,14 +49,37 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _load() async {
     if (mounted) setState(() => loading = true);
     try {
-      records = await TrashService.loadLog();
-      records.sort((a, b) => b.time.compareTo(a.time));
-      lists = await ExportListService.loadAll();
+      final loaded = await TrashService.loadLogStrict();
+      loaded.sort((a, b) => b.time.compareTo(a.time));
+      records = loaded;
+      _recordsFailed = false;
     } catch (_) {
-      if (mounted) qSnack(context, '回收站记录读取失败');
-    } finally {
-      if (mounted) setState(() => loading = false);
+      records = [];
+      _recordsFailed = true;
     }
+    try {
+      lists = await ExportListService.loadAllStrict();
+      _listsFailed = false;
+    } catch (_) {
+      lists = [];
+      _listsFailed = true;
+    }
+    try {
+      _counts = await TrashService.fileCounts();
+    } catch (_) {
+      _counts = null;
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  /// 区块读取失败态：说明+重试，与真空状态明确区分。
+  Widget _errorState(String text) {
+    return QEmpty(
+      text,
+      icon: QIcons.warning,
+      actionLabel: '重试',
+      onAction: _load,
+    );
   }
 
   Future<void> _guarded(Future<void> Function() action) async {
@@ -63,12 +99,12 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _restoreInner(TrashRecord r) async {
     final result = await TrashService.restoreOneDetailed(r);
     if (!mounted) return;
+    final refreshStarted = result.ok && (widget.onRestored?.call() ?? false);
     qSnack(
       context,
       result.ok
-          ? result.renamed
-                ? '原位置已有文件，已恢复为 ${result.restoredPath}'
-                : '已恢复 ${r.name}'
+          ? '${result.renamed ? '原位置已有文件，已恢复为 ${result.restoredPath}' : '已恢复 ${r.name}'}'
+                '${refreshStarted ? '，正在刷新曲库' : '，回曲库下拉刷新后可见'}'
           : '恢复失败',
     );
     if (result.ok) _load();
@@ -114,12 +150,19 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _clearAll() => _guarded(() => _clearAllInner());
 
   Future<void> _clearAllInner() async {
-    if (records.isEmpty) return;
+    // 按实际文件计数确认（含无记录孤儿），不按记录数。
+    final counts = _counts ?? await TrashService.fileCounts();
+    if (!mounted || counts.total == 0) return;
+    final orphanNote = !counts.logOk
+        ? '（记录读取失败）'
+        : counts.orphan > 0
+        ? '（含 ${counts.orphan} 个无记录文件）'
+        : '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => QDialog(
         title: const Text('清空回收站'),
-        content: Text('将永久删除回收站内 ${records.length} 个文件，不可恢复'),
+        content: Text('将永久删除回收站内 ${counts.total} 个文件$orphanNote，不可恢复'),
         actions: [
           QButton(
             label: '取消',
@@ -168,19 +211,28 @@ class _TrashScreenState extends State<TrashScreen> {
       ),
     );
     if (fmt == null || !mounted) return;
-    try {
-      await ExportListService.save(widget.groups);
-    } catch (_) {
-      if (mounted) qSnack(context, '清单记录保存失败（历史清单可能损坏）');
-      return;
-    }
     final content = fmt == 'm3u'
         ? ExportListService.buildM3u(widget.groups)
         : ExportListService.buildText(widget.groups);
-    await ShareService.shareText(
+    // 先分享、成功后再存记录：分享没拉起就不产生记录，
+    // 重试不会堆重复记录；同内容已有手动记录时去重复用。
+    final shared = await ShareService.shareText(
       content,
       title: fmt == 'm3u' ? '分享重复清单（M3U）' : '分享重复清单',
     );
+    if (!mounted) return;
+    if (!shared) {
+      qSnack(context, '分享未完成，未保存导出记录，可重试');
+      return;
+    }
+    try {
+      final saved = await ExportListService.saveManualOnce(widget.groups);
+      if (mounted) {
+        qSnack(context, saved.created ? '已分享，导出记录已保存' : '已分享，已有相同导出记录，未重复保存');
+      }
+    } catch (_) {
+      if (mounted) qSnack(context, '已分享，但导出记录保存失败');
+    }
     if (mounted) _load();
   }
 
@@ -213,7 +265,7 @@ class _TrashScreenState extends State<TrashScreen> {
     try {
       await ExportListService.delete(list.id);
     } catch (_) {
-      if (mounted) qSnack(context, '删除记录失败（清单可能损坏）');
+      if (mounted) qSnack(context, '删除记录失败，详情见诊断导出');
       return;
     }
     if (mounted) _load();
@@ -237,7 +289,7 @@ class _TrashScreenState extends State<TrashScreen> {
     return QPage(
       title: '回收站',
       actions: [
-        if (records.isNotEmpty)
+        if ((_counts?.total ?? records.length) > 0)
           QIconButton(
             icon: QIcons.deleteSweep,
             tooltip: '清空回收站',
@@ -257,7 +309,7 @@ class _TrashScreenState extends State<TrashScreen> {
                     title: '导出当前清单',
                     subtitle: widget.groups.isEmpty
                         ? '暂无重复清单，请先扫描'
-                        : '${widget.groups.length} 组 · ${widget.groups.fold(0, (p, g) => p + g.songs.length)} 首，导出为文本或播放列表并分享，同时保存一条删除记录',
+                        : '${widget.groups.length} 组 · ${widget.groups.fold(0, (p, g) => p + g.songs.length)} 首，导出为文本或播放列表并分享，分享成功后保存一条手动导出记录',
                     trailing: const QChevron(),
                     onTap: _exportCurrent,
                   ),
@@ -268,7 +320,21 @@ class _TrashScreenState extends State<TrashScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const QSection('回收站文件'),
-                      if (records.isEmpty)
+                      if (_recordsFailed)
+                        _errorState('回收站记录读取失败。\n点重试重新读取。')
+                      else if (records.isEmpty && (_counts?.orphan ?? 0) > 0)
+                        QRow(
+                          leading: const QIconTile(QIcons.warning),
+                          title: '有 ${_counts!.orphan} 个无记录文件',
+                          subtitle: '没有恢复记录，无法逐个恢复，可清空回收站一并删除',
+                          trailing: QButton(
+                            label: '清空',
+                            compact: true,
+                            secondary: true,
+                            onTap: _clearAll,
+                          ),
+                        )
+                      else if (records.isEmpty)
                         const QEmpty(
                           '回收站为空',
                           icon: QIcons.box,
@@ -309,7 +375,9 @@ class _TrashScreenState extends State<TrashScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const QSection('删除记录'),
-                      if (lists.isEmpty)
+                      if (_listsFailed)
+                        _errorState('删除记录读取失败。\n点重试重新读取。')
+                      else if (lists.isEmpty)
                         const QEmpty(
                           '暂无删除记录',
                           icon: QIcons.list,
@@ -322,11 +390,11 @@ class _TrashScreenState extends State<TrashScreen> {
                             leading: const QIconTile(QIcons.list),
                             title: _fmtTime(list.savedAt),
                             subtitle:
-                                '${list.source == 'delete'
-                                    ? '删除备份 · '
-                                    : list.source == 'delete-pending'
-                                    ? '删除待确认 · '
-                                    : ''}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
+                                '${switch (list.source) {
+                                  'delete' => '删除备份 · ',
+                                  'delete-pending' => '删除待确认 · ',
+                                  _ => '手动导出 · ',
+                                }}${list.songs.length} 首 · 占用 ${_fmtBytes(list.totalSize)}',
                             trailing: QIconButton(
                               icon: QIcons.delete,
                               tooltip: '删除记录',
@@ -335,8 +403,10 @@ class _TrashScreenState extends State<TrashScreen> {
                             onTap: () => Navigator.push(
                               context,
                               QSlidePageRoute(
-                                builder: (_) =>
-                                    ExportListDetailScreen(list: list),
+                                builder: (_) => ExportListDetailScreen(
+                                  list: list,
+                                  onRestored: widget.onRestored,
+                                ),
                               ),
                             ).then((_) => _load()),
                           ),

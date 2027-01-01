@@ -43,7 +43,15 @@ ExportSongStatus songStatus(
 class ExportListDetailScreen extends StatefulWidget {
   final ExportList list;
 
-  const ExportListDetailScreen({super.key, required this.list});
+  /// 恢复成功后回填曲库（同回收站页口径）：返回是否已
+  /// 启动刷新，未启动时明示下拉刷新。
+  final bool Function()? onRestored;
+
+  const ExportListDetailScreen({
+    super.key,
+    required this.list,
+    this.onRestored,
+  });
 
   @override
   State<ExportListDetailScreen> createState() => _ExportListDetailScreenState();
@@ -55,6 +63,10 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
   bool loading = true;
   bool _restoring = false;
 
+  // 状态读取失败标记：失败显示错误态+重试，
+  // 不把整单歌误判为无法恢复。
+  bool _loadFailed = false;
+
   @override
   void initState() {
     super.initState();
@@ -65,15 +77,17 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     if (mounted) setState(() => loading = true);
     try {
       await _loadInner();
+      _loadFailed = false;
     } catch (_) {
-      if (mounted) qSnack(context, '清单状态读取失败');
+      statuses = {};
+      _loadFailed = true;
     } finally {
       if (mounted) setState(() => loading = false);
     }
   }
 
   Future<void> _loadInner() async {
-    final trash = await TrashService.loadLog();
+    final trash = await TrashService.loadLogStrict();
     // 同一原路径多条记录时取最新一条
     final trashByPath = <String, TrashRecord>{};
     for (final r in trash) {
@@ -110,7 +124,9 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
   }
 
   Future<void> _restoreInner(SongFile s) async {
-    final trash = await TrashService.loadLog();
+    // 严格读：日志损坏抛错走恢复失败提示，
+    // 不误报该歌曲已不在回收站。
+    final trash = await TrashService.loadLogStrict();
     TrashRecord? record;
     for (final r in trash) {
       if (r.originalPath == s.path) record = r;
@@ -122,12 +138,12 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
     }
     final result = await TrashService.restoreOneDetailed(record);
     if (!mounted) return;
+    final refreshStarted = result.ok && (widget.onRestored?.call() ?? false);
     qSnack(
       context,
       result.ok
-          ? result.renamed
-                ? '原位置已有文件，已恢复为 ${result.restoredPath}'
-                : '已恢复 ${s.displayName}'
+          ? '${result.renamed ? '原位置已有文件，已恢复为 ${result.restoredPath}' : '已恢复 ${s.displayName}'}'
+                '${refreshStarted ? '，正在刷新曲库' : '，回曲库下拉刷新后可见'}'
           : '恢复失败',
     );
     if (result.ok) _load();
@@ -176,7 +192,7 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
               padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
               child: Text(
                 '${widget.list.songs.length} 首 · 占用 ${_fmtBytes(widget.list.totalSize)}'
-                '${restorable.isNotEmpty ? ' · 其中 ${restorable.length} 首可在回收站恢复' : ''}',
+                '${!_loadFailed && restorable.isNotEmpty ? ' · 其中 ${restorable.length} 首可在回收站恢复' : ''}',
                 style: TextStyle(fontSize: 12, color: t.muted),
               ),
             ),
@@ -184,6 +200,13 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
               child: QCard(
                 child: loading
                     ? const QLoading()
+                    : _loadFailed
+                    ? QEmpty(
+                        '清单状态读取失败。\n点重试重新读取。',
+                        icon: QIcons.warning,
+                        actionLabel: '重试',
+                        onAction: _load,
+                      )
                     : songs.isEmpty
                     ? const QEmpty('清单为空', icon: QIcons.list)
                     : ListView.builder(

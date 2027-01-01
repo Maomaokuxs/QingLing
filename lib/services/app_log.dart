@@ -36,7 +36,8 @@ class AppLog {
   static File? get crashFile =>
       _dir == null ? null : File('${_dir!.path}/$_crashName');
 
-  static void info(String msg) => _write('INFO', msg);
+  static void info(String msg, [Object? error]) =>
+      _write('INFO', error == null ? msg : '$msg: $error');
 
   /// 标准格式事件日志：时间 [级别] [模块] 事件 k=v …。
   /// 字段值自动脱敏：完整链接只留域名，令牌类键不记值。
@@ -45,13 +46,24 @@ class AppLog {
     String event, {
     Map<String, Object?> fields = const {},
     bool warn = false,
+    bool error = false,
   }) {
     final parts = <String>[];
     for (final e in fields.entries) {
       if (e.value == null) continue;
       var v = '${e.value}';
       final k = e.key.toLowerCase();
-      if (k.contains('token') || k.contains('cookie') || k.contains('sign')) {
+      if (k.contains('token') ||
+          k.contains('cookie') ||
+          k.contains('sign') ||
+          k == 'title' ||
+          k == 'name' ||
+          k == 'song' ||
+          k == 'artist' ||
+          k == 'album' ||
+          k == 'path' ||
+          k == 'file' ||
+          k == 'filename') {
         v = '<redacted>';
       } else if (v.startsWith('http://') || v.startsWith('https://')) {
         v = Uri.tryParse(v)?.host ?? '<url>';
@@ -60,7 +72,11 @@ class AppLog {
       parts.add('${e.key}=$v');
     }
     _write(
-      warn ? 'WARN' : 'INFO',
+      error
+          ? 'ERROR'
+          : warn
+          ? 'WARN'
+          : 'INFO',
       '[$module] $event${parts.isEmpty ? '' : ' ${parts.join(' ')}'}',
     );
   }
@@ -75,26 +91,67 @@ class AppLog {
   /// 写入层统一脱敏：自由文本也过同一道。
   /// 链接只留域名，敏感键值与绝对路径不落盘。
   static String sanitize(String msg) {
-    var s = msg.replaceAllMapped(
+    var s = msg;
+    // Bearer 先跑：键值正则会先吃掉 Bearer 只留令牌（#31/#32 旧漏网）。
+    s = s.replaceAll(
+      RegExp(r'(Bearer|Basic)\s+[^\s,;]+', caseSensitive: false),
+      r'$1 <redacted>',
+    );
+    // Cookie 整段到行尾：分号分隔的后续键值不能漏。
+    s = s.replaceAllMapped(
+      RegExp(r'(cookie|set-cookie)(\s*[:=]\s*)[^\n]*', caseSensitive: false),
+      (m) => '${m.group(1)}${m.group(2)}<redacted>',
+    );
+    // JSON 形敏感键："token":"…" / 'secret': '…'。
+    s = s.replaceAllMapped(
+      RegExp(
+        r"""["']([a-z0-9_-]*(?:token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key))["'](\s*:\s*)(?:["'][^"']*["']|[0-9]+(?:\.[0-9]+)?|true|false|null)""",
+        caseSensitive: false,
+      ),
+      (m) => '"${m.group(1)}"${m.group(2)}"<redacted>"',
+    );
+    s = s.replaceAllMapped(
       RegExp(r'https?://[^\s)\]]+'),
       (m) => Uri.tryParse(m.group(0)!)?.host ?? '<url>',
     );
     s = s.replaceAllMapped(
       RegExp(
-        r'(token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key)(\s*[:=]\s*)[^\s,;]+',
+        r'([a-z0-9_-]*(?:token|sign|password|authorization|secret|auth|session|api[-_]?key))(\s*[:=]\s*)[^\s,;]+',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',
     );
     s = s.replaceAll(
-      RegExp(r'/(storage|sdcard|data/user|home)/[^\s:)\]]+'),
+      RegExp(r'(content|file)://[^\s:)\]]+'),
       '<path>',
     );
     s = s.replaceAll(
-      RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
-      'Bearer <redacted>',
+      RegExp(r'/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/(?:[^\s,;)\].]+ )*[^\s,;)\]]*\.[a-z0-9]{1,5}(?![/\w])|/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/[^\s,;)\]]+'),
+      '<path>',
     );
+    s = s.replaceAll(RegExp(r'songs=\[[^\]]*\]'), 'songs=<redacted>');
     s = s.replaceAll(RegExp(r'\b[0-9a-fA-F]{32,}\b'), '<redacted>');
+    s = s.replaceAllMapped(
+      RegExp(
+        r'(title|song|artist|album|filename|file|path|name|displaytitle|displayname|歌名|歌手|专辑|文件名|路径)(\s*[:=]\s*)[^,;\]\n]+',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<redacted>',
+    );
+    s = s.replaceAllMapped(
+      RegExp(
+        r"""["'][^"']*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)["']""",
+        caseSensitive: false,
+      ),
+      (_) => '<file>',
+    );
+    s = s.replaceAll(
+      RegExp(
+        r'[^\s:;,=]+(?: [^\s:;,=]+)*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)\b',
+        caseSensitive: false,
+      ),
+      '<file>',
+    );
     return s;
   }
 
@@ -141,14 +198,16 @@ class AppLog {
     final f = crashFile;
     if (f == null) return;
     try {
-      f.writeAsStringSync(
-        '清聆崩溃记录\n'
-        '版本：$version\n'
-        '时间：${DateTime.now().toIso8601String()}\n'
-        '错误：${sanitize('$error')}\n'
-        '堆栈：\n${sanitize('$stack')}\n',
-        flush: true,
-      );
+      var text =
+          '清聆崩溃记录\n'
+          '版本：$version\n'
+          '时间：${DateTime.now().toIso8601String()}\n'
+          '错误：${sanitize('$error')}\n'
+          '堆栈：\n${sanitize('$stack')}\n';
+      if (text.length > maxLineChars) {
+        text = '${text.substring(0, maxLineChars)}…<truncated>';
+      }
+      f.writeAsStringSync(text, flush: true);
     } catch (_) {}
   }
 
@@ -157,7 +216,8 @@ class AppLog {
     final f = _file;
     if (f == null || !f.existsSync()) return '（无日志）';
     try {
-      final text = f.readAsStringSync();
+      // 读出再清洗一道：旧版本落盘的行可能没过写入脱敏。
+      final text = sanitize(f.readAsStringSync());
       if (text.length <= maxChars) return text;
       return text.substring(text.length - maxChars);
     } catch (_) {
@@ -169,7 +229,7 @@ class AppLog {
     final f = crashFile;
     if (f == null || !f.existsSync()) return '（无崩溃记录）';
     try {
-      return f.readAsStringSync();
+      return sanitize(f.readAsStringSync());
     } catch (_) {
       return '（崩溃记录读取失败）';
     }
