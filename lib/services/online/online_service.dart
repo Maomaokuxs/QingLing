@@ -685,6 +685,25 @@ class OnlineService {
   static bool hasResolverForPlatform(String platform) =>
       enabledLxSources.any((s) => s.lxSources.containsKey(platform));
 
+  /// 无可用解析源时分清原因：支持该平台的源已停用 /
+  /// 已启用源都不支持该平台 / 还没导入落雪源。
+  static String noResolverMessage(String platform) {
+    final label = builtinPlatformLabel(platform);
+    final lxAll = sources.where((s) => s.isLx).toList();
+    if (lxAll.any((s) => !s.enabled && s.lxSources.containsKey(platform))) {
+      return '支持$label的解析源已停用，去音源页启用后才能播放，当前只能搜索';
+    }
+    if (lxAll.any((s) => s.enabled)) {
+      return '已启用的解析源都不支持$label，$label歌曲当前只能搜索；'
+          '导入支持$label的落雪源后才能播放';
+    }
+    if (lxAll.isNotEmpty) {
+      return '落雪源都已停用，去音源页启用支持$label的源后才能播放，当前只能搜索';
+    }
+    return '没有可用的播放解析源：$label歌曲需要导入支持$label的'
+        '落雪源才能播放，当前只能搜索';
+  }
+
   /// 推荐歌单（无标签取默认推荐；插件没实现返回空页）。
   static Future<OnlinePage<OnlinePlaylist>> recommendSheets(
     String sourceId, {
@@ -898,6 +917,9 @@ class OnlineService {
       online,
       excludeUrls: excludeUrls,
       quality: quality,
+      // 内置平台歌的平台是确定的，不靠名字推断，
+      // 推断落空会让同平台源竞速整段跳过还报误导文案。
+      platformOverride: builtinPlatformOf(song.sourceId),
     );
     final lxUrl = lx.url;
     if (lxUrl != null) {
@@ -915,20 +937,17 @@ class OnlineService {
     if (builtinPlatform != null) {
       final label = builtinPlatformLabel(builtinPlatform);
       if (!hasResolverForPlatform(builtinPlatform)) {
-        throw OnlineException(
-          '没有可用的播放解析源：$label歌曲需要导入支持$label的'
-          '落雪源才能播放，当前只能搜索',
-        );
+        throw OnlineException(noResolverMessage(builtinPlatform));
       }
       final detail = lx.error;
       final kind = classifyResolveError(detail);
+      final tried = lx.candidates > 0 ? '已试 ${lx.candidates} 个支持$label的源，' : '';
+      final suffix = detail == null || detail.isEmpty ? '' : '（$detail）';
       throw OnlineException(switch (kind) {
-        ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
-        ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
-        ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
-        ResolveFailKind.unknown =>
-          '没能解析这首$label歌曲的播放地址，请稍后再试'
-              '${detail == null || detail.isEmpty ? '' : '（$detail）'}',
+        ResolveFailKind.restricted => '$tried该歌曲受平台限制，暂无法播放$suffix',
+        ResolveFailKind.timeout => '$tried解析超时，网络或音源后端较慢，请稍后再试$suffix',
+        ResolveFailKind.backend => '$tried音源后端暂时不可用，请稍后再试$suffix',
+        ResolveFailKind.unknown => '$tried没能解析这首$label歌曲的播放地址，请稍后再试$suffix',
       });
     }
     Map? raw;
@@ -1011,21 +1030,29 @@ class OnlineService {
   /// 无匹配落雪源/全部失败返回 url 为 null 并带最后一个
   /// 失败原因（调用方回退曲库插件或把原因透传给用户，
   /// 不吞成一句笼统提示）。
-  static Future<({String? url, String? error, bool upgraded})> _resolveViaLx(
+  static Future<({String? url, String? error, bool upgraded, int candidates})>
+  _resolveViaLx(
     SongFile song,
     OnlineSong online, {
     Set<String> excludeUrls = const {},
     String? quality,
+    String? platformOverride,
   }) async {
-    final lxPlatform = inferLxPlatform(
-      sourceName: song.sourceName ?? online.sourceName,
-      raw: online.raw,
-    );
-    if (lxPlatform == null) return (url: null, error: null, upgraded: false);
+    final lxPlatform =
+        platformOverride ??
+        inferLxPlatform(
+          sourceName: song.sourceName ?? online.sourceName,
+          raw: online.raw,
+        );
+    if (lxPlatform == null) {
+      return (url: null, error: null, upgraded: false, candidates: 0);
+    }
     final unsorted = enabledLxSources
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
-    if (unsorted.isEmpty) return (url: null, error: null, upgraded: false);
+    if (unsorted.isEmpty) {
+      return (url: null, error: null, upgraded: false, candidates: 0);
+    }
     // 健康分主导排序：unsorted 是用户手动顺序（落盘
     // 保持），常态只作健康接近/无数据时兜底；用户刚
     // 拖动调整后的短期窗口内手动顺序优先。慢/常失败
@@ -1049,12 +1076,13 @@ class OnlineService {
 
     Future<({String url, bool upgraded})> attempt(OnlineSourceMeta meta) async {
       final supported = meta.lxSources[lxPlatform] ?? const <String>[];
-      final qualities = [
-        for (final q in lxQualityOrder(quality ?? _quality))
-          if (supported.contains(q)) q,
-      ];
+      final qualities = lxAttemptQualities(
+        preferredOrder: lxQualityOrder(quality ?? _quality),
+        sourceSupported: supported,
+        songTypes: lxSongTypesOf(online.raw),
+      );
       Object? lastError;
-      for (final quality in qualities.isEmpty ? ['128k'] : qualities) {
+      for (final quality in qualities) {
         try {
           final runtime = await _lxPool.obtain(
             meta,
@@ -1155,7 +1183,12 @@ class OnlineService {
           );
         },
       );
-      return (url: win.value.url, error: null, upgraded: win.value.upgraded);
+      return (
+        url: win.value.url,
+        error: null,
+        upgraded: win.value.upgraded,
+        candidates: candidates.length,
+      );
     } on RaceAllFailed catch (e) {
       var message = e.lastError is OnlineException
           ? (e.lastError! as OnlineException).message
@@ -1167,6 +1200,7 @@ class OnlineService {
         url: null,
         error: message.isEmpty ? null : message,
         upgraded: false,
+        candidates: candidates.length,
       );
     }
   }

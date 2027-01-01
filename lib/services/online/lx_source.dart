@@ -288,6 +288,52 @@ Map<String, dynamic> buildLxMusicInfo({
   return info;
 }
 
+/// 本路实际尝试的音质档：源声明档位 ∩ 歌曲自带
+/// types 档位，按用户偏好顺序。歌曲 types 只有
+/// 128k（如酷狗排行）时不再先试 320k——脚本对
+/// 没有的档常报受限，旧逻辑受限即认输本路，
+/// 128k 根本没机会试，多源竞速看着像没找。
+/// 歌曲没带 types 时按源声明档位试；交集为空
+/// 时退回歌曲档位里源支持的最低档兜底。
+List<String> lxAttemptQualities({
+  required List<String> preferredOrder,
+  required List<String> sourceSupported,
+  required Set<String> songTypes,
+}) {
+  final declared = [
+    for (final q in preferredOrder)
+      if (sourceSupported.contains(q)) q,
+  ];
+  if (songTypes.isEmpty) return declared.isEmpty ? const ['128k'] : declared;
+  final both = [
+    for (final q in declared)
+      if (songTypes.contains(q)) q,
+  ];
+  if (both.isNotEmpty) return both;
+  for (final q in const ['128k', '320k', 'flac', 'flac24bit']) {
+    if (songTypes.contains(q) && sourceSupported.contains(q)) return [q];
+  }
+  return declared.isEmpty ? const ['128k'] : declared;
+}
+
+/// 从 musicInfo raw 抽歌曲自带音质档位集合。
+Set<String> lxSongTypesOf(Map<String, dynamic> raw) {
+  final out = <String>{};
+  final types = raw['types'];
+  if (types is List) {
+    for (final e in types) {
+      if (e is Map && e['type'] is String) out.add(e['type'] as String);
+    }
+  }
+  final map = raw['_types'];
+  if (map is Map) {
+    for (final k in map.keys) {
+      if (k is String) out.add(k);
+    }
+  }
+  return out;
+}
+
 /// 校验落雪 musicUrl 返回：必须是 http(s) 字符串且
 /// 长度 ≤2048（官方宿主口径），合格返回原串，否则 null。
 String? validateLxMusicUrl(Object? value) {
