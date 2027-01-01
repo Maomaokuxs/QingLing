@@ -858,36 +858,58 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         return ListView(
           padding: EdgeInsets.fromLTRB(16, 4, 16, _dockInset),
           children: [
-            const QSection('热歌榜'),
-            QCard(
-              child: Column(
-                children: [
-                  for (var i = 0; i < hot.length; i++)
-                    OnlineSongRow(
-                      song: hot[i],
-                      rank: i + 1,
-                      onTap: () => _playSongs(hot, i),
-                    ),
-                ],
-              ),
-            ),
+            _rankSection(t, '热歌榜', hot),
             const SizedBox(height: 14),
-            const QSection('新歌榜'),
-            QCard(
-              child: Column(
-                children: [
-                  for (var i = 0; i < fresh.length; i++)
-                    OnlineSongRow(
-                      song: fresh[i],
-                      rank: i + 1,
-                      onTap: () => _playSongs(fresh, i),
-                    ),
-                ],
-              ),
-            ),
+            _rankSection(t, '新歌榜', fresh),
           ],
         );
     }
+  }
+
+  /// 单榜分区（#1）：空榜不画空白卡，给失败说明与重试，
+  /// 点重试强制重拉两榜（空榜未进缓存，本就会再拉）。
+  Widget _rankSection(QTokens t, String title, List<OnlineSong> songs) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        QSection(title),
+        QCard(
+          child: songs.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 18,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '$title加载失败',
+                          style: TextStyle(color: t.muted, fontSize: 14),
+                        ),
+                      ),
+                      QButton(
+                        label: '重试',
+                        secondary: true,
+                        compact: true,
+                        onTap: () => _loadBrowse(force: true),
+                      ),
+                    ],
+                  ),
+                )
+              : Column(
+                  children: [
+                    for (var i = 0; i < songs.length; i++)
+                      OnlineSongRow(
+                        song: songs[i],
+                        rank: i + 1,
+                        onTap: () => _playSongs(songs, i),
+                      ),
+                  ],
+                ),
+        ),
+      ],
+    );
   }
 
   Widget _songList(QTokens t, String title, List<OnlineSong> songs) {

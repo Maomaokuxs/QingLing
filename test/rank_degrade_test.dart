@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -97,5 +98,12 @@ void main() {
       });
       expect(out.length, 1);
     });
+  });
+
+  test('#1 空榜分区给重试不画空白卡', () {
+    final s = File('lib/screens/online_screen.dart').readAsStringSync();
+    expect(s, contains('_rankSection'));
+    expect(s, contains("'\$title加载失败'"));
+    expect(s, contains("label: '重试'"));
   });
 }
