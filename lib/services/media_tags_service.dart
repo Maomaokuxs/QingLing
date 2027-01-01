@@ -97,9 +97,7 @@ class MediaTagsCache {
         if (st.type == FileSystemEntityType.notFound) {
           parts.add('0');
         } else {
-          parts.add(
-            '1:${st.size}:${st.modified.millisecondsSinceEpoch}',
-          );
+          parts.add('1:${st.size}:${st.modified.millisecondsSinceEpoch}');
         }
       } catch (_) {
         parts.add('?');
@@ -264,8 +262,7 @@ class CoverArtService {
       now.difference(modified) >= negativeCacheTtl;
 
   static bool shouldRetryCoverFail(DateTime? lastFailAt, DateTime now) =>
-      lastFailAt == null ||
-      now.difference(lastFailAt) >= coverFailRetryDelay;
+      lastFailAt == null || now.difference(lastFailAt) >= coverFailRetryDelay;
 
   /// 失效某路径全部档位封面（外部编辑后调用）。
   static void invalidatePath(String path) {
@@ -425,6 +422,35 @@ class CoverArtService {
     } catch (e) {
       AppLog.warn('cover thumb prune failed', e);
     }
+  }
+
+  /// 清除全部磁盘缩略图与内存缓存（数据概览用）。
+  /// 只删缩略图目录内的普通文件，不跟随符号链接；
+  /// 目录本身是链接时拒绝。返回释放字节数。
+  static Future<int> clearDiskCache({Directory? dirOverride}) async {
+    _cache.clear();
+    _negativeAt.clear();
+    _failAt.clear();
+    _cacheBytes = 0;
+    final dir = dirOverride ?? await _diskDir();
+    if (dir == null) return 0;
+    var freed = 0;
+    try {
+      if (!await dir.exists()) return 0;
+      final type = await FileSystemEntity.type(dir.path, followLinks: false);
+      if (type == FileSystemEntityType.link) return 0;
+      await for (final e in dir.list(followLinks: false)) {
+        if (e is File) {
+          try {
+            freed += await e.length();
+            await e.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (e) {
+      AppLog.warn('cover thumb clear failed', e);
+    }
+    return freed;
   }
 
   static void _remember(String key, Uint8List? bytes) {

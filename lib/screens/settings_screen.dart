@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import '../models/duplicate_group.dart';
 import '../services/backup_service.dart';
-import '../services/cache_service.dart';
 import '../services/data_dir.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +16,7 @@ import '../ui/qingling_ui.dart';
 import '../services/ignore_service.dart';
 import '../services/app_log.dart';
 import '../widgets/service_error_text.dart';
+import 'data_overview_screen.dart';
 import 'online_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -319,7 +319,7 @@ class _Row extends StatelessWidget {
     '封面加歌词' => QIcons.lyrics,
     '导出清单' => QIcons.list,
     '导出诊断' => QIcons.bug,
-    '目录统计' => QIcons.chart,
+    '目录统计' || '数据概览' => QIcons.chart,
     '歌词去重' => QIcons.lyrics,
     '关于' => QIcons.info,
     '数据' => QIcons.backup,
@@ -367,8 +367,8 @@ class _Row extends StatelessWidget {
     '忽略的分组' =>
       '用途：你判定不是重复、点了忽略的分组存放在这里，以后扫描不再出现。'
           '想反悔时进来逐条恢复。',
-    '清除扫描缓存' =>
-      '用途：扫描结果不对劲、或想让指纹全部重算时清掉缓存，下次扫描从头算。'
+    '数据概览' =>
+      '用途：看应用各部分占了多少空间，缓存可以逐项或一键清理。'
           '只清缓存，不动歌曲、回收站和设置。',
     '数据目录' =>
       '用途：回收站、备份、清单存放在哪。默认在 Download/清聆，卸载不丢；'
@@ -435,99 +435,6 @@ class _SectionHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(6, 6, 6, 10),
     child: Text(title, style: QTokens.of(context).sectionLabel),
   );
-}
-
-/// 缓存行：显示扫描缓存大小，一键清除（含确认框）
-class _CacheTile extends StatefulWidget {
-  const _CacheTile();
-
-  @override
-  State<_CacheTile> createState() => _CacheTileState();
-}
-
-class _CacheTileState extends State<_CacheTile> {
-  int? _bytes;
-  bool _clearing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _reload();
-  }
-
-  Future<void> _reload() async {
-    try {
-      final b = await CacheService.sizeBytes();
-      if (mounted) setState(() => _bytes = b);
-    } catch (_) {
-      if (mounted) setState(() => _bytes = 0);
-    }
-  }
-
-  String _fmt(int b) {
-    if (b < 1024) return '$b B';
-    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
-    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
-  }
-
-  Future<void> _confirmClear() async {
-    if (_clearing) return;
-    _clearing = true;
-    try {
-      await _confirmClearInner();
-    } catch (_) {
-      if (mounted) qSnack(context, '清除缓存失败');
-    } finally {
-      _clearing = false;
-    }
-  }
-
-  Future<void> _confirmClearInner() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => QDialog(
-        title: const Text('清除扫描缓存？'),
-        content: const Text(
-          '将删除扫描结果、文件指纹、声学指纹、封面/歌词四项缓存。'
-          '下次扫描会重新计算、慢一些，但扫描结果不受影响。'
-          '回收站和各项设置不会被清除。',
-        ),
-        actions: [
-          QButton(
-            label: '取消',
-            secondary: true,
-            onTap: () => Navigator.pop(c, false),
-          ),
-          QButton(
-            label: '清除',
-            danger: true,
-            onTap: () => Navigator.pop(c, true),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final freed = await CacheService.clearAll();
-    await _reload();
-    if (mounted) {
-      qSnack(context, '已清除扫描缓存，释放 ${_fmt(freed)}');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final b = _bytes;
-    return _Row(
-      title: '清除扫描缓存',
-      subtitle: b == null ? '正在统计…' : '当前缓存 ${_fmt(b)}，清除后下次扫描变慢，结果不受影响',
-      trailing: QButton(
-        label: '清除',
-        secondary: true,
-        compact: true,
-        onTap: b != null && b > 0 ? _confirmClear : null,
-      ),
-    );
-  }
 }
 
 /// 忽略分组逐条列表：每条单独恢复，底部保留全部清除。
@@ -1267,7 +1174,17 @@ class DataScreen extends StatelessWidget {
           QCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [const QSection('缓存'), const _CacheTile()],
+              children: [
+                const QSection('缓存'),
+                _Row(
+                  title: '数据概览',
+                  subtitle: '应用整体占用与缓存清理',
+                  onTap: () => Navigator.push(
+                    context,
+                    QSlidePageRoute(builder: (_) => const DataOverviewScreen()),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
