@@ -569,4 +569,12 @@ void main() {
     expect(src, contains('PlaylistsScreen(coordinator:'));
     expect(src, contains('歌单管理'));
   });
+
+  test('#24 导入反馈与链接竞态守卫', () {
+    final src = File('lib/screens/online_screen.dart').readAsStringSync();
+    expect(src, contains('所选文件无法直接读取'));
+    expect(src, contains('_parseSeq'));
+    expect(src, contains('链接已变化，请重新解析'));
+    expect(src, contains('songsSnapshot'));
+  });
 }

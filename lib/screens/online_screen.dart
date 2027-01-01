@@ -1979,6 +1979,9 @@ class _LinkImportPageState extends State<LinkImportPage> {
   final _nameController = TextEditingController();
   bool _parsing = false;
   bool _saving = false;
+
+  /// 解析代次（#24）：解析期间改链接，迟到结果不串入预览。
+  int _parseSeq = 0;
   String? _error;
   bool _complete = true;
   List<OnlineSong> _songs = const [];
@@ -1997,13 +2000,23 @@ class _LinkImportPageState extends State<LinkImportPage> {
       qSnack(context, '先粘贴歌单链接');
       return;
     }
+    final seq = ++_parseSeq;
     setState(() {
       _parsing = true;
       _error = null;
     });
     try {
       final result = await OnlineService.importSheetByLink(text);
-      if (!mounted) return;
+      if (!mounted || seq != _parseSeq) return;
+      if (_controller.text.trim() != text) {
+        setState(() {
+          _parsing = false;
+          _error = '链接已变化，请重新解析';
+          _songs = const [];
+          _localMatches = const [];
+        });
+        return;
+      }
       final matches = OnlineService.matchLocal(
         result.songs,
         widget.coordinator.allSongs,
@@ -2018,7 +2031,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
         }
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _parseSeq) return;
       setState(() {
         _parsing = false;
         _error = e is OnlineException ? e.message : '链接解析失败';
@@ -2027,7 +2040,11 @@ class _LinkImportPageState extends State<LinkImportPage> {
   }
 
   Future<void> _save() async {
-    if (_songs.isEmpty || _saving) return;
+    if (_songs.isEmpty || _saving || _parsing) return;
+    // 快照本轮预览（#24）：保存期间再解析不串歌单。
+    final songsSnapshot = _songs;
+    final matchesSnapshot = _localMatches;
+    final completeSnapshot = _complete;
     setState(() => _saving = true);
     try {
       final name = _nameController.text.trim().isEmpty
@@ -2036,8 +2053,8 @@ class _LinkImportPageState extends State<LinkImportPage> {
       final playlist = await PlaylistService.create(name);
       if (playlist == null) throw const OnlineException('新建歌单失败，未保存，请重试');
       final files = <SongFile>[
-        for (var i = 0; i < _songs.length; i++)
-          _localMatches[i] ?? _songs[i].toSongFile(),
+        for (var i = 0; i < songsSnapshot.length; i++)
+          matchesSnapshot[i] ?? songsSnapshot[i].toSongFile(),
       ];
       final added = await PlaylistService.addSongs(playlist.id, files);
       if (added <= 0) {
@@ -2047,7 +2064,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
       if (!mounted) return;
       qSnack(
         context,
-        _complete
+        completeSnapshot
             ? '已保存到歌单「${playlist.name}」，共 $added 首'
             : '已保存到歌单「${playlist.name}」，共 $added 首，只拉到一部分，后面的没拉完',
       );
@@ -2687,7 +2704,15 @@ Future<void> importSourcePlugin(BuildContext context) async {
       for (final f in result?.files ?? const <PlatformFile>[])
         if (f.path != null) f.path!,
     ];
-    if (paths.isEmpty || !rootContext.mounted) return;
+    if (paths.isEmpty) {
+      // 选了文件但拿不到本地路径（云盘/内容 URI 等）：
+      // 明示反馈不静默（#24）；用户主动取消才静默。
+      if (result != null && result.files.isNotEmpty) {
+        qSnackMessenger(messenger, '所选文件无法直接读取，请先保存到本地文件再导入');
+      }
+      return;
+    }
+    if (!rootContext.mounted) return;
     final ok = await qConfirm(
       rootContext,
       title: '导入音源插件',

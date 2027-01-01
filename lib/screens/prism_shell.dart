@@ -6669,6 +6669,7 @@ class _DrawerGlyph extends StatelessWidget {
           'add' => Icon(QIcons.add, size: 36, color: t.primary),
           'online' => Icon(QIcons.online, size: 36, color: t.primary),
           'album' => Icon(QIcons.album, size: 36, color: t.primary),
+          'playlist' => Icon(QIcons.playlist, size: 36, color: t.primary),
           'artist' => Icon(QIcons.artist, size: 36, color: t.primary),
           _ => CustomPaint(size: const Size(42, 42), painter: _DiscPainter(t)),
         },
