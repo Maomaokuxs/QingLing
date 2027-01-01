@@ -58,7 +58,12 @@ class _PrismShellState extends State<PrismShell>
     with SingleTickerProviderStateMixin {
   final coordinator = ScanCoordinator();
   final _pageController = PageController();
+  final _libraryKey = GlobalKey<_LibraryPageState>();
   int _tab = 0;
+
+  /// 搜索/抽屉开着时横滑不切页（先收起再切），
+  /// 免得切走后返回键被看不见的搜索/抽屉消费。
+  bool _pageDragBlocked = false;
 
   /// 三页横滑切页手动驱动：PageView 本身不可滚，横滑经
   /// 方向锁定识别器（横向占优才锁定）后在此跟手移页，
@@ -67,13 +72,15 @@ class _PrismShellState extends State<PrismShell>
   double _pageDragDx = 0;
 
   void _pageDragStart(DragStartDetails _) {
-    if (!_pageController.hasClients) return;
+    _pageDragBlocked =
+        _tab == 0 && (_libraryKey.currentState?.overlayOpen ?? false);
+    if (_pageDragBlocked || !_pageController.hasClients) return;
     _pageDragStartPixels = _pageController.position.pixels;
     _pageDragDx = 0;
   }
 
   void _pageDragUpdate(DragUpdateDetails d) {
-    if (!_pageController.hasClients) return;
+    if (_pageDragBlocked || !_pageController.hasClients) return;
     _pageDragDx += d.delta.dx;
     final position = _pageController.position;
     position.jumpTo(
@@ -85,6 +92,10 @@ class _PrismShellState extends State<PrismShell>
   }
 
   void _pageDragEnd(DragEndDetails d) {
+    if (_pageDragBlocked) {
+      _pageDragBlocked = false;
+      return;
+    }
     if (!_pageController.hasClients) return;
     final page = _pageController.page ?? _tab.toDouble();
     final v = d.primaryVelocity ?? 0;
@@ -100,6 +111,10 @@ class _PrismShellState extends State<PrismShell>
   }
 
   void _pageDragCancel() {
+    if (_pageDragBlocked) {
+      _pageDragBlocked = false;
+      return;
+    }
     if (!_pageController.hasClients) return;
     final target = (_pageController.page ?? _tab.toDouble()).round().clamp(
       0,
@@ -155,6 +170,22 @@ class _PrismShellState extends State<PrismShell>
   /// 扫完自动跳重复歌曲二级页出结果；扫描失败停在整理页。
   bool _decisionOpen = false;
 
+  /// 切标签页统一入口：离开曲库前先收起搜索/抽屉，
+  /// 不让不可见的浮层留到别的页消费返回键。
+  void _switchTab(
+    int i, {
+    Duration duration = const Duration(milliseconds: 420),
+  }) {
+    if (i == _tab) return;
+    if (_tab == 0) _libraryKey.currentState?.closeOverlaysForTabSwitch();
+    setState(() => _tab = i);
+    _pageController.animateToPage(
+      i,
+      duration: duration,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   Future<void> _scanThenDecision({String? focusGroupKey}) async {
     if (_organizePending || coordinator.scanning) {
       if (mounted) qSnack(context, '正在整理，扫完会自动打开结果');
@@ -162,14 +193,7 @@ class _PrismShellState extends State<PrismShell>
     }
     _organizePending = true;
     try {
-      if (_tab != 1) {
-        setState(() => _tab = 1);
-        _pageController.animateToPage(
-          1,
-          duration: const Duration(milliseconds: 420),
-          curve: Curves.easeOutCubic,
-        );
-      }
+      _switchTab(1);
       final outcome = await coordinator.scan();
       if (!mounted) return;
       // 取消/失败是半成品：停在整理页，不进二级页
@@ -295,7 +319,9 @@ class _PrismShellState extends State<PrismShell>
                     children: [
                       _KeepAlivePage(
                         child: _LibraryPage(
+                          key: _libraryKey,
                           coordinator: coordinator,
+                          isCurrentPage: _tab == 0,
                           onOpenDecisionGroup: _openDecisionGroup,
                         ),
                       ),
@@ -372,16 +398,11 @@ class _PrismShellState extends State<PrismShell>
                     ),
                   ),
                   onChanged: (i) {
-                    if (i == _tab) return;
-                    setState(() => _tab = i);
                     // 不用过冲弹性曲线：过冲段会被 PageView 钳制，
                     // 表现为某些方向没有平移动画；统一 easeOutCubic，
-                    // 三页任意方向同款整页横向平移。
-                    _pageController.animateToPage(
-                      i,
-                      duration: const Duration(milliseconds: 420),
-                      curve: Curves.easeOutCubic,
-                    );
+                    // 三页任意方向同款整页横向平移。离开曲库时
+                    // _switchTab 先收起搜索/抽屉再切。
+                    _switchTab(i);
                   },
                 ),
               ),
@@ -1288,8 +1309,17 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
 }
 
 class _LibraryPage extends StatefulWidget {
-  const _LibraryPage({required this.coordinator, this.onOpenDecisionGroup});
+  const _LibraryPage({
+    super.key,
+    required this.coordinator,
+    this.isCurrentPage = true,
+    this.onOpenDecisionGroup,
+  });
   final ScanCoordinator coordinator;
+
+  /// 是否为当前标签页：不是当前页时本页 PopScope 不拦截
+  /// 返回键，免得在整理/我的页按返回被看不见的曲库浮层消费。
+  final bool isCurrentPage;
   final ValueChanged<String>? onOpenDecisionGroup;
   @override
   State<_LibraryPage> createState() => _LibraryPageState();
@@ -1348,6 +1378,7 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 歌单边栏：与在线页共用 PlaylistDrawerLayer，
   /// 本页只管选歌单/进在线的回调。
   final _drawerKey = GlobalKey<PlaylistDrawerLayerState>();
+  final _onlineKey = GlobalKey<OnlineHomePageState>();
   bool _drawerOpen = false;
 
   /// 全库映射与歌单解析缓存（按曲库对象身份失效）：
@@ -1466,6 +1497,41 @@ class _LibraryPageState extends State<_LibraryPage>
       });
       _librarySearchOpen.value = false;
     });
+  }
+
+  /// 搜索（本地/在线）或抽屉是否开着：开着时外壳禁用
+  /// 横滑切页，点底栏切页则先收起（见 closeOverlaysForTabSwitch）。
+  bool get overlayOpen => _searchOpen || _drawerOpen || _onlineSearchOpen;
+
+  /// 切离曲库前收起浮层：本地搜索立即卸载（页面正滑走，
+  /// 不播退出动画，底栏随切页直接升回）、抽屉收回。
+  /// 在线搜索经在线页自己的 closeSearch 收起（回调同步
+  /// 复位 _onlineSearchOpen 与底栏开关）。
+  void closeOverlaysForTabSwitch() {
+    if (_drawerOpen) _setDrawer(false);
+    if (_searchOpen) {
+      _searchCloseTimer?.cancel();
+      _searchFocus.unfocus();
+      setState(() {
+        _searchOpen = false;
+        _searchClosing = false;
+        _searchEntering = false;
+        _query = '';
+        _searchTab = 0;
+        _searchDrillTitle = null;
+        _searchDrillSongs = null;
+        _searchController.clear();
+      });
+    }
+    if (_onlineSearchOpen) {
+      final online = _onlineKey.currentState;
+      if (online != null) {
+        online.closeSearch();
+      } else {
+        setState(() => _onlineSearchOpen = false);
+      }
+    }
+    _librarySearchOpen.value = false;
   }
 
   Future<void> _recordSearch(String q) async {
@@ -3288,13 +3354,16 @@ class _LibraryPageState extends State<_LibraryPage>
     // 搜索打开时按返回先退出搜索收键盘，再按才正常返回；
     // 在歌手/专辑/歌单的歌曲列表里先退回标签列表。
     return PopScope(
+      // 只在曲库为当前页时拦截：切到整理/我的后返回键
+      // 不被看不见的搜索/抽屉/下钻消费。
       canPop:
-          !_searchOpen &&
-          _libraryDrillSongs == null &&
-          !_onlineOpen &&
-          !_drawerOpen,
+          !widget.isCurrentPage ||
+          (!_searchOpen &&
+              _libraryDrillSongs == null &&
+              !_onlineOpen &&
+              !_drawerOpen),
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop || !widget.isCurrentPage) return;
         // 边栏开着先收边栏，不直接退出应用。
         if (_drawerOpen) {
           _setDrawer(false);
@@ -3338,6 +3407,8 @@ class _LibraryPageState extends State<_LibraryPage>
             },
             child: _onlineOpen
                 ? OnlineHomePage(
+                    key: _onlineKey,
+                    isCurrentPage: widget.isCurrentPage,
                     onExitOnline: _exitOnline,
                     onSearchOpenChanged: (open) {
                       _onlineSearchOpen = open;

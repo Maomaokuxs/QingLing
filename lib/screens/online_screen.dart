@@ -31,9 +31,14 @@ import 'prism_shell.dart' show QMiniPlayer;
 class OnlineHomePage extends StatefulWidget {
   const OnlineHomePage({
     super.key,
+    this.isCurrentPage = true,
     this.onExitOnline,
     this.onSearchOpenChanged,
   });
+
+  /// 是否为当前标签页：不是当前页时不拦截返回键，
+  /// 免得在整理/我的页按返回被看不见的在线页消费。
+  final bool isCurrentPage;
 
   /// 系统返回（搜索未开）/音源删光时回本地。
   final VoidCallback? onExitOnline;
@@ -42,10 +47,10 @@ class OnlineHomePage extends StatefulWidget {
   final ValueChanged<bool>? onSearchOpenChanged;
 
   @override
-  State<OnlineHomePage> createState() => _OnlineHomePageState();
+  State<OnlineHomePage> createState() => OnlineHomePageState();
 }
 
-class _OnlineHomePageState extends State<OnlineHomePage> {
+class OnlineHomePageState extends State<OnlineHomePage> {
   static const _tabs = ['歌曲', '歌单', '歌手', '排行', '音源'];
 
   // 切回本地再进在线不丢状态：标签、平台、浏览缓存、
@@ -246,6 +251,9 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
       _searchFocus.requestFocus();
     });
   }
+
+  /// 外壳切离曲库标签页时收起搜索（与返回键关闭同路径）。
+  void closeSearch() => _closeSearch();
 
   void _closeSearch() {
     if (!_searchOpen || _searchClosing) return;
@@ -579,9 +587,9 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
     // 键盘顶起由外壳 Scaffold 保证（与曲库一致），
     // 搜索框自己贴键盘升起。
     return PopScope(
-      canPop: false,
+      canPop: !widget.isCurrentPage,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop || !widget.isCurrentPage) return;
         if (_searchOpen) {
           _closeSearch();
         } else {
