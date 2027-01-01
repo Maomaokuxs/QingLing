@@ -48,7 +48,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text("数据概览"), findsOneWidget);
-    expect(find.text("应用总占用"), findsOneWidget);
+    expect(find.text("已统计占用"), findsOneWidget);
     expect(find.text("可清理缓存"), findsOneWidget);
     expect(find.textContaining("一键清理全部缓存"), findsOneWidget);
     await tester.scrollUntilVisible(find.text("我的数据"), 300);
@@ -77,7 +77,7 @@ void main() {
 
     await tester.tap(find.text("重试"));
     await tester.pumpAndSettle();
-    expect(find.text("应用总占用"), findsOneWidget);
+    expect(find.text("已统计占用"), findsOneWidget);
     expect(find.textContaining("统计失败"), findsNothing);
   });
 

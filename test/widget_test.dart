@@ -14,7 +14,7 @@ void main() {
   testWidgets("library empty state", (WidgetTester tester) async {
     await tester.pumpWidget(const SongDedupApp());
     await tester.pump();
-    expect(find.textContaining("共 0 首"), findsOneWidget);
+    expect(find.textContaining("还没有扫描"), findsOneWidget);
   });
 
   testWidgets("mine about entry copy", (WidgetTester tester) async {

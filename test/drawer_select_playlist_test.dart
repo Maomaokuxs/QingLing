@@ -28,7 +28,7 @@ void main() {
     await tester.tap(find.text('全部歌曲').first);
     await tester.pumpAndSettle();
     expect(find.textContaining('我喜欢 ·'), findsNothing);
-    expect(find.textContaining('共 0 首'), findsOneWidget);
+    expect(find.textContaining('还没有扫描'), findsOneWidget);
   });
 
   testWidgets('专辑标签抽屉选歌单：回歌曲标签显示该歌单', (tester) async {

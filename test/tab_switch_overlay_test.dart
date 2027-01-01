@@ -44,7 +44,7 @@ void main() {
     await tester.dragFrom(const Offset(300, 400), const Offset(-280, 0));
     await tester.pumpAndSettle();
     // 仍在曲库页：曲库标题与空状态可见，整理页仪表盘不在屏内
-    expect(find.textContaining('共 0 首'), findsOneWidget);
+    expect(find.textContaining('还没有扫描'), findsOneWidget);
     expect(find.text('开始整理').hitTestable(), findsNothing);
   });
 
