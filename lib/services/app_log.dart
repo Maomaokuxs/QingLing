@@ -72,7 +72,29 @@ class AppLog {
     '$msg${error == null ? '' : ': $error'}${stack == null ? '' : '\n$stack'}',
   );
 
-  static void _write(String level, String msg) {
+  /// 写入层统一脱敏：自由文本也过同一道。
+  /// 链接只留域名，敏感键值与绝对路径不落盘。
+  static String sanitize(String msg) {
+    var s = msg.replaceAllMapped(
+      RegExp(r'https?://[^\s)\]]+'),
+      (m) => Uri.tryParse(m.group(0)!)?.host ?? '<url>',
+    );
+    s = s.replaceAllMapped(
+      RegExp(
+        r'(token|cookie|sign|password|authorization)(\s*[:=]\s*)[^\s,;]+',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<redacted>',
+    );
+    s = s.replaceAll(
+      RegExp(r'/(storage|sdcard|data/user|home)/[^\s:)\]]+'),
+      '<path>',
+    );
+    return s;
+  }
+
+  static void _write(String level, String rawMsg) {
+    final msg = sanitize(rawMsg);
     final f = _file;
     if (f == null) return;
     try {
