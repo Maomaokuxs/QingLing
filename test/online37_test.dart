@@ -181,4 +181,11 @@ void main() {
       expect(PluginStore.instance.sources.value.length, 1);
     });
   });
+
+  test('#34 插件原话不上屏', () {
+    final s = File('lib/services/online/online_service.dart').readAsStringSync();
+    expect(s.contains("解析失败（\$short）"), isFalse);
+    expect(s.contains("throw OnlineException(last == null"), isFalse);
+    expect(s, contains('cleanPluginErrorForDisplay'));
+  });
 }

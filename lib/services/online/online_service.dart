@@ -962,7 +962,9 @@ class OnlineService {
     } on RaceAllFailed catch (e) {
       final last = e.lastError;
       if (last is OnlineException) throw last;
-      throw OnlineException(last == null ? '没能解析播放地址，请稍后再试' : '$last');
+      // 插件原话不上屏（#34）：只给中性短句，原话进日志脱敏。
+      if (last != null) AppLog.warn('online resolve race failed', last);
+      throw const OnlineException('没能解析播放地址，请稍后再试');
     }
   }
 
@@ -1080,15 +1082,14 @@ class OnlineService {
         'online resolve library failed source=$name '
         'kind=${classifyResolveError(detail).name}',
       );
-      // 与落雪解析同一分类口径：限制/超时/后端分开提示，
-      // 未知类带上插件原话（截断），方便定位是源的问题
-      // 还是网络的问题。
-      final short = detail.length > 80 ? '${detail.substring(0, 80)}…' : detail;
+      // 与落雪解析同一分类口径：限制/超时/后端分开提示；
+      // 插件原话不上屏（#34），只记日志（写入层脱敏）。
+      AppLog.warn('online resolve raw error source=$name', detail);
       throw OnlineException(switch (classifyResolveError(detail)) {
         ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
         ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
         ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
-        ResolveFailKind.unknown => '音源「$name」解析失败（$short）',
+        ResolveFailKind.unknown => '音源「$name」解析失败，请稍后再试',
       });
     }
     final rawUrl = raw['url'] as String;
@@ -1282,12 +1283,12 @@ class OnlineService {
         candidates: candidates.length,
       );
     } on RaceAllFailed catch (e) {
-      var message = e.lastError is OnlineException
-          ? (e.lastError! as OnlineException).message
-          : '${e.lastError ?? ''}';
-      if (message.length > 80) {
-        message = '${message.substring(0, 80)}…';
-      }
+      // 插件原话不上屏（#34）：非 OnlineException 只给中性句。
+      final message = e.lastError is OnlineException
+          ? cleanPluginErrorForDisplay(
+              (e.lastError! as OnlineException).message,
+            )
+          : (e.lastError == null ? '' : '解析失败，请稍后再试');
       return (
         url: null,
         error: message.isEmpty ? null : message,
