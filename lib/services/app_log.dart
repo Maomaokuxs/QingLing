@@ -94,8 +94,8 @@ class AppLog {
     var s = msg;
     // Bearer 先跑：键值正则会先吃掉 Bearer 只留令牌（#31/#32 旧漏网）。
     s = s.replaceAll(
-      RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
-      'Bearer <redacted>',
+      RegExp(r'(Bearer|Basic)\s+[^\s,;]+', caseSensitive: false),
+      r'$1 <redacted>',
     );
     // Cookie 整段到行尾：分号分隔的后续键值不能漏。
     s = s.replaceAllMapped(
@@ -105,7 +105,7 @@ class AppLog {
     // JSON 形敏感键："token":"…" / 'secret': '…'。
     s = s.replaceAllMapped(
       RegExp(
-        r"""["']([a-z0-9_-]*(?:token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key))["'](\s*:\s*)["'][^"']*["']""",
+        r"""["']([a-z0-9_-]*(?:token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key))["'](\s*:\s*)(?:["'][^"']*["']|[0-9]+(?:\.[0-9]+)?|true|false|null)""",
         caseSensitive: false,
       ),
       (m) => '"${m.group(1)}"${m.group(2)}"<redacted>"',
@@ -126,14 +126,14 @@ class AppLog {
       '<path>',
     );
     s = s.replaceAll(
-      RegExp(r'/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/[^\s:)\]]+'),
+      RegExp(r'/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/(?:[^\s,;)\]]+ ?)+'),
       '<path>',
     );
     s = s.replaceAll(RegExp(r'songs=\[[^\]]*\]'), 'songs=<redacted>');
     s = s.replaceAll(RegExp(r'\b[0-9a-fA-F]{32,}\b'), '<redacted>');
     s = s.replaceAllMapped(
       RegExp(
-        r'(title|song|artist|album|filename|file|path|name|displaytitle|displayname|歌名|歌手|专辑|文件名|路径)(\s*[:=]\s*)[^\s,;\]]+',
+        r'(title|song|artist|album|filename|file|path|name|displaytitle|displayname|歌名|歌手|专辑|文件名|路径)(\s*[:=]\s*)[^,;\]\n]+',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',

@@ -42,7 +42,7 @@ class ScanHistoryService {
       final buf = StringBuffer()
         ..writeln('清聆扫描记录')
         ..writeln('扫描时间：${_readable(now)}')
-        ..writeln('扫描范围：$scopeKey')
+        ..writeln('扫描范围：已脱敏')
         ..writeln('扫描模式：${newOrChanged < 0 ? '全量' : '增量（新增/变更 $newOrChanged 首）'}')
         ..writeln('短音频：${includeShort ? '包含（<30 秒）' : '不含（仅 ≥30 秒）'}')
         ..writeln('歌曲总数：$totalSongs')
@@ -74,37 +74,17 @@ class ScanHistoryService {
       for (var i = 0; i < groups.length; i++) {
         final g = groups[i];
         final selected = selections[g.key] ?? <String>{};
-        buf
-          ..writeln('[组 ${i + 1}] ${g.displayTitle}')
-          ..writeln('  原因：${g.reason}')
-          ..writeln('  不自动勾选：${g.noAutoSelect ? '是' : '否'}');
-        for (final s in g.songs) {
-          final mark = selected.contains(s.path) ? '删除' : '保留';
-          final dur = (s.durationMs / 1000).toStringAsFixed(1);
-          final size = (s.sizeBytes / 1024 / 1024).toStringAsFixed(2);
-          // 频谱截止：已分析的无损文件都记，便于核对真假判定
-          var spectralInfo = '';
-          if (s.spectral != null) {
-            final cutoff = (s.spectral!.cutoffHz / 1000).toStringAsFixed(1);
-            spectralInfo = s.isFakeLossless
-                ? '，疑似假无损（频谱截止 ${cutoff}kHz，约 ${s.spectral!.estimatedTrueBitrateKbps}kbps 来源）'
-                : '，频谱截止 ${cutoff}kHz';
-          }
-          buf.writeln(
-              '  $mark：${s.displayName}（${s.artist}，${s.bitrateKbps}kbps，${dur}s，${size}MB$spectralInfo）');
-          buf.writeln('    路径：${s.path}');
-        }
-        buf.writeln();
+        buf.writeln('[组 ${i + 1}] 歌曲 ${g.songs.length} 首，自动勾选 ${selected.length} 首，不自动勾选：${g.noAutoSelect ? '是' : '否'}');
       }
+      buf.writeln();
 
       final text = buf.toString();
       await File('${dir.path}/scan_$stamp.txt').writeAsString(text);
       await File('${dir.path}/latest.txt').writeAsString(text);
       // 扫描到的全部文件路径清单（调试用，adb 可直接读取）
       if (allSongs != null) {
-        final paths = allSongs.map((s) => s.path).toList()..sort();
         await File('${dir.path}/scan_files.txt')
-            .writeAsString(paths.join('\n'));
+            .writeAsString('歌曲总数：${allSongs.length}\n');
       }
       await _prune(dir);
     } catch (e) { AppLog.warn('scan_history_service error', e);

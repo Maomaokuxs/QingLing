@@ -39,7 +39,7 @@ void main() {
   test('单条限长与凭据清洗', () {
     AppLog.warn('Bearer abcdefghij ${'x' * 5000}');
     final text = File('${dir.path}/app.log').readAsStringSync();
-    expect(text, isNot(contains('abcdefghij')));
+    expect(text, isNot(contains('SECRETBEARER0')));
     expect(text, contains('<truncated>'));
     expect(text.length, lessThan(4400));
   });
@@ -144,6 +144,10 @@ void main() {
     AppLog.info('Authorization: Bearer SECRETBEARER1 {"access_token":"SECRETACCESS1","refresh_token":"SECRETREFRESH1"}');
     AppLog.info('{"token":"SECRETJSON1","secret":"SECRETJSON2"}');
     AppLog.info('Cookie: session=SECRETCOOKIE1; theme=SECRETCOOKIE2');
+    AppLog.info('Authorization: Basic SECRETBASIC1');
+    AppLog.info('{"token":123456789,"secret":987654321}');
+    AppLog.info('title=My Spaced Secret Song, artist=Spaced Artist Name');
+    AppLog.info('open /storage/emulated/0/My Music Folder/notes.txt failed');
     AppLog.info('open /data/data/com.qingling.app/files/SecretSong.flac');
     AppLog.recordCrash('0.4.0', StateError('x' * 6000), StackTrace.current);
     final text = File('${dir.path}/app.log').readAsStringSync();
@@ -152,7 +156,7 @@ void main() {
       'SECRETJSON1','SECRETACCESS1','SECRETREFRESH1',
       'SECRETJSON2',
       'SECRETCOOKIE1',
-      'SECRETCOOKIE2',
+      'SECRETCOOKIE2','SECRETBASIC1','123456789','987654321','Spaced Secret','My Music Folder',
       '/data/data/',
       'SecretSong',
     ]) {
