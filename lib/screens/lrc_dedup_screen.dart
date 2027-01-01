@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../models/song_file.dart';
+import '../services/app_log.dart';
+import '../services/delete_service.dart';
+import '../services/export_list_service.dart';
 import '../services/lrc_scanner.dart';
 import '../services/trash_service.dart';
 import '../ui/qingling_ui.dart';
@@ -20,6 +24,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
   String status = '正在扫描歌词文件...';
   List<List<LrcFile>> groups = [];
   final Map<int, Set<String>> selections = {}; // groupIndex -> paths
+  bool _deleting = false; // 删除防重入（D2）
 
   @override
   void initState() {
@@ -54,7 +59,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
       if (!mounted) return;
       setState(() {
         scanning = false;
-        status = '扫描失败：$e';
+        status = '扫描失败，请重试';
       });
     }
   }
@@ -64,39 +69,93 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
   int get totalFiles => groups.fold(0, (p, g) => p + g.length);
 
   Future<void> _confirmDelete() async {
-    if (totalSelected == 0) return;
+    if (_deleting || totalSelected == 0) return;
+    _deleting = true;
+    try {
+      await _confirmDeleteInner();
+    } finally {
+      _deleting = false;
+    }
+  }
+
+  Future<void> _confirmDeleteInner() async {
     final ok = await qConfirm(
       context,
       title: '移入回收站',
       content: '将把 $totalSelected 个重复的 .lrc 文件移入清聆回收站，可在回收站恢复（系统会弹出确认框）。',
       confirm: '移入回收站',
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    // 确认时快照，不重收集勾选。
     final toDel = <LrcFile>[];
     for (var i = 0; i < groups.length; i++) {
       final sel = selections[i] ?? {};
       toDel.addAll(groups[i].where((f) => sel.contains(f.path)));
     }
-    // 先备份进回收站，只有成功备份的才删原文件；
-    // 没删掉的回滚记录，不留幽灵记录。不再永久删除。
-    final records = await TrashService.moveToTrash(
-      toDel.map((f) => f.path).toList(),
-    );
-    final backedUp = records.map((r) => r.originalPath).toSet();
-    final deletable = toDel.where((f) => backedUp.contains(f.path)).toList();
-    final deleted = deletable.isEmpty
-        ? <String>[]
-        : await LrcScanner.deleteFiles(deletable);
-    final deletedSet = deleted.toSet();
-    await TrashService.discardRecords(
-      records.where((r) => !deletedSet.contains(r.originalPath)).toList(),
-    );
-    if (!mounted) return;
-    qSnack(
-      context,
-      deleted.isEmpty ? '未删除（已取消或备份失败）' : '已移入回收站 ${deleted.length} 个，可恢复',
-    );
-    if (deleted.isNotEmpty) _scan();
+    if (toDel.isEmpty) return;
+    // 删除清单先行保存并验证（D7），与歌曲删除同一入口。
+    final ExportList pending;
+    try {
+      pending = await ExportListService.savePendingDelete([
+        for (final f in toDel)
+          SongFile(
+            id: f.id,
+            path: f.path,
+            displayName: f.displayName,
+            title: f.displayName,
+            artist: '',
+            album: '',
+            durationMs: 0,
+            sizeBytes: f.sizeBytes,
+            extension: 'lrc',
+          ),
+      ]);
+    } catch (e) {
+      AppLog.warn('lrc pending delete list failed', e);
+      if (mounted) qSnack(context, '删除清单保存失败，未删除任何文件');
+      return;
+    }
+    try {
+      // 先备份进回收站，只有成功备份的才删原文件。
+      final records = await TrashService.moveToTrash(
+        toDel.map((f) => f.path).toList(),
+      );
+      final idByPath = {for (final f in toDel) f.path: f.id};
+      final result = await LrcScanner.deleteTargets([
+        for (final r in records)
+          DeleteTarget(
+            path: r.originalPath,
+            id: idByPath[r.originalPath] ?? 0,
+            size: r.size,
+            mtimeMs: r.mtimeMs,
+          ),
+      ]);
+      // 只回滚确认没删掉的；异常/未知绝不删备份（D4）。
+      await TrashService.discardRecords([
+        for (final r in records)
+          if (result.rollbackSafe.contains(r.originalPath)) r,
+      ]);
+      await ExportListService.finalizePendingDelete(pending.id, {
+        ...result.deleted,
+        ...result.unknown,
+      });
+      if (!mounted) return;
+      final notBackedUp = toDel.length - records.length;
+      qSnack(
+        context,
+        result.deleted.isEmpty
+            ? result.unknown.isNotEmpty
+                  ? '删除结果无法确认，回收站备份已保留'
+                  : '未删除（已取消或备份失败）'
+            : '已移入回收站 ${result.deleted.length} 个，可恢复'
+                  '${notBackedUp > 0 ? '，$notBackedUp 个备份失败未删' : ''}'
+                  '${result.unknown.isNotEmpty ? '，${result.unknown.length} 个结果无法确认、备份已保留' : ''}',
+      );
+      if (result.deleted.isNotEmpty) _scan();
+    } catch (e) {
+      AppLog.warn('lrc delete failed', e);
+      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
+    }
   }
 
   Widget _groupCard(int index) {

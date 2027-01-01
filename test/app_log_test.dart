@@ -25,6 +25,25 @@ void main() {
     expect(text, contains('[ERROR] bad: err'));
   });
 
+  test('自由文本写入层脱敏', () {
+    AppLog.warn(
+      'fetch https://a.example.com/x?token=abc /storage/emulated/0/Music/a.mp3 token=xyz',
+    );
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    expect(text, isNot(contains('abc')));
+    expect(text, isNot(contains('xyz')));
+    expect(text, isNot(contains('/storage/')));
+    expect(text, contains('a.example.com'));
+  });
+
+  test('单条限长与凭据清洗', () {
+    AppLog.warn('Bearer abcdefghij ${'x' * 5000}');
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    expect(text, isNot(contains('abcdefghij')));
+    expect(text, contains('<truncated>'));
+    expect(text.length, lessThan(4400));
+  });
+
   test('日志滚动不超上限且保留最新', () {
     for (var i = 0; i < 200; i++) {
       AppLog.info('line-$i ${'x' * 40}');
@@ -43,7 +62,8 @@ void main() {
   });
 
   test('诊断文本不含歌曲路径', () {
-    const history = '清聆扫描记录\n'
+    const history =
+        '清聆扫描记录\n'
         '扫描时间：2026-12-25 19:00:00\n'
         '扫描范围：/storage/emulated/0/Music\n'
         '歌曲总数：3187\n'

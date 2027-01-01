@@ -83,6 +83,36 @@ void main() {
       );
     });
 
+    test('软超时后迟到成功只记一次终局，不双记', () async {
+      final events = <String>[];
+      final win = await hedgedRace<String>(
+        [() => Future.delayed(const Duration(milliseconds: 200), () => 'late')],
+        hedgeDelay: const Duration(milliseconds: 50),
+        softTimeout: const Duration(milliseconds: 80),
+        totalCap: const Duration(seconds: 2),
+        onEvent: (e) => events.add('${e.kind}:${e.index}'),
+      );
+      expect(win.value, 'late');
+      expect(events, contains('slow:0'));
+      expect(events.where((e) => e == 'win:0').length, 1);
+      expect(events.where((e) => e == 'fail:0'), isEmpty);
+    });
+
+    test('胜出后落败路收到取消回调一次', () async {
+      final cancelled = <int>[];
+      final win = await hedgedRace<String>(
+        [
+          () => Future.delayed(const Duration(milliseconds: 300), () => 'slow'),
+          () => Future.delayed(const Duration(milliseconds: 30), () => 'fast'),
+        ],
+        hedgeDelay: const Duration(milliseconds: 20),
+        softTimeout: const Duration(seconds: 2),
+        onLoserCancel: [() => cancelled.add(0), () => cancelled.add(1)],
+      );
+      expect(win.value, 'fast');
+      expect(cancelled, [0]);
+    });
+
     test('总上限到点不再等迟到成功', () async {
       await expectLater(
         hedgedRace<String>(
@@ -167,6 +197,32 @@ void main() {
         manualStep: ResolveHealthBook.manualStepBoosted,
       );
       expect(sorted.first, 'a');
+    });
+
+    test('汇总跨平台合并，带最近失败原因', () {
+      final book = ResolveHealthBook();
+      book.recordOk('a', 'wy', const Duration(seconds: 2));
+      book.recordFail('a', 'tx', '后端 503');
+      book.recordFail('b', 'wy', '不该算进 a');
+      final sum = book.summaryOf('a');
+      expect(sum.ok, 1);
+      expect(sum.fail, 1);
+      expect(sum.successRate, 0.5);
+      expect(sum.lastError, '后端 503');
+      expect(sum.label, '成功率 50%');
+      expect(book.summaryOf('none').label, '暂无调用记录');
+    });
+
+    test('删源清健康、prune 清孤儿，编码往返带失败原因', () {
+      final book = ResolveHealthBook();
+      book.recordFail('a', 'wy', 'x' * 200);
+      book.recordOk('b', 'wy', const Duration(seconds: 1));
+      final restored = ResolveHealthBook()..decode(book.encode());
+      expect(restored.summaryOf('a').lastError.length, 121);
+      restored.removeSource('a');
+      expect(restored.summaryOf('a').hasData, isFalse);
+      restored.pruneTo({'c'});
+      expect(restored.summaryOf('b').hasData, isFalse);
     });
 
     test('无数据同分时手动顺序兜底', () {

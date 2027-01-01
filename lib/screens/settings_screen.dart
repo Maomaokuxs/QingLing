@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import '../models/duplicate_group.dart';
 import '../services/backup_service.dart';
-import '../services/cache_service.dart';
 import '../services/data_dir.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +16,7 @@ import '../ui/qingling_ui.dart';
 import '../services/ignore_service.dart';
 import '../services/app_log.dart';
 import '../widgets/service_error_text.dart';
+import 'data_overview_screen.dart';
 import 'online_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -319,7 +319,7 @@ class _Row extends StatelessWidget {
     '封面加歌词' => QIcons.lyrics,
     '导出清单' => QIcons.list,
     '导出诊断' => QIcons.bug,
-    '目录统计' => QIcons.chart,
+    '目录统计' || '数据概览' => QIcons.chart,
     '歌词去重' => QIcons.lyrics,
     '关于' => QIcons.info,
     '数据' => QIcons.backup,
@@ -367,8 +367,8 @@ class _Row extends StatelessWidget {
     '忽略的分组' =>
       '用途：你判定不是重复、点了忽略的分组存放在这里，以后扫描不再出现。'
           '想反悔时进来逐条恢复。',
-    '清除扫描缓存' =>
-      '用途：扫描结果不对劲、或想让指纹全部重算时清掉缓存，下次扫描从头算。'
+    '数据概览' =>
+      '用途：看应用各部分占了多少空间，缓存可以逐项或一键清理。'
           '只清缓存，不动歌曲、回收站和设置。',
     '数据目录' =>
       '用途：回收站、备份、清单存放在哪。默认在 Download/清聆，卸载不丢；'
@@ -435,82 +435,6 @@ class _SectionHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(6, 6, 6, 10),
     child: Text(title, style: QTokens.of(context).sectionLabel),
   );
-}
-
-/// 缓存行：显示扫描缓存大小，一键清除（含确认框）
-class _CacheTile extends StatefulWidget {
-  const _CacheTile();
-
-  @override
-  State<_CacheTile> createState() => _CacheTileState();
-}
-
-class _CacheTileState extends State<_CacheTile> {
-  int? _bytes;
-
-  @override
-  void initState() {
-    super.initState();
-    _reload();
-  }
-
-  Future<void> _reload() async {
-    final b = await CacheService.sizeBytes();
-    if (mounted) setState(() => _bytes = b);
-  }
-
-  String _fmt(int b) {
-    if (b < 1024) return '$b B';
-    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
-    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
-  }
-
-  Future<void> _confirmClear() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => QDialog(
-        title: const Text('清除扫描缓存？'),
-        content: const Text(
-          '将删除扫描结果、文件指纹、声学指纹、封面/歌词四项缓存。'
-          '下次扫描会重新计算、慢一些，但扫描结果不受影响。'
-          '回收站和各项设置不会被清除。',
-        ),
-        actions: [
-          QButton(
-            label: '取消',
-            secondary: true,
-            onTap: () => Navigator.pop(c, false),
-          ),
-          QButton(
-            label: '清除',
-            danger: true,
-            onTap: () => Navigator.pop(c, true),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final freed = await CacheService.clearAll();
-    await _reload();
-    if (mounted) {
-      qSnack(context, '已清除扫描缓存，释放 ${_fmt(freed)}');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final b = _bytes;
-    return _Row(
-      title: '清除扫描缓存',
-      subtitle: b == null ? '正在统计…' : '当前缓存 ${_fmt(b)}，清除后下次扫描变慢，结果不受影响',
-      trailing: QButton(
-        label: '清除',
-        secondary: true,
-        compact: true,
-        onTap: b != null && b > 0 ? _confirmClear : null,
-      ),
-    );
-  }
 }
 
 /// 忽略分组逐条列表：每条单独恢复，底部保留全部清除。
@@ -751,7 +675,9 @@ class _DataDirTileState extends State<DataDirTile> {
   }
 
   Future<void> _reload() async {
-    await DataDir.load();
+    try {
+      await DataDir.load();
+    } catch (_) {}
     if (mounted) setState(() => _path = DataDir.displayPath);
   }
 
@@ -793,8 +719,14 @@ class _DataDirTileState extends State<DataDirTile> {
     final move = await _askMove(targetDesc);
     if (move == null || !mounted) return;
     setState(() => _busy = true);
-    final ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
-    if (mounted) setState(() => _busy = false);
+    var ok = false;
+    try {
+      ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     await _reload();
     _snack(ok ? '数据目录已切换到 ${DataDir.displayPath}' : '切换失败，数据仍在原位置');
   }
@@ -825,7 +757,7 @@ class _DataDirTileState extends State<DataDirTile> {
     if (action == 'default') {
       await _doSwitch();
     } else if (action == 'pick') {
-      final picked = await DataDir.pickDirectory();
+      final picked = await DataDir.pickDirectory().catchError((_) => null);
       if (picked == null || !mounted) return;
       if (DataDir.isInMusicDir(picked.path)) {
         _snack('不能选 Music 目录，回收站的歌会被重新扫进曲库');
@@ -864,10 +796,11 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _export() async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       final path = await BackupService.exportBackup();
-      _snack('备份已保存到 $path');
+      _snack('备份已保存到 $path（不含回收站音频）');
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
     } catch (e) {
@@ -923,14 +856,21 @@ class _DataTileState extends State<DataTile> {
       _snack(serviceErrorText(e));
     } catch (e) {
       AppLog.warn('settings_screen error', e);
-      _snack('恢复失败，当前数据未修改');
+      _snack('恢复失败，已还原到恢复前状态');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _importFromList() async {
-    final names = await BackupService.listBackups();
+    if (_busy) return;
+    final List<String> names;
+    try {
+      names = await BackupService.listBackups();
+    } catch (_) {
+      _snack('备份列表读取失败');
+      return;
+    }
     if (!mounted) return;
     if (names.isEmpty) {
       _snack('备份目录里还没有备份文件');
@@ -964,10 +904,13 @@ class _DataTileState extends State<DataTile> {
       await _confirmImport(raw, picked);
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
+    } catch (_) {
+      _snack('读取备份失败');
     }
   }
 
   Future<void> _importFromFile() async {
+    if (_busy) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -979,22 +922,31 @@ class _DataTileState extends State<DataTile> {
       await _confirmImport(raw, path.split('/').last);
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
+    } catch (_) {
+      _snack('读取备份失败');
     }
   }
 
   String _safeFileName(String name) =>
       name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
 
-  Future<void> _saveTextFile(String fileName, String content) async {
+  Future<void> _saveTextFile(
+    String fileName,
+    String content, {
+    String? note,
+  }) async {
     final path = await FilePicker.platform.saveFile(
       dialogTitle: '保存文件',
       fileName: fileName,
       bytes: Uint8List.fromList(utf8.encode(content)),
     );
-    if (path != null) _snack('已保存 $fileName');
+    if (path != null) {
+      _snack('已保存 $fileName${note == null ? '' : '（$note）'}');
+    }
   }
 
   Future<void> _exportAllPlaylists() async {
+    if (_busy) return;
     try {
       await _saveTextFile(
         '清聆歌单.json',
@@ -1007,6 +959,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _exportOnePlaylist() async {
+    if (_busy) return;
     final playlists = PlaylistService.playlists.value;
     final picked = await showDialog<Playlist>(
       context: context,
@@ -1036,9 +989,11 @@ class _DataTileState extends State<DataTile> {
     );
     if (picked == null || !mounted) return;
     try {
+      final result = PlaylistTransferService.exportM3u8Detailed(picked);
       await _saveTextFile(
         '${_safeFileName(picked.name)}.m3u8',
-        PlaylistTransferService.exportM3u8(picked),
+        result.content,
+        note: result.skipped > 0 ? '${result.skipped} 首无法写入 M3U8 已跳过' : null,
       );
     } catch (e) {
       AppLog.warn('playlist export one failed', e);
@@ -1047,6 +1002,7 @@ class _DataTileState extends State<DataTile> {
   }
 
   Future<void> _importPlaylist() async {
+    if (_busy) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['m3u8', 'm3u', 'json', 'txt'],
@@ -1162,7 +1118,7 @@ class DataScreen extends StatelessWidget {
                 const QSection('备份与恢复'),
                 _Row(
                   title: '导出备份',
-                  subtitle: '全部设置、忽略分组、导出清单与回收站记录',
+                  subtitle: '全部设置、忽略分组、导出清单与回收站记录（不含回收站音频）',
                   onTap: onExport,
                 ),
                 _Row(
@@ -1218,7 +1174,17 @@ class DataScreen extends StatelessWidget {
           QCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [const QSection('缓存'), const _CacheTile()],
+              children: [
+                const QSection('缓存'),
+                _Row(
+                  title: '数据概览',
+                  subtitle: '应用整体占用与缓存清理',
+                  onTap: () => Navigator.push(
+                    context,
+                    QSlidePageRoute(builder: (_) => const DataOverviewScreen()),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

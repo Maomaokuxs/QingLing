@@ -6,6 +6,21 @@ import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/platform_search.dart';
 
 void main() {
+  test('歌词字面换行还原', () {
+    expect(
+      normalizeLyricNewlines(r'[00:01]a\n[00:02]b<br>[00:03]c'),
+      '[00:01]a\n[00:02]b\n[00:03]c',
+    );
+  });
+
+  test('榜单歌词回退挑候选', () {
+    const song = OnlineSong(sourceId: 's', sourceName: 's', onlineId: 'r1', title: '歌', artist: '人', raw: {'copyrightId': 'r1'});
+    const exact = OnlineSong(sourceId: 's', sourceName: 's', onlineId: 'x', title: '歌', artist: '人');
+    const other = OnlineSong(sourceId: 's', sourceName: 's', onlineId: 'y', title: '歌', artist: '别');
+    expect(pickLyricCandidate(song, [other, exact])?.onlineId, 'x');
+    expect(pickLyricCandidate(song, [exact, exact]), isNull);
+  });
+
   group('内置平台标识', () {
     test('sourceId 往返与非法值', () {
       expect(builtinSourceId('wy'), 'builtin_wy');
@@ -34,7 +49,7 @@ void main() {
                 'al': {
                   'id': 18905,
                   'name': '叶惠美',
-                  'picUrl': 'https://p1.example/a.jpg',
+                  'picUrl': 'https://p1.example.com/a.jpg',
                 },
                 'dt': 269000,
                 'privilege': {'maxbr': 999000, 'maxBrLevel': 'hires'},
@@ -57,7 +72,7 @@ void main() {
       expect(song.title, '晴天');
       expect(song.artist, '周杰伦');
       expect(song.album, '叶惠美');
-      expect(song.artworkUrl, 'https://p1.example/a.jpg');
+      expect(song.artworkUrl, 'https://p1.example.com/a.jpg');
       expect(song.durationMs, 269000);
       expect(song.raw['source'], 'wy');
       expect(song.raw['songmid'], 186016);
@@ -536,6 +551,11 @@ void main() {
       expect(decodePlatformName('&#55357;&#56832;好'), '😀好');
       expect(decodePlatformName('【风靡】『精选』丨热歌~'), '【风靡】『精选』丨热歌~');
       expect(decodePlatformName('坏\uD83D名'), '坏名');
+      expect(
+        decodePlatformName('[00:01]a\n[00:02]b', keepNewlines: true),
+        '[00:01]a\n[00:02]b',
+      );
+      expect(decodePlatformName('[00:01]a\n[00:02]b'), '[00:01]a[00:02]b');
     });
 
     test('长名按码点截断不切半个 emoji', () {

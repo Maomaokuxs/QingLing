@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -9,6 +10,7 @@ import '../../models/song_file.dart';
 import '../app_log.dart';
 import '../cache_service.dart';
 import '../data_dir.dart';
+import '../data_safety.dart';
 import 'aggregate_search.dart';
 import 'link_platform.dart';
 import 'lx_runtime.dart';
@@ -17,6 +19,7 @@ import 'musicfree_runtime.dart';
 import 'online_models.dart';
 import 'platform_search.dart';
 import 'resolve_race.dart';
+import 'plugin_host.dart';
 import 'plugin_store.dart';
 
 /// 在线音源门面：界面与播放层只跟这里打交道，统一模型进出；
@@ -33,20 +36,52 @@ class PluginImportOutcome {
     required this.fileName,
     this.importedName,
     this.error,
+    this.replacedFromVersion,
+    this.importedVersion,
+    this.skipped = false,
   });
   final String fileName;
   final String? importedName;
   final String? error;
-  bool get ok => error == null;
+
+  /// 同名替换时旧/新版本号（无版本为空串），给用户
+  /// 「已更新 vA → vB」反馈；非替换为 null。
+  final String? replacedFromVersion;
+  final String? importedVersion;
+
+  /// 同名替换被用户取消：不算失败，旧插件原样保留。
+  final bool skipped;
+  bool get ok => error == null && !skipped;
+  bool get replaced => replacedFromVersion != null;
+
+  String get replacedText =>
+      '已更新 ${replacedFromVersion!.isEmpty ? '旧版' : 'v$replacedFromVersion'}'
+      ' → ${importedVersion == null || importedVersion!.isEmpty ? '新版' : 'v$importedVersion'}';
+}
+
+/// 同名替换被取消的内部信号，批量导入据此记为跳过。
+class PluginReplaceCancelled implements Exception {
+  const PluginReplaceCancelled(this.platform);
+  final String platform;
 }
 
 /// 批量导入汇总文案：成功几个、失败哪几个及原因。
 String summarizePluginImports(List<PluginImportOutcome> outcomes) {
   final ok = outcomes.where((e) => e.ok).toList();
-  final bad = outcomes.where((e) => !e.ok).toList();
+  final skipped = outcomes.where((e) => e.skipped).toList();
+  final bad = outcomes.where((e) => !e.ok && !e.skipped).toList();
   final buf = StringBuffer('成功导入 ${ok.length} 个');
   if (ok.isNotEmpty) {
-    buf.write('：${ok.map((e) => e.importedName ?? e.fileName).join('、')}');
+    buf.write(
+      '：${ok.map((e) => '${e.importedName ?? e.fileName}'
+          '${e.replaced ? '（${e.replacedText}）' : ''}').join('、')}',
+    );
+  }
+  if (skipped.isNotEmpty) {
+    buf.write(
+      '\n已跳过 ${skipped.length} 个（未替换现有插件）：'
+      '${skipped.map((e) => e.importedName ?? e.fileName).join('、')}',
+    );
   }
   if (bad.isNotEmpty) {
     buf.write('\n失败 ${bad.length} 个：');
@@ -103,7 +138,9 @@ class OnlineService {
 
   static final PluginStore _store = PluginStore.instance;
   static final MusicFreeRuntimePool _pool = MusicFreeRuntimePool();
-  static final LxRuntimePool _lxPool = LxRuntimePool();
+  static final LxRuntimePool _lxPool = LxRuntimePool(
+    onUpdateAlert: recordUpdateAlert,
+  );
 
   static ValueNotifier<List<OnlineSourceMeta>> get sourcesNotifier =>
       _store.sources;
@@ -118,6 +155,11 @@ class OnlineService {
   /// 已启用的落雪源：只负责播放解析，优先于曲库插件自身解析。
   static List<OnlineSourceMeta> get enabledLxSources => lxSourcesOf(sources);
 
+  /// 插件存储问题提示（索引损坏/文件丢失/保存失败），
+  /// 管理页监听显示，与真空状态区分。
+  static ValueNotifier<String?> get storeLoadIssue => _store.loadIssue;
+  static ValueNotifier<String?> get storeSaveIssue => _store.saveIssue;
+
   static bool get hasAnySource => _store.hasAny;
   static bool get hasLibrarySource => enabledLibrarySources.isNotEmpty;
 
@@ -128,6 +170,36 @@ class OnlineService {
   /// 解析源健康分：每源每平台最近成功/耗时，竞速排序用。
   static final ResolveHealthBook _health = ResolveHealthBook();
   static const _healthKey = 'online_resolve_health_v1';
+
+  /// 健康记录版本号：每次记录成败 +1，管理页监听刷新
+  /// 行状态，不用整表重建。
+  static final ValueNotifier<int> healthRevision = ValueNotifier(0);
+
+  /// 脚本更新提示（源 id → 更新说明文本）：管理页标记
+  /// 「有更新」并可查看文本，不自动打开/下载。
+  static final ValueNotifier<Map<String, String>> updateAlerts = ValueNotifier(
+    const {},
+  );
+
+  static void recordUpdateAlert(String sourceId, String log) {
+    final text = log.trim();
+    if (text.isEmpty) return;
+    final clipped = text.length > 2000 ? text.substring(0, 2000) : text;
+    if (updateAlerts.value[sourceId] == clipped) return;
+    updateAlerts.value = {...updateAlerts.value, sourceId: clipped};
+  }
+
+  static String? updateAlertOf(String sourceId) => updateAlerts.value[sourceId];
+
+  /// 某源健康汇总（成功率/最近成败/失败原因），管理页展示。
+  static SourceHealthSummary healthSummaryOf(String sourceId) =>
+      _health.summaryOf(sourceId);
+
+  static void _recordHealth(void Function() record) {
+    record();
+    healthRevision.value++;
+    _saveHealth();
+  }
 
   /// 退出时所在页面（重启恢复口径）：上次停在在线页
   /// 重启直接恢复在线页，停在本地恢复本地；平台/标签
@@ -152,6 +224,8 @@ class OnlineService {
       );
     } catch (_) {}
     await _store.load();
+    // 健康簿与现存源对账，清掉已删源的孤儿记录。
+    _health.pruneTo({for (final m in sources) m.id});
   }
 
   static Future<void> saveLastPageOnline(bool online) async {
@@ -186,7 +260,12 @@ class OnlineService {
   /// 导入音源插件文件：自动识别 MusicFree / 落雪源，
   /// 探针验证后落盘进索引。失败抛 [OnlineException]，
   /// 不留半成品。本体不内置、不推荐任何具体音源。
-  static Future<OnlineSourceMeta> importPluginFile(String path) async {
+  static Future<({OnlineSourceMeta saved, OnlineSourceMeta? replaced})>
+  importPluginFile(
+    String path, {
+    Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
+    confirmReplace,
+  }) async {
     final file = File(path);
     if (!await file.exists()) {
       throw const OnlineException('插件文件不存在');
@@ -201,6 +280,7 @@ class OnlineService {
       throw const OnlineException('无法识别的音源插件：既不是 MusicFree 插件，也不是落雪源脚本');
     }
     final id = 'src_${DateTime.now().microsecondsSinceEpoch}';
+    String? probeUpdateLog;
     final OnlineSourceMeta meta;
     if (kind == SourceKind.lx) {
       final header = parseLxHeader(code);
@@ -214,6 +294,7 @@ class OnlineService {
         homepage: header.homepage,
       );
       final inited = await LxRuntime.probe(code, probeInfo);
+      probeUpdateLog = inited['_updateAlertLog'] as String?;
       final lxSources = filterLxInitedSources(inited);
       if (lxSources.isEmpty) {
         throw const OnlineException(
@@ -238,29 +319,82 @@ class OnlineService {
         probe: probe,
       );
     }
-    final saved = await _store.save(meta, code);
+    // 同名替换先确认：探针已拿到新插件身份、尚未落盘，
+    // 取消则旧插件原样保留、不留半成品。
+    var replaceConfirmed = false;
+    if (confirmReplace != null) {
+      OnlineSourceMeta? existing;
+      for (final m in sources) {
+        if (m.kind == meta.kind && m.platform == meta.platform) {
+          existing = m;
+        }
+      }
+      if (existing != null) {
+        if (!await confirmReplace(existing, meta)) {
+          throw PluginReplaceCancelled(existing.platform);
+        }
+        replaceConfirmed = true;
+      }
+    }
+    final result = await _store.save(
+      meta,
+      code,
+      inheritFromReplaced: replaceConfirmed,
+    );
+    final saved = result.saved;
     _pool.invalidate(saved.id);
     _lxPool.invalidate(saved.id);
+    if (result.replaced != null) {
+      // 同名替换：旧源健康记录与更新提示清掉，不留孤儿。
+      _recordHealth(() => _health.removeSource(result.replaced!.id));
+      if (updateAlerts.value.containsKey(result.replaced!.id)) {
+        updateAlerts.value = {...updateAlerts.value}
+          ..remove(result.replaced!.id);
+      }
+      _pool.invalidate(result.replaced!.id);
+      _lxPool.invalidate(result.replaced!.id);
+    }
+    if (probeUpdateLog != null) {
+      recordUpdateAlert(saved.id, probeUpdateLog);
+    }
     AppLog.info(
       'online source imported kind=${saved.kind.name} '
       'platform=${saved.platform} caps=${saved.capabilities.length}'
       '${saved.isLx ? ' lxPlatforms=${saved.lxSources.keys.join(',')}' : ''}',
     );
-    return saved;
+    return result;
   }
 
   /// 批量导入：逐个识别/校验/导入，单个失败不影响其余；
   /// 同名替换口径与单个导入一致（store.save 内处理）。
   static Future<List<PluginImportOutcome>> importPluginFiles(
-    List<String> paths,
-  ) async {
+    List<String> paths, {
+    Future<bool> Function(OnlineSourceMeta existing, OnlineSourceMeta incoming)?
+    confirmReplace,
+  }) async {
     final outcomes = <PluginImportOutcome>[];
     for (final path in paths) {
       final fileName = path.split('/').last;
       try {
-        final meta = await importPluginFile(path);
+        final result = await importPluginFile(
+          path,
+          confirmReplace: confirmReplace,
+        );
         outcomes.add(
-          PluginImportOutcome(fileName: fileName, importedName: meta.platform),
+          PluginImportOutcome(
+            fileName: fileName,
+            importedName: result.saved.platform,
+            replacedFromVersion: result.replaced?.version,
+            importedVersion: result.saved.version,
+          ),
+        );
+      } on PluginReplaceCancelled catch (e) {
+        outcomes.add(
+          PluginImportOutcome(
+            fileName: fileName,
+            importedName: e.platform,
+            skipped: true,
+          ),
         );
       } catch (e) {
         outcomes.add(
@@ -318,6 +452,11 @@ class OnlineService {
     _pool.invalidate(id);
     _lxPool.invalidate(id);
     await _store.delete(id);
+    // 健康记录与更新提示一并清，不留孤儿键。
+    _recordHealth(() => _health.removeSource(id));
+    if (updateAlerts.value.containsKey(id)) {
+      updateAlerts.value = {...updateAlerts.value}..remove(id);
+    }
   }
 
   static Future<void> setUserVariableValues(
@@ -345,8 +484,24 @@ class OnlineService {
     if (meta.isLx) {
       throw OnlineException('落雪源「${meta.platform}」只负责播放解析，没有曲库功能');
     }
-    final runtime = await _pool.obtain(meta, () => _store.readCode(meta.id));
-    return runtime.call(method, args);
+    // 曲库调用统一记健康（加载失败/调用失败都算），
+    // 与落雪竞速记录同一本簿，管理页状态才完整。
+    final watch = Stopwatch()..start();
+    try {
+      final runtime = await _pool.obtain(meta, () => _store.readCode(meta.id));
+      final result = await runtime.call(method, args);
+      _recordHealth(() => _health.recordOk(meta.id, 'library', watch.elapsed));
+      return result;
+    } catch (e) {
+      _recordHealth(
+        () => _health.recordFail(
+          meta.id,
+          'library',
+          e is OnlineException ? e.message : '$e',
+        ),
+      );
+      rethrow;
+    }
   }
 
   static List<Map<String, dynamic>> _mapList(Object? raw) => [
@@ -488,6 +643,11 @@ class OnlineService {
     String platform, {
     required bool hot,
   }) => browseRankSongsOf(platform, hot: hot);
+
+  /// 热榜+新歌榜成对取，单榜失败只降级该榜。
+  static Future<(List<OnlineSong>, List<OnlineSong>)> browseRankPair(
+    String platform,
+  ) => rankPairOrDegrade(platform);
   static Future<List<OnlinePlaylist>> browseRecommendPlaylists(
     String platform,
   ) => browseRecommendPlaylistsOf(platform);
@@ -532,6 +692,25 @@ class OnlineService {
   /// 声明了该平台）。没有时界面明示能搜不能播。
   static bool hasResolverForPlatform(String platform) =>
       enabledLxSources.any((s) => s.lxSources.containsKey(platform));
+
+  /// 无可用解析源时分清原因：支持该平台的源已停用 /
+  /// 已启用源都不支持该平台 / 还没导入落雪源。
+  static String noResolverMessage(String platform) {
+    final label = builtinPlatformLabel(platform);
+    final lxAll = sources.where((s) => s.isLx).toList();
+    if (lxAll.any((s) => !s.enabled && s.lxSources.containsKey(platform))) {
+      return '支持$label的解析源已停用，去音源页启用后才能播放，当前只能搜索';
+    }
+    if (lxAll.any((s) => s.enabled)) {
+      return '已启用的解析源都不支持$label，$label歌曲当前只能搜索；'
+          '导入支持$label的落雪源后才能播放';
+    }
+    if (lxAll.isNotEmpty) {
+      return '落雪源都已停用，去音源页启用支持$label的源后才能播放，当前只能搜索';
+    }
+    return '没有可用的播放解析源：$label歌曲需要导入支持$label的'
+        '落雪源才能播放，当前只能搜索';
+  }
 
   /// 推荐歌单（无标签取默认推荐；插件没实现返回空页）。
   static Future<OnlinePage<OnlinePlaylist>> recommendSheets(
@@ -717,8 +896,7 @@ class OnlineService {
     if (!song.isOnline) throw const OnlineException('不是在线歌曲');
     final cachedAt = song.onlineUrlAtMs;
     if (!force &&
-        song.onlineUrl != null &&
-        song.onlineUrl!.isNotEmpty &&
+        PluginHost.validateDirectUrl(song.onlineUrl) != null &&
         !excludeUrls.contains(song.onlineUrl) &&
         DateTime.now().millisecondsSinceEpoch - cachedAt <
             mediaUrlTtl.inMilliseconds) {
@@ -729,6 +907,7 @@ class OnlineService {
         song.onlineUrl = up.url;
         song.onlineUrlUpgraded = true;
       }
+      PluginHost.logDirectUrl('media-cache', song.onlineUrl!);
       return (
         url: song.onlineUrl!,
         headers: song.onlineHeaders,
@@ -746,6 +925,9 @@ class OnlineService {
       online,
       excludeUrls: excludeUrls,
       quality: quality,
+      // 内置平台歌的平台是确定的，不靠名字推断，
+      // 推断落空会让同平台源竞速整段跳过还报误导文案。
+      platformOverride: builtinPlatformOf(song.sourceId),
     );
     final lxUrl = lx.url;
     if (lxUrl != null) {
@@ -763,39 +945,70 @@ class OnlineService {
     if (builtinPlatform != null) {
       final label = builtinPlatformLabel(builtinPlatform);
       if (!hasResolverForPlatform(builtinPlatform)) {
-        throw OnlineException(
-          '没有可用的播放解析源：$label歌曲需要导入支持$label的'
-          '落雪源才能播放，当前只能搜索',
-        );
+        throw OnlineException(noResolverMessage(builtinPlatform));
       }
       final detail = lx.error;
       final kind = classifyResolveError(detail);
+      // 报错只留短句：原始原因进日志与健康记录，
+      // 不拼进提示里刷屏。
+      final tried = lx.candidates > 0 ? '已试 ${lx.candidates} 个音源，' : '';
       throw OnlineException(switch (kind) {
-        ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
-        ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
-        ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
-        ResolveFailKind.unknown =>
-          '没能解析这首$label歌曲的播放地址，请稍后再试'
-              '${detail == null || detail.isEmpty ? '' : '（$detail）'}',
+        ResolveFailKind.restricted => '$tried该歌曲受平台限制，暂无法播放',
+        ResolveFailKind.timeout => '$tried解析超时，请稍后再试',
+        ResolveFailKind.backend => '$tried音源暂时不可用，请稍后再试',
+        ResolveFailKind.unknown => '$tried没能解析这首$label歌曲，请稍后再试',
       });
     }
     Map? raw;
+    Object? lastError;
+    var sawInvalidUrl = false;
     for (final q in pluginQualityOrder(quality ?? _quality)) {
       try {
         final r = await _call(song.sourceId!, 'getMediaSource', [
           online.raw,
           q,
         ]);
-        if (r is Map && r['url'] is String && (r['url'] as String).isNotEmpty) {
+        if (r is Map &&
+            PluginHost.validateDirectUrl(
+                  r['url'] is String ? r['url'] as String : null,
+                ) !=
+                null) {
           raw = r;
           break;
         }
-      } catch (_) {
-        // 本档失败降下一档，全档失败才报错。
+        // 返回了但地址不可用（空/私网/格式不对）也算
+        // 本档失败，记下来与抛错区分，全档失败时如实报。
+        sawInvalidUrl = true;
+      } catch (e) {
+        // 本档失败降下一档，全档失败才报错；保留最后
+        // 错误，不吞成一句「没有返回播放地址」。
+        lastError = e;
       }
     }
     if (raw == null) {
-      throw OnlineException('音源「${song.sourceName ?? ''}」没有返回播放地址');
+      final name = song.sourceName ?? '';
+      if (lastError == null) {
+        throw OnlineException(
+          sawInvalidUrl ? '音源「$name」返回的播放地址不可用' : '音源「$name」没有返回播放地址',
+        );
+      }
+      final detail = lastError is OnlineException
+          ? lastError.message
+          : '$lastError';
+      AppLog.warn(
+        'online resolve library failed source=$name '
+        'kind=${classifyResolveError(detail).name}',
+      );
+      // 与落雪解析同一分类口径：限制/超时/后端分开提示，
+      // 未知类带上插件原话（截断），方便定位是源的问题
+      // 还是网络的问题。
+      final short = detail.length > 80 ? '${detail.substring(0, 80)}…' : detail;
+      throw OnlineException(switch (classifyResolveError(detail)) {
+        ResolveFailKind.restricted => '该歌曲受平台限制，暂无法播放',
+        ResolveFailKind.timeout => '解析超时，网络或音源后端较慢，请稍后再试',
+        ResolveFailKind.backend => '音源后端暂时不可用，请稍后再试',
+        ResolveFailKind.unknown => '音源「$name」解析失败（$short）',
+      });
     }
     final rawUrl = raw['url'] as String;
     final up = upgradeMediaUrl(rawUrl);
@@ -812,6 +1025,7 @@ class OnlineService {
       if (headers.isEmpty) headers = null;
     }
     AppLog.info('online resolve via musicfree source=${song.sourceName ?? ''}');
+    PluginHost.logDirectUrl('media', url);
     if (writeCache) {
       song.onlineUrl = url;
       song.onlineHeaders = headers;
@@ -825,21 +1039,29 @@ class OnlineService {
   /// 无匹配落雪源/全部失败返回 url 为 null 并带最后一个
   /// 失败原因（调用方回退曲库插件或把原因透传给用户，
   /// 不吞成一句笼统提示）。
-  static Future<({String? url, String? error, bool upgraded})> _resolveViaLx(
+  static Future<({String? url, String? error, bool upgraded, int candidates})>
+  _resolveViaLx(
     SongFile song,
     OnlineSong online, {
     Set<String> excludeUrls = const {},
     String? quality,
+    String? platformOverride,
   }) async {
-    final lxPlatform = inferLxPlatform(
-      sourceName: song.sourceName ?? online.sourceName,
-      raw: online.raw,
-    );
-    if (lxPlatform == null) return (url: null, error: null, upgraded: false);
+    final lxPlatform =
+        platformOverride ??
+        inferLxPlatform(
+          sourceName: song.sourceName ?? online.sourceName,
+          raw: online.raw,
+        );
+    if (lxPlatform == null) {
+      return (url: null, error: null, upgraded: false, candidates: 0);
+    }
     final unsorted = enabledLxSources
         .where((s) => s.lxSources.containsKey(lxPlatform))
         .toList();
-    if (unsorted.isEmpty) return (url: null, error: null, upgraded: false);
+    if (unsorted.isEmpty) {
+      return (url: null, error: null, upgraded: false, candidates: 0);
+    }
     // 健康分主导排序：unsorted 是用户手动顺序（落盘
     // 保持），常态只作健康接近/无数据时兜底；用户刚
     // 拖动调整后的短期窗口内手动顺序优先。慢/常失败
@@ -863,12 +1085,13 @@ class OnlineService {
 
     Future<({String url, bool upgraded})> attempt(OnlineSourceMeta meta) async {
       final supported = meta.lxSources[lxPlatform] ?? const <String>[];
-      final qualities = [
-        for (final q in lxQualityOrder(quality ?? _quality))
-          if (supported.contains(q)) q,
-      ];
+      final qualities = lxAttemptQualities(
+        preferredOrder: lxQualityOrder(quality ?? _quality),
+        sourceSupported: supported,
+        songTypes: lxSongTypesOf(online.raw),
+      );
       Object? lastError;
-      for (final quality in qualities.isEmpty ? ['128k'] : qualities) {
+      for (final quality in qualities) {
         try {
           final runtime = await _lxPool.obtain(
             meta,
@@ -903,6 +1126,7 @@ class OnlineService {
             'online resolve via lx source=${meta.platform} '
             'lxPlatform=$lxPlatform quality=$quality',
           );
+          PluginHost.logDirectUrl('media', up.url);
           return (url: up.url, upgraded: up.upgraded);
         } catch (e) {
           lastError = e;
@@ -912,14 +1136,12 @@ class OnlineService {
             'lxPlatform=$lxPlatform',
             e,
           );
-          // 平台限制类失败换音质没用；超时是后端慢，
-          // 换低音质还是同一后端，同样直接认输本路，
-          // 让竞速的其它路接手。
+          // 超时是后端慢，换低音质还是同一后端，
+          // 直接认输本路让竞速其它路接手。平台限制
+          // 常是单档受限（如 320k 付费、128k 可播），
+          // 不能认输，要继续降档试。
           final kind = classifyResolveError(message);
-          if (kind == ResolveFailKind.restricted ||
-              kind == ResolveFailKind.timeout) {
-            break;
-          }
+          if (kind == ResolveFailKind.timeout) break;
         }
       }
       throw lastError ?? const OnlineException('解析失败');
@@ -936,15 +1158,23 @@ class OnlineService {
           final meta = candidates[e.index];
           if (e.kind == 'launch') launchElapsed[e.index] = e.elapsed;
           if (e.kind == 'win') {
-            _health.recordOk(
-              meta.id,
-              lxPlatform,
-              e.elapsed - (launchElapsed[e.index] ?? Duration.zero),
+            _recordHealth(
+              () => _health.recordOk(
+                meta.id,
+                lxPlatform,
+                e.elapsed - (launchElapsed[e.index] ?? Duration.zero),
+              ),
             );
-            _saveHealth();
           } else if (e.kind == 'fail' || e.kind == 'soft_timeout') {
-            _health.recordFail(meta.id, lxPlatform);
-            _saveHealth();
+            _recordHealth(
+              () => _health.recordFail(
+                meta.id,
+                lxPlatform,
+                e.error is OnlineException
+                    ? (e.error! as OnlineException).message
+                    : e.error?.toString(),
+              ),
+            );
           }
           AppLog.event(
             'online',
@@ -960,7 +1190,12 @@ class OnlineService {
           );
         },
       );
-      return (url: win.value.url, error: null, upgraded: win.value.upgraded);
+      return (
+        url: win.value.url,
+        error: null,
+        upgraded: win.value.upgraded,
+        candidates: candidates.length,
+      );
     } on RaceAllFailed catch (e) {
       var message = e.lastError is OnlineException
           ? (e.lastError! as OnlineException).message
@@ -972,6 +1207,7 @@ class OnlineService {
         url: null,
         error: message.isEmpty ? null : message,
         upgraded: false,
+        candidates: candidates.length,
       );
     }
   }
@@ -1006,8 +1242,21 @@ class OnlineService {
       await for (final e in dir.list()) {
         await e.delete(recursive: true);
       }
-      _coverCache.clear();
     } catch (_) {}
+    // 封面磁盘目录与内存/失败记录同步清（M24）
+    _coverCache.clear();
+    _coverCacheBytes = 0;
+    _coverFailAt.clear();
+    try {
+      final dir = await _coverDir();
+      if (await dir.exists()) {
+        await for (final e in dir.list()) {
+          await e.delete(recursive: true);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('cover cache clear failed', e);
+    }
   }
 
   static Future<void> _trimCache() async {
@@ -1043,17 +1292,68 @@ class OnlineService {
   /// http 直链下载本身不受影响；上层仍优先 https、
   /// 失败回退 http。[onProgress] 报已收/总字节
   /// （总长未知为 -1）。空内容视为失败不落盘。
+  /// 直链打开（下载/封面共用）：手动跟随重定向，每一跳
+  /// 过直链校验，公网链接 302 跳内网同样拦截；记域名。
+  static Future<HttpClientResponse> _openDirect(
+    HttpClient client,
+    Uri uri,
+    Map<String, String>? headers,
+    String kind, {
+    bool allowLoopbackForTest = false,
+  }) async {
+    var current = uri;
+    for (var hop = 0; ; hop++) {
+      // 测试放行只窄到回环地址：其余私网与非法地址
+      // 照常拦截，重定向每一跳都重查。
+      final loopbackOk =
+          allowLoopbackForTest &&
+          (current.scheme == 'http' || current.scheme == 'https') &&
+          PluginHost.isLoopbackHost(current.host);
+      if (!loopbackOk &&
+          PluginHost.validateDirectUrl(current.toString()) == null) {
+        AppLog.warn('online direct blocked $kind host=${current.host}');
+        throw const OnlineException('链接不正确或指向本地网络，已拦截');
+      }
+      PluginHost.logDirectUrl(kind, current.toString());
+      final req = await client.getUrl(current);
+      req.followRedirects = false;
+      headers?.forEach(req.headers.set);
+      final resp = await req.close();
+      final redirect = PluginHost.nextRedirect(
+        method: 'GET',
+        uri: current,
+        statusCode: resp.statusCode,
+        location: resp.headers.value(HttpHeaders.locationHeader),
+      );
+      if (redirect == null) return resp;
+      try {
+        await resp.drain<void>();
+      } catch (_) {}
+      if (hop >= 5) {
+        throw const OnlineException('直链重定向次数过多');
+      }
+      current = redirect.uri;
+    }
+  }
+
   static Future<int> fetchToFile(
     Uri uri,
     Map<String, String>? headers,
     File file, {
     void Function(int received, int total)? onProgress,
+    // 仅测试夹具用：本地回环服务器模拟下载，生产调用不传、
+    // 直链校验照常拦截私网地址。
+    bool allowLoopbackForTest = false,
   }) async {
     final client = HttpClient();
     try {
-      final req = await client.getUrl(uri);
-      headers?.forEach(req.headers.set);
-      final resp = await req.close();
+      final resp = await _openDirect(
+        client,
+        uri,
+        headers,
+        'download',
+        allowLoopbackForTest: allowLoopbackForTest,
+      );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
       }
@@ -1094,6 +1394,46 @@ class OnlineService {
     } finally {
       _downloading.remove(song.path);
     }
+  }
+
+  /// 下载落盘（D9）：目标同名已有同内容文件直接复用；
+  /// 同名不同内容加序号后缀；拷入后校验大小。
+  /// 返回实际落名。先下到临时文件再落盘，崩溃不毁已有文件。
+  static Future<String> saveDownloadedFile(
+    DataStore store,
+    String sub,
+    String desiredName,
+    File tmp,
+  ) async {
+    await store.ensureStructure();
+    final tmpSize = await tmp.length();
+    if (await store.exists(sub, desiredName)) {
+      // 同名先比内容：一样就不重复存一份。
+      final probe = File(
+        '${tmp.path}.probe-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        if (await store.copyOut(sub, desiredName, probe.path) &&
+            await probe.length() == tmpSize &&
+            await hashFile(probe) == await hashFile(tmp)) {
+          return desiredName;
+        }
+      } finally {
+        try {
+          if (await probe.exists()) await probe.delete();
+        } catch (_) {}
+      }
+    }
+    final name = await nextAvailableNameAsync(
+      desiredName,
+      (c) => store.exists(sub, c),
+    );
+    final ok = await store.copyIn(sub, name, tmp.path);
+    if (!ok || await store.sizeOf(sub, name) != tmpSize) {
+      await store.delete(sub, name);
+      throw const OnlineException('下载保存失败');
+    }
+    return name;
   }
 
   static Future<String> _downloadSong(
@@ -1137,10 +1477,15 @@ class OnlineService {
         );
       }
       await DataDir.load();
-      final ok = await DataDir.store.copyIn('下载', name, tmp.path);
-      if (!ok) throw const OnlineException('下载保存失败');
+      // 落盘段进全局串行队列：同名判定与写入不与搬移/
+      // 回收站交错；同名不同内容加后缀，绝不静默覆盖（D9）。
+      final savedName = await DataOpQueue.run(
+        'download.save',
+        () => saveDownloadedFile(DataDir.store, '下载', name, tmp),
+      );
       downloadedNotifier.value++;
-      return '${DataDir.displayPath}/下载/$name';
+      // 返回实际落名，界面如实提示（加了后缀也看得见）。
+      return '${DataDir.displayPath}/下载/$savedName';
     } finally {
       // 临时文件用完即删，不占在线缓存 500MB 额度；
       // 删不掉再靠 _trimCache 兜底清理最旧。
@@ -1293,8 +1638,102 @@ class OnlineService {
 
   // ---- 在线封面下载缓存（列表/播放页/通知栏共用） ----
   static final _coverCache = <String, Uint8List>{};
+  static int _coverCacheBytes = 0;
   static final _coverInflight = <String, Future<Uint8List?>>{};
   static final _coverFailAt = <String, DateTime>{};
+
+  /// 封面单图/磁盘总量/内存总量上限（M24）。
+  static const maxCoverBytes = 4 * 1024 * 1024;
+  static const maxCoverDiskBytes = 50 * 1024 * 1024;
+  static const maxCoverMemoryBytes = 24 * 1024 * 1024;
+
+  /// 测试注入封面目录（null 走缓存目录）。
+  static Directory? debugCoverDir;
+
+  static int get coverCacheBytesForTest => _coverCacheBytes;
+
+  static void debugResetCoverCache() {
+    _coverCache.clear();
+    _coverCacheBytes = 0;
+    _coverFailAt.clear();
+  }
+
+  /// 图片魔数校验：截断/坏图/HTML 错误页不进缓存（M24）。
+  static bool isValidCoverImage(Uint8List b) {
+    if (b.length < 12 || b.length > maxCoverBytes) return false;
+    bool starts(List<int> magic, [int offset = 0]) {
+      for (var i = 0; i < magic.length; i++) {
+        if (b[offset + i] != magic[i]) return false;
+      }
+      return true;
+    }
+
+    if (starts([0xFF, 0xD8, 0xFF])) return true;
+    if (starts([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) {
+      return true;
+    }
+    if (starts('GIF8'.codeUnits)) return true;
+    if (starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8)) {
+      return true;
+    }
+    if (starts('BM'.codeUnits)) return true;
+    if (starts('ftyp'.codeUnits, 4)) {
+      final brand = String.fromCharCodes(b.sublist(8, 12));
+      if (brand.startsWith('avif') ||
+          brand.startsWith('avis') ||
+          brand.startsWith('heic') ||
+          brand.startsWith('heix') ||
+          brand.startsWith('mif1')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Future<Directory> _coverDir() async {
+    if (debugCoverDir != null) {
+      if (!await debugCoverDir!.exists()) {
+        await debugCoverDir!.create(recursive: true);
+      }
+      return debugCoverDir!;
+    }
+    final dir = await CacheService.cacheDir();
+    final coverDir = Directory('${dir.path}/online_cover');
+    if (!await coverDir.exists()) await coverDir.create(recursive: true);
+    return coverDir;
+  }
+
+  /// 磁盘封面总量淘汰：超上限按修改时间最旧删到 90%。
+  static Future<int> pruneCoverDisk(Directory dir) async {
+    final files = <File>[];
+    var total = 0;
+    await for (final e in dir.list()) {
+      if (e is File) {
+        files.add(e);
+        total += await e.length().catchError((_) => 0);
+      }
+    }
+    if (total <= maxCoverDiskBytes) return 0;
+    final stats = <(File, DateTime, int)>[];
+    for (final f in files) {
+      try {
+        final st = await f.stat();
+        stats.add((f, st.modified, st.size));
+      } catch (_) {}
+    }
+    stats.sort((a, b) => a.$2.compareTo(b.$2));
+    final target = (maxCoverDiskBytes * 0.9).round();
+    var deleted = 0;
+    for (final (f, _, size) in stats) {
+      if (total <= target) break;
+      try {
+        await f.delete();
+        total -= size;
+        deleted++;
+      } catch (_) {}
+    }
+    return deleted;
+  }
 
   /// 封面下载失败后的重试间隔：失败不永久缓存成无图，
   /// 过间隔下次显示自动重试；间隔内不反复打网络。
@@ -1310,8 +1749,11 @@ class OnlineService {
   /// 口径同本地封面。
   static (bool, Uint8List?) peekCoverSync(String? artworkUrl) {
     if (artworkUrl == null || artworkUrl.isEmpty) return (true, null);
-    final cached = _coverCache[artworkUrl];
-    if (cached != null) return (true, cached);
+    final cached = _coverCache.remove(artworkUrl);
+    if (cached != null) {
+      _coverCache[artworkUrl] = cached;
+      return (true, cached);
+    }
     if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
       return (true, null);
     }
@@ -1322,8 +1764,11 @@ class OnlineService {
     if (artworkUrl == null || artworkUrl.isEmpty) {
       return Future.value(null);
     }
-    final cached = _coverCache[artworkUrl];
-    if (cached != null) return Future.value(cached);
+    final cached = _coverCache.remove(artworkUrl);
+    if (cached != null) {
+      _coverCache[artworkUrl] = cached;
+      return Future.value(cached);
+    }
     if (!shouldRetryCover(_coverFailAt[artworkUrl], DateTime.now())) {
       return Future.value(null);
     }
@@ -1334,11 +1779,17 @@ class OnlineService {
       } catch (e) {
         AppLog.warn('online cover failed', e);
       }
-      if (bytes != null && bytes.isNotEmpty) {
-        if (_coverCache.length >= 300) {
-          _coverCache.remove(_coverCache.keys.first);
-        }
+      if (bytes != null && isValidCoverImage(bytes)) {
+        final old = _coverCache.remove(artworkUrl);
+        if (old != null) _coverCacheBytes -= old.length;
         _coverCache[artworkUrl] = bytes;
+        _coverCacheBytes += bytes.length;
+        while (_coverCache.length > 300 ||
+            _coverCacheBytes > maxCoverMemoryBytes) {
+          final evicted = _coverCache.remove(_coverCache.keys.first);
+          if (evicted == null) break;
+          _coverCacheBytes -= evicted.length;
+        }
         _coverFailAt.remove(artworkUrl);
       } else {
         // 失败只记时间不缓存无图，过重试间隔自动再试。
@@ -1351,47 +1802,78 @@ class OnlineService {
   }
 
   static Future<Uint8List?> _downloadCover(String url) async {
-    final dir = await CacheService.cacheDir();
-    final coverDir = Directory('${dir.path}/online_cover');
-    if (!await coverDir.exists()) await coverDir.create(recursive: true);
+    final coverDir = await _coverDir();
     final name = sha1.convert(utf8.encode(url)).toString();
     final file = File('${coverDir.path}/$name.img');
     if (await file.exists()) {
-      final bytes = await file.readAsBytes();
-      if (bytes.isNotEmpty) return bytes;
+      // 磁盘旧缓存先查大小再读：超上限不整图读进内存，
+      // 删掉走重新下载（下载侧同样封顶）。
+      if (await file.length() > maxCoverBytes) {
+        await file.delete().catchError((_) => file);
+      } else {
+        final bytes = await file.readAsBytes();
+        if (isValidCoverImage(bytes)) return bytes;
+      }
+      // 坏图/截断图缓存删除后重新下载（M24）
+      await file.delete().catchError((_) => file);
     }
     // 封面同理优先 https；该 CDN 不支持 https 时回退原
     // http 链接，不让升级把本来能显示的封面弄没。
-    final up = upgradeMediaUrl(url);
-    final bytes = await _fetchCover(up.url, file);
-    if (bytes != null || !up.upgraded) return bytes;
-    return _fetchCover(url, file);
+    // 部分专辑图只有小尺寸：500 拿不到依次降 300/120。
+    for (final candidate in coverUrlFallbacks(url)) {
+      final up = upgradeMediaUrl(candidate);
+      final bytes = await _fetchCover(up.url, file);
+      if (bytes != null) return bytes;
+      if (up.upgraded) {
+        final raw = await _fetchCover(candidate, file);
+        if (raw != null) return raw;
+      }
+    }
+    return null;
+  }
+
+  /// 封面地址降级候选（纯逻辑可测）：酷我专辑图
+  /// albumcover/500 部分专辑不存在，降 300/120 再试；
+  /// 其他地址只回原址，不乱改别人的 URL。
+  static List<String> coverUrlFallbacks(String url) {
+    final m = RegExp(
+      r'^(https?://[^/]*\.kuwo\.cn/star/albumcover/)'
+      r'(500|300)(/.*)$',
+    ).firstMatch(url);
+    if (m == null) return [url];
+    final sizes = m.group(2) == '500' ? [500, 300, 120] : [300, 120];
+    return [for (final s in sizes) '${m.group(1)}$s${m.group(3)}'];
   }
 
   static Future<Uint8List?> _fetchCover(String url, File file) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
-      final request = await client.getUrl(Uri.parse(url));
-      request.headers.set(
-        'User-Agent',
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+      final response = await _openDirect(client, Uri.parse(url), const {
+        'User-Agent':
+            'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
             '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
-      );
-      final response = await request.close().timeout(
-        const Duration(seconds: 10),
-      );
+      }, 'cover').timeout(const Duration(seconds: 10));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return null;
       }
-      final chunks = <int>[];
+      // 超限整图拒绝：不截断落盘、不缓存残图（M24）
+      final declared = response.contentLength;
+      if (declared > maxCoverBytes) return null;
+      final builder = BytesBuilder(copy: false);
+      var total = 0;
       await for (final chunk in response) {
-        chunks.addAll(chunk);
-        if (chunks.length > 4 * 1024 * 1024) break;
+        total += chunk.length;
+        if (total > maxCoverBytes) return null;
+        builder.add(chunk);
       }
-      if (chunks.isEmpty) return null;
-      final bytes = Uint8List.fromList(chunks);
+      if (declared >= 0 && total != declared) return null;
+      final bytes = builder.takeBytes();
+      if (!isValidCoverImage(bytes)) return null;
       try {
-        await file.writeAsBytes(bytes, flush: true);
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(file.path);
+        await pruneCoverDisk(file.parent);
       } catch (_) {
         // 缓存写失败不丢已下载的封面，本次照常显示。
       }

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  数据提取规则（Android 12+）：云备份与设备迁移都排除
+  应用私有目录 app_flutter/plugins/（用户导入的插件文件
+  与其缓存 online_cache），口径与 backup_rules.xml 一致。
+  插件属用户自带的可执行内容，换机应由用户重新导入确认，
+  不随备份静默迁移；缓存体积大也不该进备份。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="app_flutter/plugins/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="app_flutter/plugins/" />
+    </device-transfer>
+</data-extraction-rules>

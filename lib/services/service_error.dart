@@ -22,6 +22,9 @@ enum ServiceErrorCode {
 
   backupMalformed,
 
+  /// 导入中途失败，已用导入前快照回滚。
+  backupImportFailed,
+
   updateCurrentVersionUnreadable,
 
   updateServerStatus,

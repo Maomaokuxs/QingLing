@@ -289,7 +289,7 @@ class _GroupCardState extends State<GroupCard> {
 
 /// 分组卡右上角"..."菜单：统一玻璃菜单 QMenu，与下拉框同款浮层。
 /// 四个选项均为动作项（无选中态，不显示对勾）。
-class _CardMenuButton extends StatelessWidget {
+class _CardMenuButton extends StatefulWidget {
   final VoidCallback onSelectWorst;
   final VoidCallback onInvert;
   final VoidCallback onIgnore;
@@ -309,21 +309,36 @@ class _CardMenuButton extends StatelessWidget {
     ('compare', 'AB 对比试听'),
   ];
 
+  @override
+  State<_CardMenuButton> createState() => _CardMenuButtonState();
+}
+
+class _CardMenuButtonState extends State<_CardMenuButton> {
+  bool _open = false;
+
   Future<void> _showMenu(BuildContext context) async {
-    final result = await qShowMenu<String>(
-      context,
-      items: [for (final o in _options) QMenuItem(o.$1, o.$2)],
-    );
-    if (result == null) return;
-    switch (result) {
-      case 'worst':
-        onSelectWorst();
-      case 'invert':
-        onInvert();
-      case 'ignore':
-        onIgnore();
-      case 'compare':
-        onCompare();
+    if (_open) return;
+    _open = true;
+    try {
+      final result = await qShowMenu<String>(
+        context,
+        items: [
+          for (final o in _CardMenuButton._options) QMenuItem(o.$1, o.$2),
+        ],
+      );
+      if (!mounted || result == null) return;
+      switch (result) {
+        case 'worst':
+          widget.onSelectWorst();
+        case 'invert':
+          widget.onInvert();
+        case 'ignore':
+          widget.onIgnore();
+        case 'compare':
+          widget.onCompare();
+      }
+    } finally {
+      _open = false;
     }
   }
 

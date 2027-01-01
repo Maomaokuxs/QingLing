@@ -12,6 +12,29 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
+# 重构建必须过构建锁排队（同一时间只跑一个，防多聊天并行
+# 编译吃满内存）。已在锁内（环境变量标记）则直接跑；
+# 找不到构建锁直接失败，不静默裸跑。确需绕过时显式
+# QINGLING_SKIP_BUILD_GUARD=1（仅限非用户电脑环境）。
+if [ "${QINGLING_BUILD_GUARDED:-}" != "1" ] &&
+   [ "${QINGLING_SKIP_BUILD_GUARD:-}" != "1" ]; then
+  GUARD="$HOME/.local/bin/build-guard.sh"
+  [ -x "$GUARD" ] || {
+    echo "找不到构建锁 $GUARD，拒绝裸跑重构建" >&2
+    echo "确需绕过：QINGLING_SKIP_BUILD_GUARD=1 $0 $*" >&2
+    exit 1
+  }
+  QINGLING_BUILD_GUARDED=1 exec "$GUARD" qingling -- "$PWD/tools/build_apk.sh" "$@"
+fi
+
+# 装机前闸门：analyze+全量+探针全过才构建，失败拦装机。
+# gate.sh --build 调用时已过闸门（QINGLING_GATE_PASSED=1）不重复跑；
+# 确需绕过显式 QINGLING_SKIP_GATE=1（仅限排查构建本身）。
+if [ "${QINGLING_GATE_PASSED:-}" != "1" ] &&
+   [ "${QINGLING_SKIP_GATE:-}" != "1" ]; then
+  tools/gate.sh || { echo "闸门未过，拒绝构建装机" >&2; exit 1; }
+fi
+
 BUILD_ID="${1:-$(git rev-parse --short HEAD)}"
 APK="build/app/outputs/flutter-apk/app-release.apk"
 LOG="/tmp/qingling-build.log"

@@ -4,16 +4,42 @@ on:
   push:
   pull_request:
 
+# 最小权限：CI 只读仓库，不需要写权限。
+permissions:
+  contents: read
+
+# 同一分支新推送取消旧运行，省额度也避免旧结果误导。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.4'
           channel: stable
           cache: true
-      - run: flutter pub get
+      # 锁文件为准：pubspec.lock 与 pubspec.yaml 对不上直接失败，
+      # 不让 CI 静默解析出另一套依赖版本。
+      - run: flutter pub get --enforce-lockfile
       - run: flutter analyze --no-fatal-infos lib test
       - run: flutter test
+      # 原生层：Kotlin 编译 + Android lint + 原生单元测试。
+      # debug 包即可覆盖编译（正式签名只存本机，CI 不打 release）。
+      # gradlew 不入仓、由 flutter build 生成，故 lint 必须排在其后。
+      - name: Build debug APK (native compile)
+        run: flutter build apk --debug --target-platform android-arm64
+      # 只查 app 模块：第三方插件的存量 lint 错误不该让 CI 常红，
+      # 那不是本仓库能修的；app 自己的 lint 错误照常拦截。
+      - name: Android lint and unit tests
+        working-directory: android
+        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --no-daemon

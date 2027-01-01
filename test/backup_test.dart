@@ -179,12 +179,12 @@ void main() {
       ),
       throwsA(isA<BackupException>()),
     );
-    expect(
-      () => BackupService.parseBackup(
-        '{"app":"qingling","formatVersion":1,"settings":{},"trashRecords":[{"bad":1}]}',
-      ),
-      throwsA(isA<BackupException>()),
+    // 坏回收站记录逐条隔离丢弃，不拖垮整份备份（M19）
+    final isolated = BackupService.parseBackup(
+      '{"app":"qingling","formatVersion":1,"settings":{},"trashRecords":[{"bad":1}]}',
     );
+    expect(isolated['trashRecords'], isEmpty);
+    expect(isolated['_droppedRecords'], 1);
   });
 
   test('全覆盖：无任何已落盘设置时导出全部23键默认值', () async {

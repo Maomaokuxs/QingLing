@@ -72,15 +72,17 @@ void main() async {
   await DataDir.load();
   await DataDir.migrateLegacyTrash();
   await DataDir.ensureStructure();
-  // 清扫回收站孤儿文件（历史恢复 bug 留下的无记录副本），不阻塞启动
-  TrashService.sweepOrphans();
-  // 回收站过期自动清理（不阻塞启动）
+  // 清扫孤儿与过期清理不阻塞启动，但严格串行（D2）：
+  // 先对账 pending/清扫、再过期清理，且都经全局数据队列
+  // 与用户删除互斥，绝不并发改同一份日志。
   final retentionDays = SettingsService.trashRetentionDaysNotifier.value;
-  if (retentionDays > 0) {
-    TrashService.purgeExpired(Duration(days: retentionDays)).then((n) {
+  () async {
+    await TrashService.sweepOrphans();
+    if (retentionDays > 0) {
+      final n = await TrashService.purgeExpired(Duration(days: retentionDays));
       if (n > 0) AppLog.info('[song_dedup] trash auto-purged $n records');
-    });
-  }
+    }
+  }();
   AppLog.event('app', 'services_loaded');
   await PlayerService.init();
   AppLog.event('app', 'player_ready');

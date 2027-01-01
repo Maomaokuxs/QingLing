@@ -157,7 +157,7 @@ void main() {
     ScanCoordinator coordinatorWith(List<SongFile> songs) {
       final c = ScanCoordinator(
         scanAll:
-            ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+            ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
                 ScanAllResult(songs),
       );
       c.allSongs = songs;
@@ -223,7 +223,7 @@ void main() {
       var songs = [mk('/m/c.mp3', title: '没标签的歌', artist: '<unknown>')];
       final c = ScanCoordinator(
         scanAll:
-            ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+            ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
                 ScanAllResult(songs),
       );
       c.allSongs = songs;
@@ -252,7 +252,11 @@ void main() {
       await tester.tap(find.text('没标签的歌'));
       await tester.pump();
       // 编辑+失效+重扫含真实文件 IO：真实异步与假时钟交替推进
-      for (var i = 0; i < 250 && (c.scanning || !c.pendingFix.isEmpty); i++) {
+      for (
+        var i = 0;
+        i < 250 && (c.scanning || c.mediaTagsChecking || !c.pendingFix.isEmpty);
+        i++
+      ) {
         await tester.runAsync(
           () => Future.delayed(const Duration(milliseconds: 20)),
         );

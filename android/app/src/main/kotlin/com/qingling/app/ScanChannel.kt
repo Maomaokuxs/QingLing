@@ -21,17 +21,57 @@ import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /// 扫描通道：歌曲/LRC 查询、文件哈希、音频元数据与声学分析。
 /// 通道存引用，供后台扫描线程上报进度（scanProgress）。
 internal class ScanChannel(private val activity: Activity) {
     private var channel: MethodChannel? = null
 
-    // 封面/标签/歌词共用固定线程池：每请求一个新 Thread 时，冷启动
+    private val mainHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+
+    // 封面/标签/歌词共用有界线程池：每请求一个新 Thread 时，冷启动
     // 字母跳转几百行并发读内嵌原图+解码位图，Java 堆 OOM 崩溃
-    // （2026-12-27 实证）。4 线程封顶，超出的排队。
-    private val metadataExecutor = Executors.newFixedThreadPool(4)
+    // （2026-12-27 实证）。4 线程封顶，队列也有界（256），
+    // 队列满回退空结果，不无上限堆积任务与待回传 result。
+    private val metadataExecutor = ThreadPoolExecutor(
+        4, 4, 30, TimeUnit.SECONDS, ArrayBlockingQueue(256),
+    ) { r -> Thread(r, "qingling-meta").apply { isDaemon = true } }
+
+    // 全库扫描/查询单线程串行（队列 8）：避免两轮扫描并发
+    // 抢磁盘与 MediaStore，也不再裸起 Thread。
+    private val scanExecutor = ThreadPoolExecutor(
+        1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue(8),
+    ) { r -> Thread(r, "qingling-scan").apply { isDaemon = true } }
+
+    // 声学分析/哈希（解码重活）2 线程 + 队列 32 有界。
+    private val analysisExecutor = ThreadPoolExecutor(
+        2, 2, 30, TimeUnit.SECONDS, ArrayBlockingQueue(32),
+    ) { r -> Thread(r, "qingling-analysis").apply { isDaemon = true } }
+
+    fun shutdown() {
+        metadataExecutor.shutdownNow()
+        scanExecutor.shutdownNow()
+        analysisExecutor.shutdownNow()
+    }
+
+    /// 提交到有界池；队列满时用 [onRejected] 回退（必须回传
+    /// result，否则 Dart 侧永远等）。
+    private fun submit(
+        executor: ThreadPoolExecutor,
+        onRejected: () -> Unit,
+        block: () -> Unit,
+    ) {
+        try {
+            executor.execute(block)
+        } catch (_: RejectedExecutionException) {
+            onRejected()
+        }
+    }
 
     // 文件系统直扫认的音频扩展名（与 Dart 层 audioExts 保持一致）
     private val fsAudioExts = setOf(
@@ -41,7 +81,8 @@ internal class ScanChannel(private val activity: Activity) {
     fun register(messenger: BinaryMessenger) {
         val ch = MethodChannel(messenger, NativeChannels.SCAN)
         channel = ch
-        ch.setMethodCallHandler { call, result ->
+        ch.setMethodCallHandler { call, rawResult ->
+            val result = MainThreadResult(rawResult, mainHandler)
             if (call.method == "querySongs") {
                 querySongs(result)
             } else if (call.method == "querySongsFromFs") {
@@ -157,7 +198,9 @@ internal class ScanChannel(private val activity: Activity) {
     /// （删除走系统确认需要 id）；直扫独有的文件 id=0，删除时再按
     /// 路径补查 id。跑在后台线程。
     private fun queryLrcFiles(result: MethodChannel.Result) {
-        Thread {
+        submit(scanExecutor, {
+            result.error("BUSY", "scan already in progress", null)
+        }) {
             try {
                 // 1. MediaStore 已索引的（旧系统/有权限时能查到，带 id）
                 val byPath = LinkedHashMap<String, MutableMap<String, Any>>()
@@ -214,7 +257,7 @@ internal class ScanChannel(private val activity: Activity) {
             } catch (e: Exception) {
                 result.error("LRC_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     /// 递归收集 .lrc 文件，跳过规则与 collectAudioFiles 一致。
@@ -250,7 +293,9 @@ internal class ScanChannel(private val activity: Activity) {
     /// Files 集合，不在 Audio 集合，旧实现按 Audio URI 打开必然失败）
     /// → 直接读文件 → Audio URI 兜底（音频文件哈希共用此入口）。
     private fun fileContentHash(id: Long, path: String, result: MethodChannel.Result) {
-        Thread {
+        submit(analysisExecutor, {
+            result.error("BUSY", "too many pending operations", null)
+        }) {
             try {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val input: java.io.InputStream = openLrcInput(id, path)
@@ -267,7 +312,7 @@ internal class ScanChannel(private val activity: Activity) {
             } catch (e: Exception) {
                 result.error("HASH_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     private fun openLrcInput(id: Long, path: String): java.io.InputStream? {
@@ -318,7 +363,9 @@ internal class ScanChannel(private val activity: Activity) {
         channel: MethodChannel,
         result: MethodChannel.Result
     ) {
-        Thread {
+        submit(scanExecutor, {
+            result.error("BUSY", "scan already in progress", null)
+        }) {
             try {
                 val roots = if (dirs.isEmpty()) {
                     listOf("/storage/emulated/0")
@@ -397,7 +444,7 @@ internal class ScanChannel(private val activity: Activity) {
             } catch (e: Exception) {
                 result.error("FS_QUERY_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     /// 递归收集音频文件。跳过隐藏目录、Android/ 目录（应用私有数据，
@@ -533,6 +580,25 @@ internal class ScanChannel(private val activity: Activity) {
     /// MediaStore 按 DATA 列精确查一行。查到返回与 querySongs 同格式的 map，
     /// 查不到返回 null（文件未被 MediaStore 索引）。
     /// Object）里，单位 100ns。不是 ASF 或读不到返回 0。
+    /// 只读文件头 [max] 字节：时长兜底只需头部结构，整文件
+    /// readBytes 对大文件是直接 OOM 风险。读不到返回空数组。
+    private fun readFileHead(f: java.io.File, max: Int): ByteArray {
+        return try {
+            f.inputStream().use { input ->
+                val buf = ByteArray(max)
+                var off = 0
+                while (off < max) {
+                    val n = input.read(buf, off, max - off)
+                    if (n < 0) break
+                    off += n
+                }
+                if (off == max) buf else buf.copyOf(off)
+            }
+        } catch (_: Exception) {
+            ByteArray(0)
+        }
+    }
+
     private fun asfDurationMs(f: java.io.File): Long {
         // ASF Header Object GUID
         val asfGuid = byteArrayOf(
@@ -547,7 +613,9 @@ internal class ScanChannel(private val activity: Activity) {
             0xE4.toByte(), 0x00, 0xC0.toByte(), 0x0C, 0x20, 0x53, 0x65
         )
         return try {
-            val bytes = f.readBytes()
+            // ASF 头在 ID3 标签之后，头部 16MB 足够定位子对象；
+            // 整文件读入对大文件是 OOM 风险。
+            val bytes = readFileHead(f, 16 * 1024 * 1024)
             var i = 0
             // 跳过 ID3v2 标签头（10 字节 + synchsafe 长度）
             if (bytes.size >= 10 && bytes[0] == 'I'.code.toByte() &&
@@ -576,6 +644,9 @@ internal class ScanChannel(private val activity: Activity) {
             }
             val end = (i + hdrSize).coerceAtMost(bytes.size.toLong()).toInt()
             var p = i + 30
+            // 子对象数设上限，防伪造头让循环空转；块大小必须
+            // >= 头部 24 且不越界，否则 p 不前进/溢出死循环。
+            if (numObj < 0 || numObj > 1024) return 0L
             repeat(numObj) {
                 if (p + 24 > end) return 0L
                 var sz = 0L
@@ -583,6 +654,7 @@ internal class ScanChannel(private val activity: Activity) {
                     sz = sz or
                         ((bytes[p + 16 + k].toLong() and 0xFF) shl (8 * k))
                 }
+                if (sz < 24 || sz > (end - p).toLong()) return 0L
                 var isFp = true
                 for (k in fpGuid.indices) {
                     if (bytes[p + k] != fpGuid[k]) { isFp = false; break }
@@ -621,7 +693,8 @@ internal class ScanChannel(private val activity: Activity) {
     /// 偏置 16383 + 尾数 64 位，含显式整数位）。
     private fun aiffDurationMs(f: java.io.File): Long {
         return try {
-            val bytes = f.readBytes()
+            // COMM 块在文件头附近，只读头部 16MB，不整文件读入。
+            val bytes = readFileHead(f, 16 * 1024 * 1024)
             if (bytes.size < 54) return 0L
             // FORM(4) + size(4) + AIFF/AIFC(4)
             if (!(bytes[0] == 'F'.code.toByte() && bytes[1] == 'O'.code.toByte() &&
@@ -636,6 +709,8 @@ internal class ScanChannel(private val activity: Activity) {
                     ((bytes[p + 5].toLong() and 0xFF) shl 16) or
                     ((bytes[p + 6].toLong() and 0xFF) shl 8) or
                     (bytes[p + 7].toLong() and 0xFF)
+                // 块大小伪造为负/超界时 p 不前进会死循环：直接放弃。
+                if (sz < 0 || sz > (bytes.size - p - 8).toLong()) return 0L
                 if (id == "COMM") {
                     // COMM 数据：channels(2) + frames(4) + sampleSize(2)
                     // + sampleRate(10)，共 18 字节
@@ -688,6 +763,10 @@ internal class ScanChannel(private val activity: Activity) {
     }
 
     private fun querySongs(result: MethodChannel.Result) {
+        // 全库 MediaStore 查询是重活，绝不在主线程跑。
+        submit(scanExecutor, {
+            result.error("BUSY", "scan already in progress", null)
+        }) {
         try {
             val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             val projection = arrayOf(
@@ -746,6 +825,7 @@ internal class ScanChannel(private val activity: Activity) {
         } catch (e: Exception) {
             result.error("QUERY_ERROR", e.message, null)
         }
+        }
     }
 
     /// 用 MediaStore content URI 打开音频文件的 FD。
@@ -781,16 +861,15 @@ internal class ScanChannel(private val activity: Activity) {
                 null
             )
             var pfd: ParcelFileDescriptor? = null
-            if (cursor != null) {
-                if (cursor.moveToFirst()) {
-                    val id = cursor.getLong(0)
+            cursor?.use { c ->
+                if (c.moveToFirst()) {
+                    val id = c.getLong(0)
                     val contentUri = ContentUris.withAppendedId(uri, id)
                     try {
                         pfd = activity.contentResolver.openFileDescriptor(contentUri, "r")
                     } catch (e: Exception) {
                     }
                 }
-                cursor.close()
             }
             pfd
         } catch (e: Exception) {
@@ -800,9 +879,14 @@ internal class ScanChannel(private val activity: Activity) {
 
     /// 读音频技术元数据：采样率/声道。MediaExtractor 只读封装头，不解码，很快。
     private fun audioDetails(id: Long, path: String, result: MethodChannel.Result) {
+        // MediaExtractor/MMR 读封装头也是磁盘活，不在主线程跑。
+        submit(metadataExecutor, {
+            result.error("BUSY", "too many pending operations", null)
+        }) {
         val pfd = openAudioFdById(id) ?: openAudioFd(path)
+        var extractor: MediaExtractor? = null
         try {
-            val extractor = MediaExtractor()
+            extractor = MediaExtractor()
             if (pfd != null) {
                 extractor.setDataSource(pfd.fileDescriptor)
             } else {
@@ -840,6 +924,7 @@ internal class ScanChannel(private val activity: Activity) {
                 }
             }
             extractor.release()
+            extractor = null
             try { pfd?.close() } catch (_: Exception) {}
             // 标签里模型没存的几项，详情页逐行展示；读不到给空串。
             var albumArtist = ""
@@ -887,6 +972,11 @@ internal class ScanChannel(private val activity: Activity) {
             ))
         } catch (e: Exception) {
             result.error("DETAILS_ERROR", e.message, null)
+        } finally {
+            // 异常路径也要释放 extractor 与 FD，不泄漏。
+            try { extractor?.release() } catch (_: Exception) {}
+            try { pfd?.close() } catch (_: Exception) {}
+        }
         }
     }
 
@@ -894,7 +984,9 @@ internal class ScanChannel(private val activity: Activity) {
     /// 同目录同名歌词文件（.ttml/.yrc/.lrc/.ass/.srt 等）是否存在。
     /// 跑在后台线程。
     private fun mediaTags(id: Long, path: String, result: MethodChannel.Result) {
-        metadataExecutor.execute {
+        submit(metadataExecutor, {
+            result.success(mapOf("hasCover" to false, "hasLyrics" to false))
+        }) {
             try {
                 result.success(doMediaTags(id, path))
             } catch (e: Throwable) {
@@ -945,7 +1037,7 @@ internal class ScanChannel(private val activity: Activity) {
     /// 读取封面图字节：内嵌图优先，其次同目录 cover/folder 图。
     /// 缩到 maxSize 内转 JPEG，避免大图过通道。无封面返回 null。
     private fun coverArt(id: Long, path: String, maxSize: Int, result: MethodChannel.Result) {
-        metadataExecutor.execute {
+        submit(metadataExecutor, { result.success(null) }) {
             try {
                 result.success(doCoverArt(id, path, maxSize.coerceIn(64, 1024)))
             } catch (e: Throwable) {
@@ -995,7 +1087,7 @@ internal class ScanChannel(private val activity: Activity) {
         rootDesc: Map<String, Any?>?, sub: String, name: String,
         path: String?, maxSize: Int, result: MethodChannel.Result
     ) {
-        metadataExecutor.execute {
+        submit(metadataExecutor, { result.success(null) }) {
             try {
                 val pfd = if (path != null) {
                     val f = File(path)
@@ -1047,11 +1139,14 @@ internal class ScanChannel(private val activity: Activity) {
         val out = if (scale < 1f) Bitmap.createScaledBitmap(
             bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
             (bmp.height * scale).toInt().coerceAtLeast(1), true) else bmp
-        val bos = ByteArrayOutputStream()
-        out.compress(Bitmap.CompressFormat.JPEG, 85, bos)
-        if (out !== bmp) out.recycle()
-        bmp.recycle()
-        return bos.toByteArray()
+        try {
+            val bos = ByteArrayOutputStream()
+            out.compress(Bitmap.CompressFormat.JPEG, 85, bos)
+            return bos.toByteArray()
+        } finally {
+            if (out !== bmp) out.recycle()
+            bmp.recycle()
+        }
     }
 
 
@@ -1060,7 +1155,7 @@ internal class ScanChannel(private val activity: Activity) {
     /// （MP3 ID3 SYLT/USLT、FLAC/Ogg Vorbis 多键、M4A ©lyr）。
     /// 无歌词返回 null。跑在后台线程，日志不记歌词内容。
     private fun lyricsText(id: Long, path: String, result: MethodChannel.Result) {
-        metadataExecutor.execute {
+        submit(metadataExecutor, { result.success(null) }) {
             try {
                 result.success(doLyricsText(id, path))
             } catch (e: Throwable) {
@@ -1156,7 +1251,19 @@ internal class ScanChannel(private val activity: Activity) {
         }
         val f = File(path)
         if (!f.isFile) return null
-        return f.inputStream().use { it.readNBytes(max) }
+        // 不能用 InputStream.readNBytes：那是 API 33 才有的，
+        // Android 10-12（API 29-32）调它抛 NoSuchMethodError，
+        // 内嵌歌词整条失效。手动循环读满/读到 EOF。
+        return f.inputStream().use { input ->
+            val buf = ByteArray(max)
+            var off = 0
+            while (off < max) {
+                val n = input.read(buf, off, max - off)
+                if (n < 0) break
+                off += n
+            }
+            if (off > 0) buf.copyOf(off) else null
+        }
     }
 
 
@@ -1249,7 +1356,7 @@ internal class ScanChannel(private val activity: Activity) {
                         ((b[pos + 6].toInt() and 0xFF) shl 8) or
                         (b[pos + 7].toInt() and 0xFF)
                 }
-                if (frameSize <= 0 || pos + 10 + frameSize > b.size) break
+                if (frameSize <= 0 || frameSize > b.size - pos - 10) break
                 if (frameId == "USLT" && frameSize > 4) {
                     val enc = b[pos + 10].toInt() and 0xFF
                     // 跳过语言 3 字节与描述符（以终止符结尾）
@@ -1293,18 +1400,27 @@ internal class ScanChannel(private val activity: Activity) {
                     ((b[pos + 2].toInt() and 0xFF) shl 8) or
                     (b[pos + 3].toInt() and 0xFF)
                 val dataStart = pos + 4
-                if (type == 4 && dataStart + len <= b.size) {
+                if (type == 4 && len >= 0 && dataStart + len <= b.size) {
                     var p = dataStart
+                    val blockEnd = dataStart + len
                     fun le32(): Int {
+                        if (p + 4 > blockEnd) return -1
                         val v = (b[p].toInt() and 0xFF) or
                             ((b[p + 1].toInt() and 0xFF) shl 8) or
                             ((b[p + 2].toInt() and 0xFF) shl 16) or
                             ((b[p + 3].toInt() and 0xFF) shl 24)
                         p += 4; return v
                     }
-                    val vendorLen = le32(); p += vendorLen
-                    if (p + 4 <= dataStart + len) {
-                        val count = le32()
+                    val vendorLen = le32()
+                    if (vendorLen >= 0 && vendorLen <= blockEnd - p) {
+                        p += vendorLen
+                    } else {
+                        p = blockEnd
+                    }
+                    if (p + 4 <= blockEnd) {
+                        // 条目数设上限：伪造 count 可让 repeat
+                        // 空转上亿次（每轮只 return@repeat）。
+                        val count = le32().coerceIn(0, 10000)
                         repeat(count) {
                             if (p + 4 > dataStart + len) return@repeat
                             val l = le32()
@@ -1323,6 +1439,8 @@ internal class ScanChannel(private val activity: Activity) {
                     }
                 }
                 if (last) break
+                // len 伪造为负/零时 pos 不前进会死循环。
+                if (len < 0 || dataStart + len <= pos) break
                 pos = dataStart + len
             }
             return found["SYNCEDLYRICS"] ?: found["LYRICS"] ?: found["UNSYNCEDLYRICS"]
@@ -1374,6 +1492,12 @@ internal class ScanChannel(private val activity: Activity) {
             'y'.code.toByte(), 'r'.code.toByte())
         var idx = indexOfBytes(b, marker)
         if (idx >= 4) {
+            // atomSize 伪造为负/过小时 atomEnd 回退，放弃解析。
+            val rawAtomSize = ((b[idx - 4].toInt() and 0xFF) shl 24) or
+                ((b[idx - 3].toInt() and 0xFF) shl 16) or
+                ((b[idx - 2].toInt() and 0xFF) shl 8) or
+                (b[idx - 1].toInt() and 0xFF)
+            if (rawAtomSize < 8) return null
             val atomSize = ((b[idx - 4].toInt() and 0xFF) shl 24) or
                 ((b[idx - 3].toInt() and 0xFF) shl 16) or
                 ((b[idx - 2].toInt() and 0xFF) shl 8) or
@@ -1408,113 +1532,139 @@ internal class ScanChannel(private val activity: Activity) {
     private fun decodeMonoSegment(id: Long, path: String, seekFraction: Double, maxSeconds: Int): MonoSegment {
         val pfd = openAudioFdById(id) ?: openAudioFd(path)
         val extractor = MediaExtractor()
-        if (pfd != null) {
-            extractor.setDataSource(pfd.fileDescriptor)
-        } else {
-            extractor.setDataSource(path)
-        }
-        val trackIndex = (0 until extractor.trackCount).firstOrNull {
-            (extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "")
-                .startsWith("audio/")
-        } ?: throw IllegalArgumentException("no audio track")
-        extractor.selectTrack(trackIndex)
-        val format = extractor.getTrackFormat(trackIndex)
-        val mime = format.getString(MediaFormat.KEY_MIME)!!
-        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
-            format.getLong(MediaFormat.KEY_DURATION)
-        } else {
-            0L
-        }
+        var codec: MediaCodec? = null
+        try {
+            if (pfd != null) {
+                extractor.setDataSource(pfd.fileDescriptor)
+            } else {
+                extractor.setDataSource(path)
+            }
+            val trackIndex = (0 until extractor.trackCount).firstOrNull {
+                (extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "")
+                    .startsWith("audio/")
+            } ?: throw IllegalArgumentException("no audio track")
+            extractor.selectTrack(trackIndex)
+            val format = extractor.getTrackFormat(trackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME)
+                ?: throw IllegalArgumentException("no mime")
+            val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            // 伪造/损坏封装可给出 0 或离谱的采样率/声道数：
+            // 后面要拿它们算数组大小与做除数，先校验。
+            require(sampleRate in 4000..384000) { "bad sample rate $sampleRate" }
+            require(channelCount in 1..8) { "bad channel count $channelCount" }
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
 
-        val codec = MediaCodec.createDecoderByType(mime)
-        codec.configure(format, null, null, 0)
-        codec.start()
-        if (durationUs > 0) {
-            try {
-                extractor.seekTo((durationUs * seekFraction).toLong(),
-                    MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            } catch (_: Exception) {
-            }
-        }
-        val maxSamples = sampleRate * maxSeconds
-        val mono = FloatArray(maxSamples)
-        var filled = 0
-        val info = MediaCodec.BufferInfo()
-        var sawEos = false
-        var outEncoding = AudioFormat.ENCODING_PCM_16BIT
-        var guard = 0
-        while (!sawEos && filled < maxSamples && guard++ < 20000) {
-            val inIndex = codec.dequeueInputBuffer(10000)
-            if (inIndex >= 0) {
-                val ib = codec.getInputBuffer(inIndex)!!
-                val n = extractor.readSampleData(ib, 0)
-                if (n < 0) {
-                    codec.queueInputBuffer(inIndex, 0, 0, 0,
-                        MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                } else {
-                    codec.queueInputBuffer(inIndex, 0, n, extractor.sampleTime, 0)
-                    extractor.advance()
-                }
-            }
-            val outIndex = codec.dequeueOutputBuffer(info, 10000)
-            if (outIndex >= 0) {
-                val ob = codec.getOutputBuffer(outIndex)!!
-                if (info.size > 0 &&
-                    info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0) {
-                    if (outEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                        val fb = ob.asFloatBuffer()
-                        val tmp = FloatArray(info.size / 4)
-                        fb.get(tmp)
-                        var i = 0
-                        while (i < tmp.size && filled < maxSamples) {
-                            var sum = 0f
-                            for (ch in 0 until channelCount) {
-                                val idx = i + ch
-                                if (idx < tmp.size) sum += tmp[idx]
-                            }
-                            mono[filled++] = sum / channelCount
-                            i += channelCount
-                        }
-                    } else {
-                        val sb = ob.asShortBuffer()
-                        val tmp = ShortArray(info.size / 2)
-                        sb.get(tmp)
-                        var i = 0
-                        while (i < tmp.size && filled < maxSamples) {
-                            var sum = 0f
-                            for (ch in 0 until channelCount) {
-                                val idx = i + ch
-                                if (idx < tmp.size) sum += tmp[idx] / 32768f
-                            }
-                            mono[filled++] = sum / channelCount
-                            i += channelCount
-                        }
-                    }
-                }
-                codec.releaseOutputBuffer(outIndex, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                    sawEos = true
-                }
-            } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+            if (durationUs > 0) {
                 try {
-                    val of = codec.outputFormat
-                    if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                        outEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                    }
+                    extractor.seekTo((durationUs * seekFraction).toLong(),
+                        MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 } catch (_: Exception) {
                 }
             }
+            val maxSamples = sampleRate * maxSeconds
+            val mono = FloatArray(maxSamples)
+            var filled = 0
+            val info = MediaCodec.BufferInfo()
+            var sawEos = false
+            var outEncoding = AudioFormat.ENCODING_PCM_16BIT
+            var guard = 0
+            while (!sawEos && filled < maxSamples && guard++ < 20000) {
+                val inIndex = codec.dequeueInputBuffer(10000)
+                if (inIndex >= 0) {
+                    val ib = codec.getInputBuffer(inIndex)
+                    if (ib == null) {
+                        codec.queueInputBuffer(inIndex, 0, 0, 0,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    } else {
+                        ib.clear()
+                        val n = extractor.readSampleData(ib, 0)
+                        if (n < 0) {
+                            codec.queueInputBuffer(inIndex, 0, 0, 0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        } else {
+                            codec.queueInputBuffer(
+                                inIndex, 0, n, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIndex = codec.dequeueOutputBuffer(info, 10000)
+                if (outIndex >= 0) {
+                    try {
+                        val ob = codec.getOutputBuffer(outIndex)
+                        if (ob != null && info.size > 0 &&
+                            info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0) {
+                            // 必须按 info.offset/size 切片：输出缓冲
+                            // 有效数据不保证从 0 开始，旧写法整缓冲
+                            // 从头读会读进偏移前的垃圾/错位采样。
+                            val start = info.offset.coerceIn(0, ob.capacity())
+                            val endPos = (info.offset + info.size)
+                                .coerceIn(start, ob.capacity())
+                            ob.position(start)
+                            ob.limit(endPos)
+                            if (outEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val fb = ob.asFloatBuffer()
+                                val tmp = FloatArray(fb.remaining())
+                                fb.get(tmp)
+                                var i = 0
+                                while (i < tmp.size && filled < maxSamples) {
+                                    var sum = 0f
+                                    for (ch in 0 until channelCount) {
+                                        val idx = i + ch
+                                        if (idx < tmp.size) sum += tmp[idx]
+                                    }
+                                    mono[filled++] = sum / channelCount
+                                    i += channelCount
+                                }
+                            } else {
+                                val sb = ob.asShortBuffer()
+                                val tmp = ShortArray(sb.remaining())
+                                sb.get(tmp)
+                                var i = 0
+                                while (i < tmp.size && filled < maxSamples) {
+                                    var sum = 0f
+                                    for (ch in 0 until channelCount) {
+                                        val idx = i + ch
+                                        if (idx < tmp.size) sum += tmp[idx] / 32768f
+                                    }
+                                    mono[filled++] = sum / channelCount
+                                    i += channelCount
+                                }
+                            }
+                        }
+                    } finally {
+                        codec.releaseOutputBuffer(outIndex, false)
+                    }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                        sawEos = true
+                    }
+                } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    try {
+                        val of = codec.outputFormat
+                        if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            outEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            return MonoSegment(mono, filled, sampleRate)
+        } finally {
+            // 任何异常路径都释放 codec/extractor/FD，不泄漏
+            // 原生解码器实例（泄漏几次后系统解码器耗尽）。
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
+            try { pfd?.close() } catch (_: Exception) {}
         }
-        try {
-            codec.stop()
-        } catch (_: Exception) {
-        }
-        codec.release()
-        extractor.release()
-        try { pfd?.close() } catch (_: Exception) {}
-        return MonoSegment(mono, filled, sampleRate)
     }
 
     private fun fft(re: DoubleArray, im: DoubleArray, n: Int) {
@@ -1567,13 +1717,15 @@ internal class ScanChannel(private val activity: Activity) {
     /// 同一录音转不同格式后 chroma 几乎不变；不同录音（现场版/重制版/不同歌）
     /// 的音高分布不同。只在同名组内做细分，不做全库比对。
     private fun chromaFingerprint(id: Long, path: String, result: MethodChannel.Result) {
-        Thread {
+        submit(analysisExecutor, {
+            result.error("BUSY", "too many pending operations", null)
+        }) {
             try {
                 result.success(doChromaFingerprint(id, path))
             } catch (e: Exception) {
                 result.error("CHROMA_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     /// 频谱截止频率：假无损检测用。解码 3 段（25%/50%/75%，各 5 秒），
@@ -1582,13 +1734,15 @@ internal class ScanChannel(private val activity: Activity) {
     /// 超过转码时的截止线，90 分位既抗静音段干扰又不被个别瞬态带偏。
     /// 返回 map：cutoffHz（90 分位）、sampleRate、windows（窗口数）。
     private fun spectralCutoff(id: Long, path: String, result: MethodChannel.Result) {
-        Thread {
+        submit(analysisExecutor, {
+            result.error("BUSY", "too many pending operations", null)
+        }) {
             try {
                 result.success(doSpectralCutoff(id, path))
             } catch (e: Exception) {
                 result.error("SPECTRAL_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     /// 响度统计：解码 3 段（25%/50%/75%，各 5 秒），400ms 窗
@@ -1596,13 +1750,15 @@ internal class ScanChannel(private val activity: Activity) {
     /// 弱段（近似 BS.1770 门控），能量平均得综合响度；
     /// 峰值取三段最大。返回 rmsDb / peakDb（dBFS）。
     private fun loudnessStats(id: Long, path: String, result: MethodChannel.Result) {
-        Thread {
+        submit(analysisExecutor, {
+            result.error("BUSY", "too many pending operations", null)
+        }) {
             try {
                 result.success(doLoudnessStats(id, path))
             } catch (e: Exception) {
                 result.error("LOUDNESS_ERROR", e.message, null)
             }
-        }.start()
+        }
     }
 
     private fun doLoudnessStats(id: Long, path: String): Map<String, Any> {

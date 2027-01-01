@@ -38,9 +38,7 @@ const String lxShimJs = r'''
   }
   function randomBytes(size) {
     var n = Math.max(0, Math.min(1024 * 1024, size | 0));
-    var bytes = [];
-    for (var i = 0; i < n; i++) bytes.push(Math.floor(Math.random() * 256));
-    return internal.QBuffer(bytes);
+    return internal.QBuffer(internal.secureRandomBytes(n));
   }
   function aesEncrypt(buffer, mode, key, iv) {
     var m = /^aes-(128|192|256)-(cbc|ecb)$/i.exec(String(mode || ''));
@@ -179,7 +177,7 @@ const String lxShimJs = r'''
   }
   function buildMultipart(formData) {
     var boundary = '----QingLingFormBoundary' +
-      Math.floor(Math.random() * 1e12).toString(16);
+      internal.bytesToHex(internal.secureRandomBytes(12));
     var bytes = [];
     function pushText(s) { bytes = bytes.concat(internal.utf8Encode(s)); }
     Object.keys(formData).forEach(function (name) {

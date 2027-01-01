@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/models/song_file.dart';
 import 'package:just_audio/just_audio.dart';
@@ -487,5 +488,127 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  group('同曲重复入队', () {
+    test('队列行键按出现次序编号不撞键', () {
+      expect(PlayerService.queueRowKeys(['/a.flac', '/b.flac', '/a.flac']), [
+        'queue-/a.flac#1',
+        'queue-/b.flac#1',
+        'queue-/a.flac#2',
+      ]);
+      expect(PlayerService.queueRowKeys([]), isEmpty);
+    });
+  });
+
+  group('同曲重复身份与稳定行键', () {
+    SongFile song(String path) => SongFile(
+      id: 1,
+      path: path,
+      displayName: path,
+      title: path,
+      artist: '歌手',
+      album: '专辑',
+      durationMs: 100000,
+      sizeBytes: 1000,
+      extension: 'flac',
+    );
+
+    test('同一对象重复入队克隆后续出现，同 path 不同对象不克隆', () {
+      final a = song('/a.flac');
+      final b = song('/a.flac');
+      final deduped = PlayerService.dedupeQueueSongs([a, b, a]);
+      expect(identical(deduped[0], a), isTrue);
+      expect(identical(deduped[1], b), isTrue);
+      expect(identical(deduped[2], a), isFalse);
+      expect(deduped[2].path, '/a.flac');
+    });
+
+    test('按身份找索引不串到同 path 第一处', () {
+      final a = song('/a.flac');
+      final b = song('/a.flac');
+      expect(PlayerService.indexOfIdentity([a, b], b), 1);
+      expect(PlayerService.indexOfIdentity([a, b], song('/a.flac')), -1);
+    });
+
+    test('行键按身份稳定：删掉同 path 前一处后一处不改号', () {
+      final a = song('/a.flac');
+      final b = song('/a.flac');
+      final c = song('/c.flac');
+      final before = PlayerService.queueRowKeysForSongs([a, b, c]);
+      final after = PlayerService.queueRowKeysForSongs([b, c]);
+      expect(before[1], after[0]);
+      expect(before[2], after[1]);
+      expect(before.toSet().length, 3);
+      // 移动后键跟随歌曲不跟随位置。
+      final moved = PlayerService.queueRowKeysForSongs([c, a, b]);
+      expect(moved[1], before[0]);
+      expect(moved[2], before[1]);
+    });
+  });
+
+  group('媒体项重建保留', () {
+    MediaItem item({
+      String id = '/a.flac',
+      Duration? duration,
+      Uri? artUri,
+      Map<String, dynamic>? extras,
+    }) => MediaItem(
+      id: id,
+      title: '歌',
+      duration: duration,
+      artUri: artUri,
+      extras: extras,
+    );
+
+    test('封面补发保留引擎时长与歌词，歌词补发保留封面', () {
+      final previous = item(
+        duration: const Duration(seconds: 213),
+        artUri: Uri.file('/tmp/old.jpg'),
+        extras: {'occurrence': 1, 'lyricInfo': '歌词'},
+      );
+      final cover = PlayerService.preservedMediaItem(
+        base: item(
+          duration: const Duration(seconds: 200),
+          extras: {'occurrence': 1},
+        ),
+        previous: previous,
+        artUri: Uri.file('/tmp/new.jpg'),
+      );
+      expect(cover.duration, const Duration(seconds: 213));
+      expect(cover.artUri, Uri.file('/tmp/new.jpg'));
+      expect(cover.extras?['lyricInfo'], '歌词');
+      final lyrics = PlayerService.preservedMediaItem(
+        base: item(extras: {'occurrence': 1}),
+        previous: cover,
+        lyricInfo: '新歌词',
+      );
+      expect(lyrics.artUri, Uri.file('/tmp/new.jpg'));
+      expect(lyrics.duration, const Duration(seconds: 213));
+      expect(lyrics.extras?['lyricInfo'], '新歌词');
+    });
+
+    test('时长回填覆盖时长但保留封面歌词，换歌不保留', () {
+      final previous = item(
+        duration: const Duration(seconds: 200),
+        artUri: Uri.file('/tmp/a.jpg'),
+        extras: {'occurrence': 1, 'lyricInfo': '歌词'},
+      );
+      final filled = PlayerService.preservedMediaItem(
+        base: item(extras: {'occurrence': 1}),
+        previous: previous,
+        durationOverride: const Duration(seconds: 213),
+      );
+      expect(filled.duration, const Duration(seconds: 213));
+      expect(filled.artUri, Uri.file('/tmp/a.jpg'));
+      expect(filled.extras?['lyricInfo'], '歌词');
+      final other = PlayerService.preservedMediaItem(
+        base: item(id: '/b.flac', extras: {'occurrence': 2}),
+        previous: previous,
+      );
+      expect(other.artUri, isNull);
+      expect(other.extras?['lyricInfo'], isNull);
+      expect(other.extras?['occurrence'], 2);
+    });
   });
 }

@@ -154,7 +154,7 @@ void main() {
     late ScanCoordinator coordinator;
     coordinator = ScanCoordinator(
       scanAll:
-          ({bool includeShort = false, cachedSongs, onMediaProgress}) async {
+          ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async {
             if (cancelNext) coordinator.cancelScan();
             if (failNext) throw StateError('boom');
             return ScanAllResult(songs);
@@ -195,7 +195,7 @@ void main() {
   test('改开关后启动恢复曲库不变空并标记待重扫', () async {
     final coordinator = ScanCoordinator(
       scanAll:
-          ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+          ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
               ScanAllResult(sampleSongs()),
     );
     expect(await coordinator.scan(), ScanOutcome.completed);
@@ -212,7 +212,7 @@ void main() {
   test('删歌后曲库列表同步移除', () async {
     final coordinator = ScanCoordinator(
       scanAll:
-          ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+          ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
               ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
@@ -279,7 +279,7 @@ void main() {
     Object? reported;
     final coordinator = ScanCoordinator(
       scanAll:
-          ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+          ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
               incomplete
               ? ScanAllResult(
                   [mk('/music/新歌.mp3', '新歌', 200000, 'mp3', 9000000)],

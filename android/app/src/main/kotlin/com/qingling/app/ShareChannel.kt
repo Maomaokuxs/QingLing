@@ -18,8 +18,13 @@ internal class ShareChannel(private val activity: Activity) {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, text)
                         }
-                        activity.startActivity(Intent.createChooser(intent, title))
-                        result.success(true)
+                        try {
+                            activity.startActivity(
+                                Intent.createChooser(intent, title))
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SHARE_ERROR", e.message, null)
+                        }
                     } else {
                         result.error("ARG_ERROR", "text null", null)
                     }

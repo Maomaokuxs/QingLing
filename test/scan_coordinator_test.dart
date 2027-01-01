@@ -64,7 +64,7 @@ void main() {
 
   test('整轮扫描对账：分组与自动勾选与改前一致', () async {
     final coordinator = ScanCoordinator(
-      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+      scanAll: ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
           ScanAllResult(sampleSongs()),
     );
     var notifications = 0;
@@ -76,10 +76,9 @@ void main() {
     expect(coordinator.status, '发现 2 组重复');
     expect(notifications, greaterThan(0));
 
-    final byKey = {for (final g in coordinator.groups) g.key: g};
-    expect(byKey.keys.toSet(), {'夜曲::周杰伦::105', '晴天::周杰伦::134'});
-
-    final yequ = byKey['夜曲::周杰伦::105']!;
+    // 组 key 带成员哈希（M12），按标题定位不写死 key。
+    final yequ = coordinator.groups
+        .firstWhere((g) => g.displayTitle.contains('夜曲'));
     expect(yequ.reason, '标题/歌手一致');
     expect(
       yequ.songs.map((s) => s.path).toList(),
@@ -88,7 +87,8 @@ void main() {
     expect(coordinator.selections[yequ.key],
         {'/dl/夜曲.m4a', '/music/夜曲.mp3'});
 
-    final qingtian = byKey['晴天::周杰伦::134']!;
+    final qingtian = coordinator.groups
+        .firstWhere((g) => g.displayTitle.contains('晴天'));
     expect(qingtian.songs.map((s) => s.path).toList(),
         ['/music/晴天.flac', '/music/晴天.mp3']);
     expect(coordinator.selections[qingtian.key], {'/music/晴天.mp3'});
@@ -104,7 +104,7 @@ void main() {
     final keepB = mk('/music/夜曲.mp3', '夜曲', '周杰伦', 211000, 'mp3', 8000000);
     var round = 0;
     final coordinator = ScanCoordinator(
-      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+      scanAll: ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
           ScanAllResult(++round == 1 ? [oldSong, keepA, keepB] : [keepA, keepB]),
     );
     await coordinator.scan();
@@ -125,7 +125,7 @@ void main() {
   test('扫描失败：状态落失败文案并回调界面', () async {
     Object? reported;
     final coordinator = ScanCoordinator(
-      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+      scanAll: ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
           throw Exception('未授予音频读取权限'),
     );
     coordinator.onScanError = (e) => reported = e;
@@ -158,7 +158,7 @@ void main() {
 
   test('勾选操作：切换/智能选中/清空/反选/选最差', () async {
     final coordinator = ScanCoordinator(
-      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+      scanAll: ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
           ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
@@ -189,14 +189,14 @@ void main() {
 
   test('删除后剔除：组剩不足 2 首整组移除、状态更新', () async {
     final coordinator = ScanCoordinator(
-      scanAll: ({bool includeShort = false, cachedSongs, onMediaProgress}) async =>
+      scanAll: ({bool includeShort = false, scanAllDirs, scanDirs, cachedSongs, onMediaProgress}) async =>
           ScanAllResult(sampleSongs()),
     );
     await coordinator.scan();
     // 删掉晴天组勾选的 mp3 后该组只剩 1 首，应整组消失
     coordinator.applyDeletion({'/music/晴天.mp3'}, 1);
     expect(coordinator.groups.length, 1);
-    expect(coordinator.groups.first.key, '夜曲::周杰伦::105');
+    expect(coordinator.groups.first.key, startsWith('夜曲::周杰伦::105::m'));
     expect(coordinator.status, '已移至回收站 1 个，剩余 1 组');
     coordinator.clearResults();
     expect(coordinator.groups, isEmpty);

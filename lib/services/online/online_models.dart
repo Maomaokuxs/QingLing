@@ -60,12 +60,19 @@ class SourceUserVariable {
 
   Map<String, dynamic> toJson() => {'key': key, 'name': name, 'hint': hint};
 
-  factory SourceUserVariable.fromJson(Map<String, dynamic> j) =>
-      SourceUserVariable(
-        key: j['key'] is String ? j['key'] as String : '',
-        name: j['name'] is String ? j['name'] as String : '',
-        hint: j['hint'] is String ? j['hint'] as String : '',
-      );
+  factory SourceUserVariable.fromJson(Map<String, dynamic> j) {
+    String cap(String k, int max) {
+      final v = j[k];
+      if (v is! String) return '';
+      return v.length > max ? v.substring(0, max) : v;
+    }
+
+    return SourceUserVariable(
+      key: cap('key', 128),
+      name: cap('name', 200),
+      hint: cap('hint', 500),
+    );
+  }
 }
 
 /// 一个已导入音源的元数据（插件文件本体另存 plugins/ 目录）。
@@ -121,17 +128,19 @@ class OnlineSourceMeta {
   bool get isLibrary => kind == SourceKind.musicfree;
 
   OnlineSourceMeta copyWith({
+    String? id,
+    String? fileName,
     bool? enabled,
     Map<String, String>? userVariableValues,
   }) => OnlineSourceMeta(
-    id: id,
+    id: id ?? this.id,
     platform: platform,
     kind: kind,
     version: version,
     author: author,
     description: description,
     srcUrl: srcUrl,
-    fileName: fileName,
+    fileName: fileName ?? this.fileName,
     enabled: enabled ?? this.enabled,
     capabilities: capabilities,
     userVariables: userVariables,
@@ -156,47 +165,61 @@ class OnlineSourceMeta {
   };
 
   factory OnlineSourceMeta.fromJson(Map<String, dynamic> j) {
-    String str(String k) => j[k] is String ? j[k] as String : '';
+    String str(String k, [int max = 200]) {
+      final v = j[k];
+      if (v is! String) return '';
+      final t = v.trim();
+      return t.length > max ? t.substring(0, max) : t;
+    }
+
     final caps = <SourceCapability>{};
     if (j['capabilities'] is List) {
-      for (final name in j['capabilities'] as List) {
+      for (final name in (j['capabilities'] as List).take(32)) {
         for (final c in SourceCapability.values) {
           if (c.name == name) caps.add(c);
         }
       }
     }
+    var srcUrl = str('srcUrl', 2048);
+    if (!srcUrl.startsWith('http://') && !srcUrl.startsWith('https://')) {
+      srcUrl = '';
+    }
     return OnlineSourceMeta(
-      id: str('id'),
-      platform: str('platform'),
+      id: str('id', 128),
+      platform: str('platform', 200),
       // 旧索引无 kind：默认 MusicFree，向后兼容。
       kind: j['kind'] == SourceKind.lx.name
           ? SourceKind.lx
           : SourceKind.musicfree,
-      version: str('version'),
-      author: str('author'),
-      description: str('description'),
-      srcUrl: str('srcUrl'),
-      fileName: str('fileName'),
-      enabled: j['enabled'] != false,
+      version: str('version', 64),
+      author: str('author', 200),
+      description: str('description', 2000),
+      srcUrl: srcUrl,
+      fileName: str('fileName', 255),
+      // 缺字段按旧口径启用；非布尔的怪值不启用。
+      enabled: j['enabled'] == null ? true : j['enabled'] == true,
       capabilities: caps,
       userVariables: [
         if (j['userVariables'] is List)
-          for (final v in j['userVariables'] as List)
+          for (final v in (j['userVariables'] as List).take(32))
             if (v is Map)
               SourceUserVariable.fromJson(Map<String, dynamic>.from(v)),
-      ],
+      ].where((v) => v.key.isNotEmpty && v.key.length <= 128).toList(),
       userVariableValues: {
         if (j['userVariableValues'] is Map)
-          for (final e in (j['userVariableValues'] as Map).entries)
-            if (e.value is String) '${e.key}': e.value as String,
+          for (final e in (j['userVariableValues'] as Map).entries.take(32))
+            if (e.value is String &&
+                '${e.key}'.length <= 128 &&
+                (e.value as String).length <= 4096)
+              '${e.key}': e.value as String,
       },
       lxSources: {
         if (j['lxSources'] is Map)
-          for (final e in (j['lxSources'] as Map).entries)
-            if (e.value is List)
+          for (final e in (j['lxSources'] as Map).entries.take(16))
+            if (e.value is List && '${e.key}'.length <= 32)
               '${e.key}': [
-                for (final q in e.value as List)
-                  if (q is String) q,
+                for (final q in (e.value as List).take(16))
+                  if (q is String && q.length <= 32) q,
               ],
       },
     );
@@ -237,7 +260,13 @@ class OnlineSourceMeta {
     if (platform is! String || platform.trim().isEmpty) {
       throw const FormatException('插件缺少 platform，不是 MusicFree 音源');
     }
-    String str(String k) => probe[k] is String ? probe[k] as String : '';
+    String str(String k, [int max = 200]) {
+      final v = probe[k];
+      if (v is! String) return '';
+      final t = v.trim();
+      return t.length > max ? t.substring(0, max) : t;
+    }
+
     final caps = <SourceCapability>{};
     if (probe['methods'] is List) {
       for (final m in probe['methods'] as List) {
@@ -247,21 +276,40 @@ class OnlineSourceMeta {
     }
     return OnlineSourceMeta(
       id: id,
-      platform: platform.trim(),
-      version: str('version'),
+      platform: platform.trim().length > 200
+          ? platform.trim().substring(0, 200)
+          : platform.trim(),
+      version: str('version', 64),
       author: str('author'),
-      description: str('description'),
-      srcUrl: str('srcUrl'),
+      description: str('description', 2000),
+      srcUrl:
+          str('srcUrl', 2048).startsWith('http://') ||
+              str('srcUrl', 2048).startsWith('https://')
+          ? str('srcUrl', 2048)
+          : '',
       fileName: fileName,
       capabilities: caps,
       userVariables: [
         if (probe['userVariables'] is List)
-          for (final v in probe['userVariables'] as List)
-            if (v is Map && v['key'] is String)
+          for (final v in (probe['userVariables'] as List).take(32))
+            if (v is Map &&
+                v['key'] is String &&
+                (v['key'] as String).isNotEmpty &&
+                (v['key'] as String).length <= 128)
               SourceUserVariable(
                 key: v['key'] as String,
-                name: v['name'] is String ? v['name'] as String : '',
-                hint: v['hint'] is String ? v['hint'] as String : '',
+                name: v['name'] is String
+                    ? (v['name'] as String).substring(
+                        0,
+                        (v['name'] as String).length.clamp(0, 200),
+                      )
+                    : '',
+                hint: v['hint'] is String
+                    ? (v['hint'] as String).substring(
+                        0,
+                        (v['hint'] as String).length.clamp(0, 500),
+                      )
+                    : '',
               ),
       ],
     );
@@ -322,7 +370,7 @@ class OnlineSong {
     required String sourceName,
   }) {
     final id = raw['id'];
-    if (id == null || '$id'.isEmpty) return null;
+    if (id == null || '$id'.isEmpty || '$id'.length > 512) return null;
     // 插件返回只当数据：字段类型校验 + 长度截断，
     // artwork 只认 http/https，异常值一律丢弃。
     String str(String k) {
@@ -340,11 +388,18 @@ class OnlineSong {
       durationMs = duration > 7200
           ? duration.round()
           : (duration * 1000).round();
+      if (durationMs > 12 * 3600 * 1000) durationMs = 0;
     }
-    var artwork = str('artwork');
-    if (!artwork.startsWith('http://') && !artwork.startsWith('https://')) {
+    var artwork = raw['artwork'] is String
+        ? (raw['artwork'] as String).trim()
+        : '';
+    if (artwork.length > 8192 ||
+        (!artwork.startsWith('http://') && !artwork.startsWith('https://'))) {
       artwork = '';
     }
+    // 插件自带的 __alternatives 不认：备选来源只能由
+    // 聚合层写入，防插件冒充其它来源。
+    final cleanRaw = Map<String, dynamic>.from(raw)..remove('__alternatives');
     return OnlineSong(
       sourceId: sourceId,
       sourceName: sourceName,
@@ -354,7 +409,7 @@ class OnlineSong {
       album: str('album'),
       artworkUrl: artwork.isEmpty ? null : artwork,
       durationMs: durationMs,
-      raw: raw,
+      raw: cleanRaw,
     );
   }
 
@@ -426,7 +481,7 @@ class OnlinePlaylist {
     required String sourceName,
   }) {
     final id = raw['id'];
-    if (id == null || '$id'.isEmpty) return null;
+    if (id == null || '$id'.isEmpty || '$id'.length > 512) return null;
     String str(String k) {
       final v = raw[k];
       if (v is! String) return '';
@@ -434,21 +489,29 @@ class OnlinePlaylist {
       return t.runes.length > 500 ? String.fromCharCodes(t.runes.take(500)) : t;
     }
 
-    var artwork = str('artwork').isNotEmpty ? str('artwork') : str('coverImg');
+    var artwork =
+        raw['artwork'] is String && (raw['artwork'] as String).trim().isNotEmpty
+        ? (raw['artwork'] as String).trim()
+        : (raw['coverImg'] is String ? (raw['coverImg'] as String).trim() : '');
+    if (artwork.length > 8192) artwork = '';
     if (!artwork.startsWith('http://') && !artwork.startsWith('https://')) {
       artwork = '';
     }
     num? playCount;
     final pc = raw['playCount'];
-    if (pc is num) {
+    if (pc is num && pc >= 0 && pc.isFinite) {
       playCount = pc;
     } else if (pc is String) {
       playCount = parsePlayCount(pc);
+      if (playCount != null && (playCount < 0 || !playCount.isFinite)) {
+        playCount = null;
+      }
     }
     int? songCount;
     for (final k in ['worksNum', 'songCount', 'trackCount', 'musicCount']) {
       if (raw[k] is num) {
-        songCount = (raw[k] as num).toInt();
+        final v = (raw[k] as num).toInt();
+        songCount = v < 0 ? null : (v > 1000000 ? 1000000 : v);
         break;
       }
     }

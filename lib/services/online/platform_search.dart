@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -45,7 +44,21 @@ String builtinPlatformLabel(String platform) =>
 
 // ---------- 通用小工具 ----------
 
-String _s(Object? v) => v == null ? '' : '$v'.trim();
+String _s(Object? v) {
+  if (v == null) return '';
+  final t = '$v'.trim();
+  return t.length > 8192 ? t.substring(0, 8192) : t;
+}
+
+/// 长文本取值：歌词全文/歌词 base64/响应全文这类
+/// 本来就可能远超 8192 字，绝不能过 [_s] 截断
+/// （截断后歌词断尾、base64 解码必炸）。上限只
+/// 防异常巨包，宿主响应本身已有 16MiB 截断。
+String platformLongText(Object? v) {
+  if (v == null) return '';
+  final t = '$v'.trim();
+  return t.length > 1024 * 1024 ? t.substring(0, 1024 * 1024) : t;
+}
 
 int _i(Object? v) {
   if (v is num) return v.toInt();
@@ -55,13 +68,14 @@ int _i(Object? v) {
 Map<String, dynamic> _map(Object? v) =>
     v is Map ? Map<String, dynamic>.from(v) : const {};
 
-List<dynamic> _list(Object? v) => v is List ? v : const [];
+List<dynamic> _list(Object? v) =>
+    v is List ? (v.length > 2000 ? v.sublist(0, 2000) : v) : const [];
 
 /// 平台返回的名字常带 HTML 实体（&amp; 等），解码后显示。
 /// 数字实体含十六进制与代理对写法（emoji 常被写成
 /// &#x1F600; 或 &#55357;&#56832;），都要还原；孤代理与
 /// 控制字符清掉，免得渲染成问号菱形或截断后半个字符。
-String decodePlatformName(String raw) {
+String decodePlatformName(String raw, {bool keepNewlines = false}) {
   var s = raw
       .replaceAll('&amp;', '&')
       .replaceAll('&lt;', '<')
@@ -108,7 +122,9 @@ String decodePlatformName(String raw) {
       continue;
     }
     if (u >= 0xDC00 && u <= 0xDFFF) continue;
-    if (u < 0x20 && u != 0x09) continue;
+    if (u < 0x20 && u != 0x09 && !(keepNewlines && (u == 0x0A || u == 0x0D))) {
+      continue;
+    }
     buf.writeCharCode(u);
   }
   return buf.toString().trim();
@@ -175,9 +191,7 @@ OnlineSong _song({
   required _Types types,
   Map<String, dynamic> extra = const {},
 }) {
-  final artwork = (img.startsWith('http://') || img.startsWith('https://'))
-      ? img
-      : '';
+  final artwork = PluginHost.validateDirectUrl(img) ?? '';
   final raw = <String, dynamic>{
     'id': songmid,
     'title': name,
@@ -203,11 +217,13 @@ OnlineSong _song({
     sourceId: builtinSourceId(platform),
     sourceName: builtinPlatformLabel(platform),
     onlineId: '$songmid',
-    title: name.isEmpty ? '未知歌曲' : name,
-    artist: singer,
-    album: albumName,
+    title: name.isEmpty ? '未知歌曲' : truncateRunes(name, 500),
+    artist: truncateRunes(singer, 500),
+    album: truncateRunes(albumName, 500),
     artworkUrl: artwork.isEmpty ? null : artwork,
-    durationMs: durationSec * 1000,
+    durationMs: durationSec < 0 || durationSec > 12 * 3600
+        ? 0
+        : durationSec * 1000,
     raw: raw,
   );
 }
@@ -224,6 +240,7 @@ Future<Map<String, dynamic>> _request(
   required String url,
   Map<String, String>? headers,
   String? body,
+  int timeoutMs = 15000,
 }) async {
   final Map<String, dynamic> resp;
   try {
@@ -232,7 +249,7 @@ Future<Map<String, dynamic>> _request(
       'url': url,
       'headers': ?headers,
       'body': ?body,
-      'timeout': 15000,
+      'timeout': timeoutMs,
     });
   } on OnlineException {
     rethrow;
@@ -459,8 +476,8 @@ Future<({String rawLrc, String translation})> _wyLyric(String songmid) async {
     headers: const {'Referer': 'https://music.163.com/'},
   );
   return (
-    rawLrc: _s(_map(body['lrc'])['lyric']),
-    translation: _s(_map(body['tlyric'])['lyric']),
+    rawLrc: platformLongText(_map(body['lrc'])['lyric']),
+    translation: platformLongText(_map(body['tlyric'])['lyric']),
   );
 }
 
@@ -647,6 +664,16 @@ Future<List<OnlineSong>> _txPlaylist(String id) async {
   return parseTxPlaylist(body);
 }
 
+/// 歌词换行归一：字面转义与网页换行标签还原成真换行，
+/// 免得整首挤成一行、逐行解析只剩首行。
+String normalizeLyricNewlines(String raw) => raw
+    .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+    .replaceAll(r'\r\n', '\n')
+    .replaceAll(r'\n', '\n')
+    .replaceAll(r'\r', '\n')
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n');
+
 Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
   // 整行歌词走旧版明文接口（落雪注释里的备选）；
   // 逐字 QRC 需 3DES 解密，暂不接，见汇报缺口。
@@ -659,10 +686,15 @@ Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
     headers: const {'Referer': 'https://y.qq.com/portal/player.html'},
   );
   String decode(String key) {
-    final raw = _s(body[key]);
+    final raw = platformLongText(body[key]);
     if (raw.isEmpty) return '';
     try {
-      return decodePlatformName(utf8.decode(base64Decode(raw)));
+      return normalizeLyricNewlines(
+        decodePlatformName(
+          utf8.decode(base64Decode(raw)),
+          keepNewlines: true,
+        ),
+      );
     } catch (_) {
       return '';
     }
@@ -764,30 +796,65 @@ String _kwCoverOf(Map<String, dynamic> item) {
 
 /// 给没有封面的歌曲补封面：逐首问图片服务要专辑图地址
 /// （返回纯文本链接），并发限流、失败只记日志不拖列表。
-Future<List<OnlineSong>> fillKwCovers(List<OnlineSong> songs) async {
+/// 每档尺寸返回的链接当场过直链校验，不合规继续降档，
+/// 不等三档试完才发现全不可用；整批有总时限，超时
+/// 返回已补到的部分，剩余行灰占位兜底。
+/// [fetchCoverText] 仅供测试注入（rid、尺寸、单次时限）。
+Future<List<OnlineSong>> fillKwCovers(
+  List<OnlineSong> songs, {
+  Duration deadline = const Duration(seconds: 20),
+  Future<String> Function(String rid, int size, Duration timeout)?
+  fetchCoverText,
+}) async {
   final missing = [
     for (var i = 0; i < songs.length; i++)
       if (songs[i].artworkUrl == null || songs[i].artworkUrl!.isEmpty) i,
   ];
   if (missing.isEmpty) return songs;
   final out = List<OnlineSong>.of(songs);
+  final watch = Stopwatch()..start();
+  Duration remaining() => deadline - watch.elapsed;
   var filled = 0;
   for (var start = 0; start < missing.length; start += 8) {
+    if (remaining() <= Duration.zero) break;
     final batch = missing.skip(start).take(8);
     await Future.wait([
       for (final i in batch)
         () async {
           try {
-            final resp = await _request(
-              'kw',
-              '封面获取',
-              method: 'GET',
-              url:
-                  'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
-                  '&type=rid_pic&pictype=500&size=500'
-                  '&rid=${out[i].onlineId}',
-            );
-            final url = _s(resp['dataText']);
+            // 部分 rid 的 500 图不存在/接口返空/链接不合规：
+            // 依次降 300、120 再放弃，小图也比灰占位强。
+            var url = '';
+            for (final size in [500, 300, 120]) {
+              final left = remaining();
+              if (left <= Duration.zero) break;
+              final timeout = left < const Duration(seconds: 15)
+                  ? left
+                  : const Duration(seconds: 15);
+              final String text;
+              if (fetchCoverText != null) {
+                text = await fetchCoverText(out[i].onlineId, size, timeout);
+              } else {
+                final resp = await _request(
+                  'kw',
+                  '封面获取',
+                  method: 'GET',
+                  url:
+                      'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
+                      '&type=rid_pic&pictype=$size&size=$size'
+                      '&rid=${out[i].onlineId}',
+                  timeoutMs: timeout.inMilliseconds,
+                );
+                text = _s(resp['dataText']);
+              }
+              // 接口返回只当数据：每档当场过直链校验，
+              // 不合规不放弃整首，继续降档再试。
+              final candidate = PluginHost.validateDirectUrl(text.trim());
+              if (candidate != null) {
+                url = candidate;
+                break;
+              }
+            }
             if (url.startsWith('http')) {
               final o = out[i];
               out[i] = OnlineSong(
@@ -873,7 +940,11 @@ String decodeKwLyricx(List<int> bytes) {
   if (head != 'tp=content') return '';
   final sep = _indexOfBytes(bytes, [13, 10, 13, 10]);
   if (sep < 0) return '';
-  final inflated = ZLibCodec().decode(bytes.sublist(sep + 4));
+  final inflated = PluginHost.zlibTransform(
+    'inflate',
+    bytes.sublist(sep + 4),
+    maxOutput: 4 * 1024 * 1024,
+  );
   final raw = base64Decode(utf8.decode(inflated).trim());
   const key = 'yeelion';
   final out = [
@@ -938,7 +1009,7 @@ Future<({String rawLrc, String translation})> _kwLyric(String songmid) async {
         'http://mlyric.kuwo.cn/mobi.s?f=web&type=lyric'
         '&lrcx=1&rid=$songmid&encode=utf8',
   );
-  final base64 = _s(resp['dataBase64']);
+  final base64 = platformLongText(resp['dataBase64']);
   if (base64.isEmpty) return (rawLrc: '', translation: '');
   try {
     final text = decodeKwLyricx(base64Decode(base64));
@@ -1128,7 +1199,10 @@ String decodeKgKrc(String content) {
   final body = [
     for (var i = 4; i < raw.length; i++) raw[i] ^ key[(i - 4) % 16],
   ];
-  return utf8.decode(ZLibCodec().decode(body), allowMalformed: true);
+  return utf8.decode(
+    PluginHost.zlibTransform('inflate', body, maxOutput: 4 * 1024 * 1024),
+    allowMalformed: true,
+  );
 }
 
 /// KRC 明文 [行开始ms,行时长]<词偏移,词时长,0>词
@@ -1211,7 +1285,7 @@ Future<({String rawLrc, String translation})> _kgLyric(OnlineSong song) async {
         '&fmt=$fmt&charset=utf8',
     headers: headers,
   );
-  final content = _s(download['content']);
+  final content = platformLongText(download['content']);
   if (content.isEmpty) return (rawLrc: '', translation: '');
   try {
     if (_s(download['fmt']) == 'krc') {
@@ -1398,6 +1472,22 @@ Future<List<OnlineSong>> _mgPlaylist(String id) async {
   return songs;
 }
 
+/// 榜单歌词回退挑候选：标识对上优先；标识对不上时
+/// 只认歌名与歌手都完全一致且唯一的那首，防错词。
+OnlineSong? pickLyricCandidate(OnlineSong song, List<OnlineSong> cands) {
+  for (final c in cands) {
+    final cid = _s(c.raw['copyrightId']);
+    if (c.onlineId == song.onlineId ||
+        (cid.isNotEmpty && cid == _s(song.raw['copyrightId']))) {
+      return c;
+    }
+  }
+  final exact = cands
+      .where((c) => c.title == song.title && c.artist == song.artist)
+      .toList();
+  return exact.length == 1 ? exact.single : null;
+}
+
 Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
   // 整行歌词走搜索结果自带 lrcUrl（逐字 mrc 需 TEA
   // 解密，暂不接）；译文 trcUrl 有则一并取。
@@ -1419,14 +1509,32 @@ Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
         url: url,
         headers: headers,
       );
-      return _s(resp['dataText']);
+      return platformLongText(resp['dataText']);
     } catch (_) {
       return '';
     }
   }
 
-  final rawLrc = await fetchText(_s(song.raw['lrcUrl']));
-  final translation = await fetchText(_s(song.raw['trcUrl']));
+  var lrcUrl = _s(song.raw['lrcUrl']);
+  var trcUrl = _s(song.raw['trcUrl']);
+  if (lrcUrl.isEmpty) {
+    // 榜单歌不带 lrcUrl：按歌名+歌手同平台搜索回退，
+    // 只认 copyrightId/onlineId 对上的那首，防错词。
+    try {
+      var page = await _searchMg('${song.title} ${song.artist}', 1, 20);
+      var cand = pickLyricCandidate(song, page.items);
+      if (cand == null) {
+        page = await _searchMg(song.title, 1, 20);
+        cand = pickLyricCandidate(song, page.items);
+      }
+      if (cand != null) {
+        lrcUrl = _s(cand.raw['lrcUrl']);
+        if (trcUrl.isEmpty) trcUrl = _s(cand.raw['trcUrl']);
+      }
+    } catch (_) {}
+  }
+  final rawLrc = await fetchText(lrcUrl);
+  final translation = await fetchText(trcUrl);
   return (rawLrc: rawLrc, translation: translation);
 }
 
@@ -1555,7 +1663,7 @@ OnlinePlaylist _sheet(
     sourceName: builtinPlatformLabel(platform),
     onlineId: '$id',
     title: title.isEmpty ? '未命名歌单' : title,
-    artworkUrl: img.startsWith('http') ? img : null,
+    artworkUrl: PluginHost.validateDirectUrl(img),
     playCount: playCount,
     songCount: songCount,
     raw: {'id': id, 'title': title, 'platform': platform},
@@ -1588,6 +1696,26 @@ const _mgHeaders = {
   'ua': 'Android_migu',
   'version': '6.8.8',
 };
+
+/// 酷狗排行响应取条目：https 新接口宿主已解析成
+/// data 映射，老 http 接口带 KG_TAG 包裹只能解析
+/// dataText 全文。全文约 86KB，绝不能过 _s 的
+/// 8192 字截断（截断后 jsonDecode 必炸、两榜全挂，
+/// 歌单/歌手走 _getJson 的 data 映射所以没事）。
+List<dynamic> parseKgRankItems(Map<String, dynamic> resp) {
+  var body = _map(resp['data']);
+  if (body.isEmpty) {
+    final raw = resp['dataText'];
+    final text = (raw is String ? raw : '')
+        .replaceAll('<!--KG_TAG_RES_START-->', '')
+        .replaceAll('<!--KG_TAG_RES_END-->', '')
+        .trim();
+    if (text.isEmpty) return const [];
+    body = _map(jsonDecode(text));
+  }
+  final items = _list(_map(body['songs'])['list']);
+  return items.isNotEmpty ? items : _list(_map(body['data'])['info']);
+}
 
 /// 热门歌曲（各平台热歌榜前 30）。
 Future<List<OnlineSong>> browseHotSongsOf(String platform) =>
@@ -1666,34 +1794,63 @@ Future<List<OnlineSong>> browseRankSongsOf(
       return fillKwCovers(songs);
     case 'kg':
       final rankid = hot ? 8888 : 74534;
-      final resp = await _request(
-        'kg',
-        '排行榜加载',
-        method: 'GET',
-        url:
-            'http://mobilecdn.kugou.com/api/v3/rank/song?version=9108'
+      // 老 http 接口在部分网络下不可达：先走 https 新接口，
+      // 失败再回退老接口；两边条目形状一致（songs.list /
+      // data.info），解析共用下面一段。
+      List<dynamic> rankItems = const [];
+      Object? rankError;
+      for (final url in [
+        'https://m.kugou.com/rank/info/?rankid=$rankid&page=1&json=true',
+        'http://mobilecdn.kugou.com/api/v3/rank/song?version=9108'
             '&ranktype=1&plat=0&pagesize=30&area_code=1&page=1'
             '&rankid=$rankid&with_res_tag=1',
-        headers: _kgHeaders,
-      );
-      var text = _s(resp['dataText']);
-      text = text
-          .replaceAll('<!--KG_TAG_RES_START-->', '')
-          .replaceAll('<!--KG_TAG_RES_END-->', '')
-          .trim();
-      final body = _map(jsonDecode(text));
+      ]) {
+        try {
+          final resp = await _request(
+            'kg',
+            '排行榜加载',
+            method: 'GET',
+            url: url,
+            headers: _kgHeaders,
+          );
+          rankItems = parseKgRankItems(resp);
+          if (rankItems.isNotEmpty) break;
+        } catch (e) {
+          rankError = e;
+        }
+      }
+      if (rankItems.isEmpty && rankError != null) throw rankError;
       final songs = <OnlineSong>[];
-      for (final raw in _list(_map(body['data'])['info'])) {
+      for (final raw in rankItems) {
         final item = _map(raw);
         final hash = _s(item['hash']);
         if (hash.isEmpty) continue;
         final filename = decodePlatformName(_s(item['filename']));
         final at = filename.indexOf(' - ');
-        final types = _Types()..add('128k', hash: hash);
+        // 排行条目自带各档 hash/大小，全给上：只给
+        // 128k 时源只能解析低档，且与搜索页同歌的
+        // musicInfo 形状不一致。
+        final types = _Types();
+        void addRankType(String type, String sizeKey, String hashKey) {
+          final h = _s(item[hashKey]);
+          if (h.isEmpty) return;
+          final size = _i(item[sizeKey]);
+          types.add(
+            type,
+            size: size == 0 ? null : formatPlatformSize(size),
+            hash: h,
+          );
+        }
+
+        addRankType('128k', 'filesize', 'hash');
+        addRankType('320k', '320filesize', '320hash');
+        addRankType('flac', 'sqfilesize', 'sqhash');
+        if (types.list.isEmpty) types.add('128k', hash: hash);
         songs.add(
           _song(
             platform: 'kg',
             songmid: item['audio_id'] as Object? ?? hash,
+            albumId: item['album_id'],
             name: _s(item['songname']).isNotEmpty
                 ? decodePlatformName(_s(item['songname']))
                 : (at > 0 ? filename.substring(at + 3) : filename),
@@ -1706,7 +1863,11 @@ Future<List<OnlineSong>> browseRankSongsOf(
                     .replaceAll('{size}', '400'),
             durationSec: _i(item['duration']),
             types: types,
-            extra: {'hash': hash, 'albumAudioId': item['album_audio_id']},
+            extra: {
+              'hash': hash,
+              'albumAudioId': item['album_audio_id'],
+              '_interval': _i(item['duration']),
+            },
           ),
         );
       }
@@ -1745,6 +1906,31 @@ Future<List<OnlineSong>> browseRankSongsOf(
     default:
       throw OnlineException('不支持的平台：$platform');
   }
+}
+
+/// 热榜+新歌榜成对取：单榜失败降级为空、另一榜照常，
+/// 两榜都失败才抛第一个错误（不整页陪葬）。
+/// [fetch] 仅供测试注入单榜结果/失败。
+Future<(List<OnlineSong>, List<OnlineSong>)> rankPairOrDegrade(
+  String platform, {
+  Future<List<OnlineSong>> Function(bool hot)? fetch,
+}) async {
+  Future<(List<OnlineSong>, Object?)> one(bool hot) async {
+    try {
+      final songs = fetch != null
+          ? await fetch(hot)
+          : await browseRankSongsOf(platform, hot: hot);
+      return (songs, null);
+    } catch (e) {
+      return (<OnlineSong>[], e);
+    }
+  }
+
+  final results = await Future.wait([one(true), one(false)]);
+  if (results[0].$1.isEmpty && results[1].$1.isEmpty) {
+    throw results[0].$2 ?? _fail(platform, '排行榜加载');
+  }
+  return (results[0].$1, results[1].$1);
 }
 
 /// 推荐歌单（mg 无免登录接口，用榜单聚合，界面标注）。
@@ -1832,25 +2018,25 @@ Future<List<OnlinePlaylist>> browseRecommendPlaylistsOf(String platform) async {
     case 'mg':
       // 无免登录推荐歌单接口：用热歌/新歌榜作可逛列表，
       // 标题与分区如实标注榜单聚合，不冒充推荐歌单。
-      final ranks = await Future.wait([
-        browseRankSongsOf('mg', hot: true),
-        browseRankSongsOf('mg', hot: false),
-      ]);
+      // 单榜失败降级只出另一榜，不整页报错；两榜都挂才抛。
+      final ranks = await rankPairOrDegrade('mg');
       return [
-        _sheet(
-          'mg',
-          'rank:hot',
-          '热歌榜',
-          img: ranks[0].firstOrNull?.artworkUrl ?? '',
-          songCount: ranks[0].length,
-        ),
-        _sheet(
-          'mg',
-          'rank:new',
-          '新歌榜',
-          img: ranks[1].firstOrNull?.artworkUrl ?? '',
-          songCount: ranks[1].length,
-        ),
+        if (ranks.$1.isNotEmpty)
+          _sheet(
+            'mg',
+            'rank:hot',
+            '热歌榜',
+            img: ranks.$1.firstOrNull?.artworkUrl ?? '',
+            songCount: ranks.$1.length,
+          ),
+        if (ranks.$2.isNotEmpty)
+          _sheet(
+            'mg',
+            'rank:new',
+            '新歌榜',
+            img: ranks.$2.firstOrNull?.artworkUrl ?? '',
+            songCount: ranks.$2.length,
+          ),
       ];
     default:
       throw OnlineException(
@@ -1966,10 +2152,8 @@ Future<List<OnlineArtist>> browseHotArtistsOf(String platform) async {
       ];
     case 'kw':
     case 'mg':
-      final ranks = await Future.wait([
-        browseRankSongsOf(platform, hot: true),
-        browseRankSongsOf(platform, hot: false),
-      ]);
+      final pair = await rankPairOrDegrade(platform);
+      final ranks = [pair.$1, pair.$2];
       final artists = aggregateArtistsFromSongs(platform, [
         ...ranks[0],
         ...ranks[1],

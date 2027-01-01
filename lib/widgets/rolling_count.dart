@@ -101,7 +101,7 @@ class _RollingCountState extends State<RollingCount>
   /// 按当前差值定匀速速度并确保 ticker 在跑。
   void _retarget() {
     final gap = _cap - _pos;
-    if (gap <= 0 || widget.duration == Duration.zero) {
+    if (gap <= 0 || widget.duration <= Duration.zero) {
       _pos = _cap;
       _displayed = _cap.floor();
       _velocity = 0;

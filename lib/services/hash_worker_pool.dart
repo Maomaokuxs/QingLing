@@ -45,22 +45,24 @@ String coarseAudioFingerprint(String path, String ext) {
       if (total <= 0) return '';
       final out = BytesBuilder();
       out.add(utf8.encode('ql-coarse-v1|$ext|$total|'));
+      // 实际读到的字节必须等于应读长度（M14）：文件在定位后
+      // 被截断/短读时拒绝出指纹，绝不拿半截内容冒充全哈希。
+      bool addSpan(int offset, int length) {
+        final bytes = _readAudioSpan(raf, ranges, offset, length);
+        if (bytes.length != length) return false;
+        out.add(bytes);
+        return true;
+      }
+
       if (total <= _segmentBytes * 3) {
-        out.add(_readAudioSpan(raf, ranges, 0, total));
+        if (!addSpan(0, total)) return '';
       } else {
         // 头/中/尾三段：同开头不同结尾、中间被换都能区分
-        out.add(_readAudioSpan(raf, ranges, 0, _segmentBytes));
-        out.add(
-          _readAudioSpan(
-            raf,
-            ranges,
-            (total - _segmentBytes) ~/ 2,
-            _segmentBytes,
-          ),
-        );
-        out.add(
-          _readAudioSpan(raf, ranges, total - _segmentBytes, _segmentBytes),
-        );
+        if (!addSpan(0, _segmentBytes) ||
+            !addSpan((total - _segmentBytes) ~/ 2, _segmentBytes) ||
+            !addSpan(total - _segmentBytes, _segmentBytes)) {
+          return '';
+        }
       }
       return sha256.convert(out.toBytes()).toString().substring(0, 32);
     } finally {
@@ -87,18 +89,20 @@ String quickAudioFingerprint(String path, String ext) {
       if (total <= 0) return '';
       final out = BytesBuilder();
       out.add(utf8.encode('ql-quick-v1|$ext|$total|'));
+      bool addSpan(int offset, int length) {
+        final bytes = _readAudioSpan(raf, ranges, offset, length);
+        if (bytes.length != length) return false;
+        out.add(bytes);
+        return true;
+      }
+
       if (total <= _quickSegmentBytes * 2) {
-        out.add(_readAudioSpan(raf, ranges, 0, total));
+        if (!addSpan(0, total)) return '';
       } else {
-        out.add(_readAudioSpan(raf, ranges, 0, _quickSegmentBytes));
-        out.add(
-          _readAudioSpan(
-            raf,
-            ranges,
-            total - _quickSegmentBytes,
-            _quickSegmentBytes,
-          ),
-        );
+        if (!addSpan(0, _quickSegmentBytes) ||
+            !addSpan(total - _quickSegmentBytes, _quickSegmentBytes)) {
+          return '';
+        }
       }
       return sha256.convert(out.toBytes()).toString().substring(0, 32);
     } finally {
@@ -126,6 +130,7 @@ String fullAudioFingerprint(String path, String ext) {
       );
       sink.add(utf8.encode('ql-full-v1|$ext|$total|'));
       const chunk = 262144;
+      var actual = 0;
       for (final r in ranges) {
         var pos = r.start;
         while (pos < r.end) {
@@ -134,10 +139,13 @@ String fullAudioFingerprint(String path, String ext) {
           final bytes = raf.readSync(n);
           if (bytes.isEmpty) break;
           sink.add(bytes);
+          actual += bytes.length;
           pos += bytes.length;
         }
       }
       sink.close();
+      // 实际字节 != 音频长度 = 截断/短读，拒绝（M14）。
+      if (actual != total) return '';
       return digest?.toString().substring(0, 32) ?? '';
     } finally {
       raf.closeSync();
@@ -165,10 +173,17 @@ Uint8List _readAudioSpan(
       skip -= len;
       continue;
     }
-    final take = min(remain, len - skip);
+    var take = min(remain, len - skip);
     raf.setPositionSync(r.start + skip);
-    out.add(raf.readSync(take));
-    remain -= take;
+    // readSync 可能短读：循环读满，读不到就如实少给，
+    // 调用方按长度校验拒绝（M14）。
+    while (take > 0) {
+      final bytes = raf.readSync(take);
+      if (bytes.isEmpty) break;
+      out.add(bytes);
+      take -= bytes.length;
+      remain -= bytes.length;
+    }
     skip = 0;
   }
   return out.toBytes();
@@ -176,9 +191,24 @@ Uint8List _readAudioSpan(
 
 /// 定位音频数据区，跳过标签区。定位不了回退整文件（仍可比对，
 /// 只是改标签会失效——与旧行为一致，不更差）。
+/// 定位并校验音频区：区间必须落在文件内、互不重叠、总长
+/// >0。容器声明长度超过文件实际长度（截断文件）时各定位器
+/// 返回空区间表示拒绝，绝不钳制到文件尾冒充完整音频（M14）。
 AudioRanges locateAudioRanges(RandomAccessFile raf, String ext) {
   final fileLen = raf.lengthSync();
   if (fileLen <= 0) return const [];
+  final ranges = _locateAudioRanges(raf, ext, fileLen);
+  var prevEnd = 0;
+  for (final r in ranges) {
+    if (r.start < prevEnd || r.start < 0 || r.end > fileLen || r.end <= r.start) {
+      return const [];
+    }
+    prevEnd = r.end;
+  }
+  return ranges;
+}
+
+AudioRanges _locateAudioRanges(RandomAccessFile raf, String ext, int fileLen) {
   try {
     final head = _readAt(raf, 0, min(64, fileLen));
     // FLAC：fLaC + 元数据块链（Vorbis 注释/封面都在块里）
@@ -214,6 +244,7 @@ AudioRanges locateAudioRanges(RandomAccessFile raf, String ext) {
         head[2] == 0xB2 &&
         head[3] == 0x75) {
       final headerSize = _u64le(head, 16);
+      if (headerSize > fileLen) return const []; // 头声明超文件长：截断
       if (headerSize > 30 && headerSize < fileLen) {
         return [(start: headerSize, end: fileLen)];
       }
@@ -230,7 +261,8 @@ AudioRanges locateAudioRanges(RandomAccessFile raf, String ext) {
           (head[9] & 0x7F);
       final footer = (head[5] & 0x10) != 0 ? 10 : 0;
       final tagEnd = 10 + size + footer;
-      if (tagEnd < fileLen) start = tagEnd;
+      if (tagEnd >= fileLen) return const []; // 标签声明吞掉全文件：截断/脏
+      start = tagEnd;
     }
     end = _trimTailTags(raf, start, end);
     if (end > start) return [(start: start, end: end)];
@@ -267,10 +299,10 @@ AudioRanges? _flacRanges(RandomAccessFile raf, int fileLen) {
     final isLast = (h[0] & 0x80) != 0;
     final len = (h[1] << 16) | (h[2] << 8) | h[3];
     pos += 4 + len;
+    if (pos > fileLen) return const []; // 元数据块声明超文件长：截断
     if (isLast) break;
-    if (len < 0 || pos > fileLen) return null;
   }
-  if (pos >= fileLen) return null;
+  if (pos >= fileLen) return const [];
   final end = _trimTailTags(raf, pos, fileLen);
   return end > pos ? [(start: pos, end: end)] : null;
 }
@@ -289,8 +321,13 @@ AudioRanges? _mp4Ranges(RandomAccessFile raf, int fileLen) {
     } else if (size == 0) {
       size = fileLen - pos; // 到文件尾
     }
-    if (size < headerLen || pos + size > fileLen + headerLen) break;
-    final boxEnd = min(fileLen, pos + size);
+    if (size < headerLen) break;
+    if (pos + size > fileLen) {
+      // box 声明超文件长：截断文件，拒绝而非钳制（M14）。
+      // 已找到的 mdat 也不可信（可能正是被截的那段）。
+      return const [];
+    }
+    final boxEnd = pos + size;
     if (type == 'mdat' && boxEnd > pos + headerLen) {
       ranges.add((start: pos + headerLen, end: boxEnd));
     }
@@ -313,6 +350,7 @@ AudioRanges? _oggRanges(RandomAccessFile raf, int fileLen) {
     final segTable = _readAt(raf, pos + 27, segCount);
     final bodyLen = segTable.fold(0, (p, b) => p + b);
     final pageLen = 27 + segCount + bodyLen;
+    if (pos + pageLen > fileLen) return const []; // 页声明超文件长：截断
     if (granule != 0) {
       return [(start: pos, end: fileLen)];
     }
@@ -329,7 +367,10 @@ AudioRanges? _wavRanges(RandomAccessFile raf, int fileLen) {
     final type = String.fromCharCodes(h.sublist(0, 4));
     final size = _u32le(h, 4);
     if (type == 'data') {
-      final end = size == 0xFFFFFFFF ? fileLen : min(fileLen, pos + 8 + size);
+      if (size != 0xFFFFFFFF && pos + 8 + size > fileLen) {
+        return const []; // data 声明超文件长：截断
+      }
+      final end = size == 0xFFFFFFFF ? fileLen : pos + 8 + size;
       return end > pos + 8 ? [(start: pos + 8, end: end)] : null;
     }
     if (size < 0) return null;
@@ -346,9 +387,10 @@ AudioRanges? _aiffRanges(RandomAccessFile raf, int fileLen) {
     final size = _u32be(h, 4);
     if (type == 'SSND' && size >= 8) {
       // SSND 头 8B：offset + blockSize，音频从 offset 处起
+      if (pos + 8 + size > fileLen) return const []; // SSND 声明超文件长
       final off = _u32be(_readAt(raf, pos + 8, 4), 0);
       final start = pos + 8 + 8 + off;
-      final end = min(fileLen, pos + 8 + size);
+      final end = pos + 8 + size;
       return end > start ? [(start: start, end: end)] : null;
     }
     if (size < 0) return null;
@@ -359,7 +401,15 @@ AudioRanges? _aiffRanges(RandomAccessFile raf, int fileLen) {
 
 Uint8List _readAt(RandomAccessFile raf, int pos, int len) {
   raf.setPositionSync(pos);
-  return raf.readSync(len);
+  final out = BytesBuilder();
+  var remain = len;
+  while (remain > 0) {
+    final bytes = raf.readSync(remain);
+    if (bytes.isEmpty) break;
+    out.add(bytes);
+    remain -= bytes.length;
+  }
+  return out.toBytes();
 }
 
 bool _startsWith(List<int> b, String s) => _asciiAt(b, 0, s);

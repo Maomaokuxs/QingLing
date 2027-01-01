@@ -49,6 +49,10 @@ class UpdateInfo {
   /// 镜像源校验文件地址，空表示无镜像。
   final String mirrorSha256Url;
 
+  /// release 发布时间（API 路径才有），三路取最新时
+  /// 同版本不同构建靠它分新旧；未知为 null。
+  final DateTime? publishedAt;
+
   const UpdateInfo({
     required this.tag,
     required this.name,
@@ -62,6 +66,7 @@ class UpdateInfo {
     this.isHotfix = false,
     this.mirrorApkUrl = '',
     this.mirrorSha256Url = '',
+    this.publishedAt,
   });
 
   UpdateInfo copyWith({
@@ -82,42 +87,52 @@ class UpdateInfo {
       isHotfix: isHotfix ?? this.isHotfix,
       mirrorApkUrl: mirrorApkUrl,
       mirrorSha256Url: mirrorSha256Url,
+      publishedAt: publishedAt,
     );
   }
 
   /// 从 GitHub latest release 的 JSON 解析。无 APK 资源返回 null。
+  /// 资产精确配对：tag 须为 vX.Y.Z；APK 优先精确名
+  /// `QingLing-<version>-arm64.apk`，多个 APK 且无精确名
+  /// 视为歧义返回 null（不拿错架构包）；校验文件只认
+  /// 与所选 APK 同名的 `<apk名>.sha256`，别人的校验文件
+  /// 不配对；update.json 只认精确名。
   static UpdateInfo? fromReleaseJson(Map<String, dynamic> j) {
+    final tag = j['tag_name'] as String? ?? '';
+    if (!UpdateService.isValidTag(tag)) return null;
+    final version = tag.substring(1);
     final assets = j['assets'];
     if (assets is! List) return null;
-    Map<String, dynamic>? apk;
-    var sha256Url = '';
-    var updateJsonUrl = '';
+    final byName = <String, Map<String, dynamic>>{};
+    final apks = <Map<String, dynamic>>[];
     for (final a in assets) {
       if (a is! Map) continue;
       final m = Map<String, dynamic>.from(a);
-      final name = (m['name'] as String? ?? '').toLowerCase();
-      final url = m['browser_download_url'] as String? ?? '';
-      if (name.endsWith('.apk') && apk == null) apk = m;
-      if (name.endsWith('.apk.sha256')) sha256Url = url;
-      if (name == 'update.json') updateJsonUrl = url;
+      final name = m['name'] as String? ?? '';
+      if (name.isEmpty) continue;
+      byName.putIfAbsent(name, () => m);
+      if (name.toLowerCase().endsWith('.apk')) apks.add(m);
     }
+    final expectedApkName = 'QingLing-$version-arm64.apk';
+    final apk =
+        byName[expectedApkName] ?? (apks.length == 1 ? apks.single : null);
     if (apk == null) return null;
+    final apkName = apk['name'] as String? ?? '';
     final url = apk['browser_download_url'] as String? ?? '';
     if (url.isEmpty) return null;
-    final tag = j['tag_name'] as String? ?? '';
-    final version = tag.startsWith('v') || tag.startsWith('V')
-        ? tag.substring(1)
-        : tag;
+    String assetUrl(String name) =>
+        byName[name]?['browser_download_url'] as String? ?? '';
     return UpdateInfo(
       tag: tag,
       name: j['name'] as String? ?? '',
       notes: j['body'] as String? ?? '',
       apkUrl: url,
       apkSizeBytes: (apk['size'] as num?)?.toInt() ?? -1,
-      sha256Url: sha256Url,
-      updateJsonUrl: updateJsonUrl,
+      sha256Url: assetUrl('$apkName.sha256'),
+      updateJsonUrl: assetUrl('update.json'),
       mirrorApkUrl: UpdateService.giteeApkUrl(tag, version),
       mirrorSha256Url: '${UpdateService.giteeApkUrl(tag, version)}.sha256',
+      publishedAt: DateTime.tryParse(j['published_at'] as String? ?? ''),
     );
   }
 
@@ -152,7 +167,7 @@ class UpdateCheckResult {
 
 /// 更新检查：查 GitHub 最新 release，与当前版本比对。
 ///
-/// release 的 tag 约定为 v<versionName>，如 v0.2.1；
+/// release 的 tag 约定为 `v<versionName>`，如 v0.2.1；
 /// 只比 versionName（0.2.1），不比 build 号（+2026 是开发构建计数）。
 /// 未登录调用额度按手机自身 IP 计（每小时 60 次），偶尔检查足够用。
 class UpdateService {
@@ -170,12 +185,56 @@ class UpdateService {
   static String githubApkUrl(String tag, String version) =>
       'https://github.com/Maomaokuxs/QingLing/releases/download/$tag/QingLing-$version-arm64.apk';
 
+  /// 版本号格式：严格 X.Y.Z（发布脚本同口径）。
+  static bool isValidVersion(String v) =>
+      RegExp(r'^\d+\.\d+\.\d+$').hasMatch(v);
+
+  /// tag 格式：严格 vX.Y.Z。
+  static bool isValidTag(String tag) =>
+      tag.startsWith('v') && isValidVersion(tag.substring(1));
+
+  /// SHA-256 格式：64 位十六进制。
+  static bool isValidSha256(String v) =>
+      RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(v);
+
+  /// 构建编号格式：git 短提交号（可带 -dirty）。
+  static bool isValidBuildId(String v) =>
+      RegExp(r'^[0-9a-fA-F]{7,40}(-dirty)?$').hasMatch(v);
+
+  /// 校验 update.json 内容与期望版本/tag 是否一致且
+  /// 格式合法：version 必须等于期望版本，tag 若有必须
+  /// 等于期望 tag，sha/build 若有必须格式合法。任一
+  /// 不符返回 false，调用方不采信这份元数据（镜像
+  /// 同步滞后时旧 update.json 的校验值/构建号不许
+  /// 套到新 release 上）。
+  static bool isUpdateJsonConsistent(
+    Map<String, dynamic> j, {
+    required String version,
+    required String tag,
+  }) {
+    if ((j['version'] as String? ?? '') != version) return false;
+    final jTag = j['tag'];
+    if (jTag != null && jTag != tag) return false;
+    final sha = j['sha256'];
+    if (sha != null && sha != '' && !isValidSha256('$sha')) return false;
+    final build = j['build'];
+    if (build != null && build != '' && !isValidBuildId('$build')) {
+      return false;
+    }
+    return true;
+  }
+
   /// 解析镜像 update.json：{version, build, sha256, apkSizeBytes}。
   /// 下载地址按命名规则拼 GitHub 与 Gitee 两条，互为镜像。
+  /// version/tag/sha/build 格式任一不合法返回 null，
+  /// 不拿坏元数据报更新。
   static UpdateInfo? fromUpdateJson(Map<String, dynamic> j) {
     final version = (j['version'] as String? ?? '').trim();
-    if (version.isEmpty) return null;
+    if (!isValidVersion(version)) return null;
     final tag = 'v$version';
+    if (!isUpdateJsonConsistent(j, version: version, tag: tag)) {
+      return null;
+    }
     return UpdateInfo(
       tag: tag,
       name: tag,
@@ -344,8 +403,58 @@ class UpdateService {
     return Map<String, dynamic>.from(res ?? {});
   }
 
-  /// 查最新 release：API / 网页 / Gitee 三路并行竞速（按此优先序取结果），
-  /// 全失败后探活本地代理，活着再经代理并行重试一轮。
+  /// 三路结果取最新（纯逻辑可测）：先比版本号，版本
+  /// 相同再比判定（热修复 > 已是最新——一路已同步新
+  /// 构建、另一路还停在当前构建时认新构建），再比
+  /// 发布时间（同版本两个不同热修复构建分新旧），
+  /// 最后按传入顺序（API > 网页 > Gitee）兜底。
+  /// 不再先到先得：镜像同步有先后，旧的一路先返回
+  /// 会把新热修复盖掉。
+  static UpdateInfo? pickLatestInfo(
+    List<UpdateInfo?> infos, {
+    String currentVersion = '',
+    String currentBuild = '',
+  }) {
+    UpdateInfo? best;
+    for (final info in infos) {
+      if (info == null) continue;
+      if (best == null ||
+          _isNewerInfo(info, best, currentVersion, currentBuild)) {
+        best = info;
+      }
+    }
+    return best;
+  }
+
+  static bool _isNewerInfo(
+    UpdateInfo a,
+    UpdateInfo b,
+    String currentVersion,
+    String currentBuild,
+  ) {
+    if (isNewerVersion(a.version, b.version)) return true;
+    if (isNewerVersion(b.version, a.version)) return false;
+    int rank(UpdateInfo i) => switch (decideUpdate(
+      releaseVersion: i.version,
+      currentVersion: currentVersion,
+      releaseBuild: i.buildId,
+      currentBuild: currentBuild,
+    )) {
+      UpdateDecision.newVersion => 2,
+      UpdateDecision.hotfix => 1,
+      UpdateDecision.upToDate => 0,
+    };
+    if (rank(a) != rank(b)) return rank(a) > rank(b);
+    final pa = a.publishedAt;
+    final pb = b.publishedAt;
+    if (pa != null && pb != null && pa != pb) return pa.isAfter(pb);
+    if (pa != null && pb == null) return true;
+    return false;
+  }
+
+  /// 查最新 release：API / 网页 / Gitee 三路并行，三路
+  /// 结果取最新（见 [pickLatestInfo]）；任一路失败且
+  /// 本地代理活着时经代理再跑一轮补齐，仍取最新。
   /// 三路默认同走 TUN，TUN 假活时一起失败，代理轮是另一条路。
   static Future<UpdateCheckResult> checkForUpdate() async {
     String current;
@@ -359,16 +468,49 @@ class UpdateService {
       );
     }
     final direct = await _checkRound(current, viaProxy: false);
-    if (direct.status != UpdateStatus.error) return direct;
+    if (!direct.hadError) return direct.result;
     if (await probeProxy()) {
       final proxied = await _checkRound(current, viaProxy: true);
-      if (proxied.status != UpdateStatus.error) return proxied;
-      return proxied;
+      return _latestCheckResult(current, [direct.result, proxied.result]);
     }
-    return direct;
+    return direct.result;
   }
 
-  static Future<UpdateCheckResult> _checkRound(
+  /// 两轮检查结果取最新：有 info 的按 pickLatestInfo
+  /// 选并重算判定；都没有 info 时保留非 error 结果，
+  /// 全 error 保留先到的一轮。
+  static UpdateCheckResult _latestCheckResult(
+    String current,
+    List<UpdateCheckResult> results,
+  ) {
+    final infos = [for (final r in results) r.info];
+    final best = pickLatestInfo(
+      infos,
+      currentVersion: current,
+      currentBuild: AppVersion.buildId,
+    );
+    if (best != null) {
+      final decision = decideUpdate(
+        releaseVersion: best.version,
+        currentVersion: current,
+        releaseBuild: best.buildId,
+        currentBuild: AppVersion.buildId,
+      );
+      if (decision != UpdateDecision.upToDate) {
+        return UpdateCheckResult(
+          UpdateStatus.available,
+          info: best.copyWith(isHotfix: decision == UpdateDecision.hotfix),
+        );
+      }
+      return UpdateCheckResult(UpdateStatus.upToDate, info: best);
+    }
+    for (final r in results) {
+      if (r.status != UpdateStatus.error) return r;
+    }
+    return results.first;
+  }
+
+  static Future<({UpdateCheckResult result, bool hadError})> _checkRound(
     String current, {
     required bool viaProxy,
   }) async {
@@ -421,16 +563,22 @@ class UpdateService {
         return UpdateCheckResult(UpdateStatus.upToDate, info: info);
       }),
     ]);
-    for (final r in results) {
-      if (r.status != UpdateStatus.error) return r;
+    final hadError = results.any((r) => r.status == UpdateStatus.error);
+    // 三路取最新，不先到先得。
+    final picked = _latestCheckResult(current, results);
+    if (picked.info != null || picked.status != UpdateStatus.error) {
+      return (result: picked, hadError: hadError);
     }
     // 全失败：保留分类最具体的一路（限流/超时/DNS 等），不笼统报失败。
-    return results.firstWhere(
-      (r) =>
-          r.error != null &&
-          r.error!.code != ServiceErrorCode.updateFetchFailedRetryLater &&
-          r.error!.code != ServiceErrorCode.httpNetworkFailure,
-      orElse: () => results.first,
+    return (
+      result: results.firstWhere(
+        (r) =>
+            r.error != null &&
+            r.error!.code != ServiceErrorCode.updateFetchFailedRetryLater &&
+            r.error!.code != ServiceErrorCode.httpNetworkFailure,
+        orElse: () => results.first,
+      ),
+      hadError: true,
     );
   }
 
@@ -492,7 +640,17 @@ class UpdateService {
       final res = await _nativeGet(info.updateJsonUrl, viaProxy: viaProxy);
       if ((res['status'] as int? ?? 0) != 200) return info;
       final j = jsonDecode(res['body'] as String? ?? '');
-      if (j is! Map) return info;
+      if (j is! Map<String, dynamic>) return info;
+      // version/tag/sha/build 任一对不上或格式不合法
+      // 就不采信：旧版 update.json 的校验值套到新包上
+      // 会误报校验失败，旧构建号会误报/漏报热修复。
+      if (!isUpdateJsonConsistent(j, version: info.version, tag: info.tag)) {
+        AppLog.warn(
+          'update enrich inconsistent update.json version=${j['version']} '
+          'want=${info.version}',
+        );
+        return info;
+      }
       return info.copyWith(
         buildId: j['build'] as String? ?? '',
         expectedSha256: (j['sha256'] as String? ?? '').toLowerCase(),
@@ -507,13 +665,29 @@ class UpdateService {
   /// API / 网页 / Gitee 并行竞速，全失败经本地代理重试一轮；
   /// 全失败返回带具体分类的结果，不吞错误。
   static Future<LatestInfoResult> latestInfo() async {
-    final direct = await _latestRound(viaProxy: false);
-    if (direct.info != null) return direct;
-    if (await probeProxy()) return _latestRound(viaProxy: true);
-    return direct;
+    var current = '';
+    try {
+      current = await AppVersion.get();
+    } catch (_) {}
+    final direct = await _latestRound(viaProxy: false, current: current);
+    if (!direct.hadError) return direct.result;
+    if (await probeProxy()) {
+      final proxied = await _latestRound(viaProxy: true, current: current);
+      final best = pickLatestInfo(
+        [direct.result.info, proxied.result.info],
+        currentVersion: current,
+        currentBuild: AppVersion.buildId,
+      );
+      if (best != null) return LatestInfoResult(info: best);
+      return proxied.result.info != null ? proxied.result : direct.result;
+    }
+    return direct.result;
   }
 
-  static Future<LatestInfoResult> _latestRound({required bool viaProxy}) async {
+  static Future<({LatestInfoResult result, bool hadError})> _latestRound({
+    required bool viaProxy,
+    String current = '',
+  }) async {
     Future<LatestInfoResult> api() async {
       try {
         final res = await _nativeGet(_latestUrl, viaProxy: viaProxy);
@@ -587,8 +761,15 @@ class UpdateService {
     }
 
     final results = await Future.wait([api(), web(), gitee()]);
-    for (final r in results) {
-      if (r.info != null) return r;
+    final hadError = results.any((r) => r.info == null);
+    // 三路取最新，不先到先得。
+    final best = pickLatestInfo(
+      [for (final r in results) r.info],
+      currentVersion: current,
+      currentBuild: AppVersion.buildId,
+    );
+    if (best != null) {
+      return (result: LatestInfoResult(info: best), hadError: hadError);
     }
     final specific = results.firstWhere(
       (r) =>
@@ -597,11 +778,14 @@ class UpdateService {
           r.error!.code != ServiceErrorCode.httpNetworkFailure,
       orElse: () => results.first,
     );
-    return LatestInfoResult(
-      error: ServiceError(
-        ServiceErrorCode.updateLatestFetchFailed,
-        cause: specific.error,
+    return (
+      result: LatestInfoResult(
+        error: ServiceError(
+          ServiceErrorCode.updateLatestFetchFailed,
+          cause: specific.error,
+        ),
       ),
+      hadError: true,
     );
   }
 
@@ -617,7 +801,7 @@ class UpdateService {
     final status = res['status'] as int? ?? 0;
     if (status != 302 && status != 301) return null;
     final tag = tagFromLocation(res['location'] as String? ?? '');
-    if (tag.isEmpty) return null;
+    if (!isValidTag(tag)) return null;
     final version = tag.startsWith('v') || tag.startsWith('V')
         ? tag.substring(1)
         : tag;
@@ -673,42 +857,89 @@ class UpdateService {
     return const ServiceError(ServiceErrorCode.httpNetworkFailure);
   }
 
-  /// 取期望校验值：优先 update.json 已带，其次拉 .sha256 文件。
-  /// 区分三种结果：拿到值 / 无校验文件（旧 release，拒绝自动安装）/
-  /// 获取失败（网络问题，可重试）。下载前先取，免得下完才发现不能装。
-  static Future<Sha256FetchResult> fetchExpectedSha256(UpdateInfo info) async {
-    if (info.expectedSha256.isNotEmpty) {
-      return Sha256FetchResult(value: info.expectedSha256);
-    }
-    if (info.sha256Url.isEmpty && info.mirrorSha256Url.isEmpty) {
-      return const Sha256FetchResult.missing();
-    }
-    final urls = githubFirst([
-      info.sha256Url,
-      info.mirrorSha256Url,
-    ].where((u) => u.isNotEmpty).toList());
-    Future<Sha256FetchResult> round(bool viaProxy) async {
-      final results = await Future.wait([
-        for (final url in urls) _fetchSha256From(url, viaProxy: viaProxy),
-      ]);
-      for (final r in results) {
-        if (r.value != null) return r;
-      }
-      for (final r in results) {
-        if (!r.missing) return r;
-      }
-      return const Sha256FetchResult.missing();
+  /// 同源下载组合：APK 与它的校验文件必须来自同一源
+  /// （GitHub 一组、Gitee 镜像一组），GitHub 在前。
+  /// 镜像同步有先后时跨源混搭（GitHub 的包 + Gitee
+  /// 的校验值）会误报校验失败，必须整组重试下一源。
+  static List<UpdateDownloadCombo> downloadCombos(UpdateInfo info) {
+    final combos = <UpdateDownloadCombo>[];
+    void add(String apkUrl, String sha256Url) {
+      if (apkUrl.isEmpty) return;
+      if (combos.any((c) => c.apkUrl == apkUrl)) return;
+      combos.add(UpdateDownloadCombo(apkUrl: apkUrl, sha256Url: sha256Url));
     }
 
-    final direct = await round(false);
-    if (direct.value != null || direct.missing) return direct;
-    if (await probeProxy()) return round(true);
-    return direct;
+    final ordered = githubFirst([info.apkUrl, info.mirrorApkUrl]);
+    for (final apkUrl in ordered) {
+      if (apkUrl == info.apkUrl) {
+        add(apkUrl, info.sha256Url);
+      } else if (apkUrl == info.mirrorApkUrl) {
+        add(
+          apkUrl,
+          info.mirrorSha256Url.isEmpty
+              ? '$apkUrl.sha256'
+              : info.mirrorSha256Url,
+        );
+      }
+    }
+    return combos;
+  }
+
+  /// 取期望校验值（同源配对）：按组合顺序逐源拉该源
+  /// 的 .sha256 文件，拿到哪源的校验值就配哪源的 APK
+  /// 地址一起返回；update.json 已带的校验值只在所有
+  /// 源的校验文件都拉不到时兜底（它可能来自另一源，
+  /// 与先下载的包不是同一构建）。区分三种结果：拿到
+  /// 值 / 无校验文件（旧 release，拒绝自动安装）/
+  /// 获取失败（网络问题，可重试）。
+  static Future<Sha256FetchResult> fetchExpectedSha256(UpdateInfo info) async {
+    final combos = downloadCombos(info);
+    if (combos.isEmpty) return const Sha256FetchResult.missing();
+    Sha256FetchResult? firstError;
+    var sawMissing = false;
+    for (final viaProxy in [false, true]) {
+      if (viaProxy && !await probeProxy()) break;
+      for (final combo in combos) {
+        if (combo.sha256Url.isEmpty) {
+          sawMissing = true;
+          continue;
+        }
+        final r = await _fetchSha256From(
+          combo.sha256Url,
+          viaProxy: viaProxy,
+          expectedFileName: combo.apkFileName,
+        );
+        if (r.value != null) {
+          return Sha256FetchResult(
+            value: r.value,
+            apkUrl: combo.apkUrl,
+            sha256Url: combo.sha256Url,
+          );
+        }
+        if (r.missing) {
+          sawMissing = true;
+        } else {
+          firstError ??= r;
+        }
+      }
+      // 直连已拿到明确结果（缺失）就不必再经代理重复。
+      if (sawMissing && firstError == null) break;
+    }
+    if (isValidSha256(info.expectedSha256)) {
+      return Sha256FetchResult(
+        value: info.expectedSha256.toLowerCase(),
+        apkUrl: combos.first.apkUrl,
+        sha256Url: combos.first.sha256Url,
+      );
+    }
+    if (firstError != null) return firstError;
+    return const Sha256FetchResult.missing();
   }
 
   static Future<Sha256FetchResult> _fetchSha256From(
     String url, {
     bool viaProxy = false,
+    String expectedFileName = '',
   }) async {
     try {
       final res = await _nativeGet(url, viaProxy: viaProxy);
@@ -717,7 +948,10 @@ class UpdateService {
       if (status != 200) {
         return Sha256FetchResult(error: classifyHttpFailure(status: status));
       }
-      final value = parseSha256File(res['body'] as String? ?? '');
+      final value = parseSha256File(
+        res['body'] as String? ?? '',
+        expectedFileName: expectedFileName,
+      );
       if (value == null) return const Sha256FetchResult.missing();
       return Sha256FetchResult(value: value);
     } on PlatformException catch (e) {
@@ -728,15 +962,33 @@ class UpdateService {
     }
   }
 
-  /// 解析 .sha256 文件：取首个 64 位十六进制串，小写返回；无则 null。
-  static String? parseSha256File(String content) {
-    final m = RegExp(r'[0-9a-fA-F]{64}').firstMatch(content);
-    return m?.group(0)?.toLowerCase();
+  /// 解析 .sha256 文件：取首个 64 位十六进制串，小写
+  /// 返回；无则 null。给了 [expectedFileName] 时文件里
+  /// 若带文件名必须与之精确一致，不一致视为不是这个
+  /// 包的校验文件返回 null（防配错资产）。
+  static String? parseSha256File(
+    String content, {
+    String expectedFileName = '',
+  }) {
+    for (final line in content.split('\n')) {
+      final m = RegExp(
+        r'^\s*([0-9a-fA-F]{64})(?:\s+\*?(\S+))?\s*$',
+      ).firstMatch(line.trim());
+      if (m == null) continue;
+      final name = m.group(2) ?? '';
+      if (expectedFileName.isNotEmpty &&
+          name.isNotEmpty &&
+          name != expectedFileName) {
+        return null;
+      }
+      return m.group(1)!.toLowerCase();
+    }
+    return null;
   }
 
   /// 校验下载文件 SHA-256 是否与期望一致。
   static Future<bool> verifyApkSha256(String path, String expected) async {
-    if (expected.isEmpty) return false;
+    if (!isValidSha256(expected)) return false;
     final digest = await sha256.bind(File(path).openRead()).first;
     return digest.toString() == expected.toLowerCase();
   }
@@ -856,15 +1108,65 @@ class UpdateService {
   /// [onProgress] 回调（已收字节，总字节；总字节未知时为 -1）。
   /// 取消用 [cancelDownload]，不再传 HttpClient。
 
+  // ---- 下载取消会话 ----
+  // 取消后不许继续切镜像/经代理重试：cancelDownload
+  // 把当前会话标记取消，同一会话后续 downloadApk
+  // （镜像重试、代理重试）直接抛 DownloadCancelled-
+  // Exception，不再发请求。界面每次开始下载先调
+  // beginDownloadSession 领新会话并把 token 传给
+  // downloadApk/downloadAndVerify；不传 token 的旧
+  // 调用走当前会话，取消标记 30 秒后自动失效，避免
+  // 下一次手动下载被旧取消误伤。
+  static int _downloadSessionSeq = 0;
+  static int? _activeDownloadSession;
+  static int? _cancelledDownloadSession;
+  static DateTime? _cancelledAt;
+  static const _cancelLatch = Duration(seconds: 30);
+
+  /// 开始一轮新下载会话，返回 token；清掉旧取消标记。
+  static int beginDownloadSession() {
+    _cancelledDownloadSession = null;
+    _cancelledAt = null;
+    return _activeDownloadSession = ++_downloadSessionSeq;
+  }
+
+  static bool isDownloadCancelled(Object? e) => e is DownloadCancelledException;
+
+  static int _resolveDownloadSession(int? session) {
+    if (session != null) return session;
+    final cancelledAt = _cancelledAt;
+    if (_cancelledDownloadSession != null &&
+        cancelledAt != null &&
+        DateTime.now().difference(cancelledAt) > _cancelLatch) {
+      _cancelledDownloadSession = null;
+      _cancelledAt = null;
+      _activeDownloadSession = null;
+    }
+    return _activeDownloadSession ??= ++_downloadSessionSeq;
+  }
+
+  static void _throwIfDownloadCancelled(int session) {
+    final active = _activeDownloadSession;
+    if (session == _cancelledDownloadSession ||
+        (active != null && session < active)) {
+      // 已取消，或已被新一轮下载会话取代的旧重试。
+      throw const DownloadCancelledException();
+    }
+  }
+
   static Future<String> downloadApk(
     String url,
     void Function(int received, int total) onProgress, {
     bool viaProxy = false,
+    int? session,
   }) async {
+    final effectiveSession = _resolveDownloadSession(session);
+    _throwIfDownloadCancelled(effectiveSession);
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/qingling-update.apk');
     UpdateChannel.channel.setMethodCallHandler((call) async {
       if (call.method == 'downloadProgress') {
+        if (effectiveSession == _cancelledDownloadSession) return;
         final args = call.arguments as Map<dynamic, dynamic>;
         final received = (args['received'] as num?)?.toInt() ?? 0;
         final total = (args['total'] as num?)?.toInt() ?? -1;
@@ -879,13 +1181,107 @@ class UpdateService {
             if (viaProxy) 'proxyHost': proxyHost,
             if (viaProxy) 'proxyPort': proxyPort,
           });
+      // 取消与下载完成竞态：已取消就不把文件交出去。
+      _throwIfDownloadCancelled(effectiveSession);
       if (path == null || path.isEmpty) {
         throw const ServiceError(ServiceErrorCode.downloadEmptyResult);
       }
       return path;
+    } on DownloadCancelledException {
+      rethrow;
+    } catch (e) {
+      // 原生层因取消抛的异常统一转取消异常，调用方
+      // 据此停下，不再切镜像重试。
+      if (effectiveSession == _cancelledDownloadSession) {
+        throw const DownloadCancelledException();
+      }
+      rethrow;
     } finally {
       UpdateChannel.channel.setMethodCallHandler(null);
     }
+  }
+
+  /// 同源组合重试下载并校验：逐组（GitHub 组 → Gitee
+  /// 组，直连一轮后经代理一轮）拉该组校验值、下该组
+  /// APK、验该组校验值；下载失败/校验不通过整组换
+  /// 下一组，不跨源混搭。取消立即停，不继续镜像。
+  /// 成功返回 APK 路径；全组失败抛 [UpdateDownloadException]，
+  /// 取消抛 [DownloadCancelledException]。
+  static Future<String> downloadAndVerify(
+    UpdateInfo info,
+    void Function(int received, int total) onProgress, {
+    int? session,
+  }) async {
+    final effectiveSession = _resolveDownloadSession(session);
+    final combos = downloadCombos(info);
+    if (combos.isEmpty) {
+      throw const UpdateDownloadException(UpdateDownloadFailure.missingSha256);
+    }
+    Object? lastError;
+    var sawMissingSha = false;
+    var sawMismatch = false;
+    for (final viaProxy in [false, true]) {
+      if (viaProxy && !await probeProxy()) break;
+      for (final combo in combos) {
+        _throwIfDownloadCancelled(effectiveSession);
+        // 该组校验值：优先该组 .sha256 文件；拉不到且
+        // update.json 带校验值时才兜底用它验这一组。
+        String? expected;
+        if (combo.sha256Url.isNotEmpty) {
+          final r = await _fetchSha256From(
+            combo.sha256Url,
+            viaProxy: viaProxy,
+            expectedFileName: combo.apkFileName,
+          );
+          expected = r.value;
+          if (r.missing) sawMissingSha = true;
+          if (r.error != null) lastError = r.error;
+        }
+        expected ??= isValidSha256(info.expectedSha256)
+            ? info.expectedSha256.toLowerCase()
+            : null;
+        if (expected == null) {
+          sawMissingSha = true;
+          continue;
+        }
+        _throwIfDownloadCancelled(effectiveSession);
+        try {
+          final path = await downloadApk(
+            combo.apkUrl,
+            onProgress,
+            viaProxy: viaProxy,
+            session: effectiveSession,
+          );
+          if (await verifyApkSha256(path, expected)) return path;
+          sawMismatch = true;
+          AppLog.warn(
+            'update sha mismatch combo=${combo.apkUrl} viaProxy=$viaProxy',
+          );
+        } on DownloadCancelledException {
+          rethrow;
+        } catch (e) {
+          lastError = e;
+          AppLog.warn(
+            'update download combo failed ${combo.apkUrl} viaProxy=$viaProxy',
+            e,
+          );
+        }
+      }
+    }
+    _throwIfDownloadCancelled(effectiveSession);
+    if (sawMismatch) {
+      throw UpdateDownloadException(
+        UpdateDownloadFailure.sha256Mismatch,
+        cause: lastError,
+      );
+    }
+    if (sawMissingSha && lastError == null) {
+      throw const UpdateDownloadException(UpdateDownloadFailure.missingSha256);
+    }
+    throw UpdateDownloadException(
+      UpdateDownloadFailure.allSourcesFailed,
+      cause: lastError,
+    );
   }
 
   /// 更新源顺序统一：GitHub 在前，Gitee 镜像兜底。
@@ -920,8 +1316,13 @@ class UpdateService {
     return const ServiceError(ServiceErrorCode.downloadCheckNetwork);
   }
 
-  /// 取消正在进行的原生下载。
+  /// 取消正在进行的原生下载，并标记当前会话已取消：
+  /// 同一会话后续切镜像/经代理的重试直接抛取消异常，
+  /// 不再继续下载。
   static Future<void> cancelDownload() async {
+    _cancelledDownloadSession = _activeDownloadSession ?? ++_downloadSessionSeq;
+    _activeDownloadSession = _cancelledDownloadSession;
+    _cancelledAt = DateTime.now();
     try {
       await UpdateChannel.channel.invokeMethod<bool>('cancelDownload');
     } catch (e) {
@@ -952,15 +1353,58 @@ class LatestInfoResult {
 }
 
 /// fetchExpectedSha256 结果：value / missing / error 三选一。
+/// value 非空时 apkUrl/sha256Url 是与校验值同源的那组
+/// 地址，下载必须用这组的 APK，不要跨源混搭。
 class Sha256FetchResult {
   final String? value;
   final bool missing;
   final ServiceError? error;
-  const Sha256FetchResult({this.value, this.error}) : missing = false;
+  final String apkUrl;
+  final String sha256Url;
+  const Sha256FetchResult({
+    this.value,
+    this.error,
+    this.apkUrl = '',
+    this.sha256Url = '',
+  }) : missing = false;
   const Sha256FetchResult.missing()
     : value = null,
       missing = true,
-      error = null;
+      error = null,
+      apkUrl = '',
+      sha256Url = '';
+}
+
+/// 同源下载组合：同一源的 APK 与校验文件地址。
+class UpdateDownloadCombo {
+  final String apkUrl;
+  final String sha256Url;
+  const UpdateDownloadCombo({required this.apkUrl, required this.sha256Url});
+
+  /// APK 文件名（校验文件里带的文件名须与之精确一致）。
+  String get apkFileName {
+    final segments = Uri.tryParse(apkUrl)?.pathSegments ?? const [];
+    return segments.isEmpty ? '' : segments.last;
+  }
+}
+
+/// 用户取消下载。调用方据此停下，不切镜像、不重试。
+class DownloadCancelledException implements Exception {
+  const DownloadCancelledException();
+  @override
+  String toString() => 'DownloadCancelledException';
+}
+
+enum UpdateDownloadFailure { missingSha256, sha256Mismatch, allSourcesFailed }
+
+/// downloadAndVerify 全组失败：reason 区分无校验文件/
+/// 校验不通过/各源下载失败，文案由界面层映射。
+class UpdateDownloadException implements Exception {
+  final UpdateDownloadFailure reason;
+  final Object? cause;
+  const UpdateDownloadException(this.reason, {this.cause});
+  @override
+  String toString() => 'UpdateDownloadException(${reason.name}, cause: $cause)';
 }
 
 enum UpdateDecision { newVersion, hotfix, upToDate }

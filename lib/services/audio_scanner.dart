@@ -42,6 +42,140 @@ class AudioScanner {
   static bool shouldIncludeDuration(int durationMs, bool includeShort) =>
       durationMs > 0 && (includeShort || durationMs >= 30000);
 
+  /// 路径是否落在目录内（路径段边界，M16）：/Music 只命中
+  /// /Music 与 /Music/...，不命中 /Music2/...。纯函数可测。
+  static bool isPathInDir(String path, String dir) {
+    var d = dir.trim();
+    if (d.isEmpty) return false;
+    while (d.length > 1 && d.endsWith('/')) {
+      d = d.substring(0, d.length - 1);
+    }
+    if (d == '/') return path.startsWith('/');
+    return path == d || path.startsWith('$d/');
+  }
+
+  static bool isPathInDirs(String path, List<String> dirs) =>
+      dirs.any((d) => isPathInDir(path, d));
+
+  /// 原生原始记录逐文件解析（M16）：一条脏记录（类型错、
+  /// 缺路径、负数）只计 failed 跳过，绝不拖垮整轮；重复
+  /// path 只留第一份、其余计 filtered；时长 0 明确过滤
+  /// （M13）。返回 (歌曲, filtered 增量, failed 增量)。
+  static ({List<SongFile> songs, int filtered, int failed}) parseNativeSongs(
+    List<dynamic> raw, {
+    Map<String, SongFile>? cachedSongs,
+    bool includeShort = false,
+  }) {
+    const audioExts = {
+      'mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'wma', 'opus', 'aiff', 'mp2',
+    };
+    final result = <SongFile>[];
+    final seenPaths = <String>{};
+    var filtered = 0;
+    var failed = 0;
+    for (final item in raw) {
+      try {
+        if (item is! Map) {
+          failed++;
+          continue;
+        }
+        final m = Map<String, dynamic>.from(item);
+        final path = m['path'];
+        if (path is! String || path.isEmpty) {
+          failed++;
+          continue;
+        }
+        if (!seenPaths.add(path)) {
+          filtered++; // 重复 path：只留第一份
+          continue;
+        }
+        if (m['cached'] == true) {
+          final cachedSong = cachedSongs?[path];
+          if (cachedSong == null) {
+            failed++;
+          } else if (!shouldIncludeDuration(
+            cachedSong.durationMs,
+            includeShort,
+          )) {
+            filtered++;
+          } else {
+            result.add(cachedSong);
+          }
+          continue;
+        }
+        // 数值字段类型/范围校验：脏记录逐文件兜底。
+        int? intField(String k) {
+          final v = m[k];
+          if (v == null) return 0;
+          return v is num ? v.toInt() : null;
+        }
+
+        String? strField(String k) {
+          final v = m[k];
+          if (v == null) return '';
+          return v is String ? v : null;
+        }
+
+        final duration = intField('duration');
+        final size = intField('size');
+        final bitrate = intField('bitrate');
+        final dateModified = intField('dateModified');
+        final id = intField('id');
+        final title = strField('title');
+        final artist = strField('artist');
+        final album = strField('album');
+        final displayNameRaw = strField('displayName');
+        if (duration == null ||
+            size == null ||
+            bitrate == null ||
+            dateModified == null ||
+            id == null ||
+            title == null ||
+            artist == null ||
+            album == null ||
+            displayNameRaw == null ||
+            size < 0 ||
+            bitrate < 0) {
+          failed++;
+          continue;
+        }
+        if (!shouldIncludeDuration(duration, includeShort)) {
+          filtered++;
+          continue;
+        }
+        final displayName = displayNameRaw.isNotEmpty
+            ? displayNameRaw
+            : title;
+        final ext = displayName.contains('.')
+            ? displayName.split('.').last.toLowerCase()
+            : (path.contains('.') ? path.split('.').last.toLowerCase() : 'mp3');
+        if (!audioExts.contains(ext)) {
+          filtered++;
+          continue;
+        }
+        result.add(
+          SongFile(
+            id: id,
+            path: path,
+            displayName: displayName,
+            title: title.trim(),
+            artist: (artist.isEmpty ? '<unknown>' : artist).trim(),
+            album: album.trim(),
+            durationMs: duration,
+            sizeBytes: size,
+            extension: ext,
+            realBitrateKbps: bitrate ~/ 1000,
+            dateModified: dateModified,
+          ),
+        );
+      } catch (e) {
+        AppLog.warn('audio_scanner skip dirty record', e);
+        failed++;
+      }
+    }
+    return (songs: result, filtered: filtered, failed: failed);
+  }
+
   /// [includeShort]：是否包含 30 秒以下的短音频（游戏 BGM、片段等）。
   /// 默认 false：短于 30 秒的不扫；扫描时弹框询问用户，选了才包含。
   ///
@@ -52,6 +186,10 @@ class AudioScanner {
   /// 已处理数，总数）。阶段 walk=遍历目录（占大头），meta=读元数据。
   Future<ScanAllResult> scanAll({
     bool includeShort = false,
+    // 扫描设置快照（M10）：调用方在扫描开始时捕获，全程用
+    // 快照不读实时设置；null 时回退实时设置（旧调用兼容）。
+    bool? scanAllDirs,
+    List<String>? scanDirs,
     Map<String, SongFile>? cachedSongs,
     void Function(String stage, double fraction, int processed, int total)?
     onMediaProgress,
@@ -80,7 +218,8 @@ class AudioScanner {
     if (onMediaProgress != null) {
       ScanChannel.channel.setMethodCallHandler((call) async {
         if (call.method == 'scanProgress') {
-          final args = Map<String, dynamic>.from(call.arguments as Map);
+          if (call.arguments is! Map) return null;
+        final args = Map<String, dynamic>.from(call.arguments as Map);
           final stage = (args['stage'] as String?) ?? 'meta';
           final processed = (args['processed'] as num?)?.toInt() ?? 0;
           final total = (args['total'] as num?)?.toInt() ?? 0;
@@ -101,15 +240,21 @@ class AudioScanner {
     var unreadableDirs = 0;
     var failedFiles = 0;
     try {
-      final dirs = SettingsService.scanAllDirsNotifier.value
+      final allDirs = scanAllDirs ?? SettingsService.scanAllDirsNotifier.value;
+      final dirs = allDirs
           ? <String>[]
-          : List<String>.from(SettingsService.scanDirsNotifier.value);
+          : List<String>.from(
+              scanDirs ?? SettingsService.scanDirsNotifier.value,
+            );
       // 缓存的 path → [dateModified, sizeBytes]，供原生跳过未变文件；
       // expectedTotal=上次扫描总数，供原生遍历时估算进度分母
       final cached = <String, List<int>>{};
       if (cachedSongs != null) {
         for (final e in cachedSongs.entries) {
-          cached[e.key] = [e.value.dateModified, e.value.sizeBytes];
+          // mtime/size 未知的不给原生跳读：0 值会永久误命中（M15）。
+          if (e.value.dateModified > 0 && e.value.sizeBytes > 0) {
+            cached[e.key] = [e.value.dateModified, e.value.sizeBytes];
+          }
         }
       }
       final res = await ScanChannel.channel.invokeMethod('querySongsFromFs', {
@@ -117,7 +262,8 @@ class AudioScanner {
         'cached': cached,
         'expectedTotal': cachedSongs?.length ?? 0,
       });
-      final m = Map<String, dynamic>.from(res as Map);
+      if (res is! Map) throw const FormatException('scan result malformed');
+      final m = Map<String, dynamic>.from(res);
       raw = (m['songs'] as List?) ?? const [];
       discovered = (m['discovered'] as num?)?.toInt() ?? raw.length;
       unreadableDirs = (m['unreadableDirs'] as num?)?.toInt() ?? 0;
@@ -126,7 +272,8 @@ class AudioScanner {
       AppLog.warn('audio_scanner error', e);
       // 回退：MediaStore 查询。回退路径无法证明遍历完整，
       // 记一个不可读目录使本轮不盖章、不覆盖上次完整结果。
-      raw = await ScanChannel.channel.invokeMethod('querySongs');
+      final fallback = await ScanChannel.channel.invokeMethod('querySongs');
+      raw = fallback is List ? fallback : const [];
       discovered = raw.length;
       unreadableDirs = 1;
     } finally {
@@ -135,80 +282,23 @@ class AudioScanner {
         ScanChannel.channel.setMethodCallHandler(null);
       }
     }
-    final result = <SongFile>[];
-    var filtered = 0;
-    for (final item in raw) {
-      final m = Map<String, dynamic>.from(item as Map);
-      final String path = (m['path'] as String?) ?? '';
-      if (path.isEmpty) {
-        failedFiles++;
-        continue;
-      }
-      // 原生跳过的文件：直接用缓存的 SongFile
-      if (m['cached'] == true) {
-        final cachedSong = cachedSongs?[path];
-        if (cachedSong != null) {
-          result.add(cachedSong);
-        } else {
-          failedFiles++;
-        }
-        continue;
-      }
-      final int duration = (m['duration'] as int?) ?? 0;
-      // 无时长无法分组；短于 30 秒默认不扫，开关打开时也扫（明确过滤）
-      if (!shouldIncludeDuration(duration, includeShort)) {
-        filtered++;
-        continue;
-      }
-      final String displayName =
-          (m['displayName'] as String?) ?? (m['title'] as String? ?? '');
-      final String ext = displayName.contains('.')
-          ? displayName.split('.').last.toLowerCase()
-          : (path.contains('.') ? path.split('.').last.toLowerCase() : 'mp3');
-      const audioExts = {
-        'mp3',
-        'flac',
-        'wav',
-        'm4a',
-        'aac',
-        'ogg',
-        'wma',
-        'opus',
-        'aiff',
-        'mp2',
-      };
-      if (!audioExts.contains(ext)) {
-        filtered++;
-        continue;
-      }
-
-      result.add(
-        SongFile(
-          id: (m['id'] as int?) ?? 0,
-          path: path,
-          displayName: displayName,
-          title: ((m['title'] as String?) ?? '').trim(),
-          artist: ((m['artist'] as String?) ?? '<unknown>').trim(),
-          album: ((m['album'] as String?) ?? '').trim(),
-          durationMs: duration,
-          sizeBytes: (m['size'] as int?) ?? 0,
-          extension: ext,
-          // MediaStore 的 bitrate 单位是 bps，转 kbps；取不到则为 0，
-          // SongFile 会回退到按大小/时长估算
-          realBitrateKbps: ((m['bitrate'] as int?) ?? 0) ~/ 1000,
-          dateModified: (m['dateModified'] as int?) ?? 0,
-        ),
-      );
-    }
-    // 扫描范围过滤：全部目录 或 仅扫描勾选的目录（前缀匹配）。
-    // 文件系统直扫已按目录过滤，这里是 MediaStore 回退路径的保障。
-    var songs = result;
-    if (!SettingsService.scanAllDirsNotifier.value) {
-      final dirs = SettingsService.scanDirsNotifier.value;
-      songs = result
-          .where((s) => dirs.any((d) => s.path.startsWith(d)))
-          .toList();
-      filtered += result.length - songs.length;
+    final parsed = parseNativeSongs(
+      raw,
+      cachedSongs: cachedSongs,
+      includeShort: includeShort,
+    );
+    failedFiles += parsed.failed;
+    var filtered = parsed.filtered;
+    var songs = parsed.songs;
+    // 扫描范围过滤：全部目录 或 仅扫描勾选的目录（路径段
+    // 边界匹配，M16）。文件系统直扫已按目录过滤，这里是
+    // MediaStore 回退路径的保障。用扫描开始时的设置快照。
+    final allDirs = scanAllDirs ?? SettingsService.scanAllDirsNotifier.value;
+    if (!allDirs) {
+      final dirs = scanDirs ?? SettingsService.scanDirsNotifier.value;
+      final before = songs.length;
+      songs = songs.where((s) => isPathInDirs(s.path, dirs)).toList();
+      filtered += before - songs.length;
     }
     return ScanAllResult(
       songs,

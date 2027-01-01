@@ -12,6 +12,22 @@ class PlaylistImportResult {
   int get songCount => playlists.fold(0, (sum, p) => sum + p.entries.length);
 }
 
+/// M3U8 导出结果：内容 + 实际导出数 + 跳过计数（M25：
+/// 非本地条目 M3U8 无法表达，跳过必须计数告知，不静默丢歌）。
+class PlaylistExportResult {
+  const PlaylistExportResult({
+    required this.content,
+    required this.exported,
+    required this.skippedNonLocal,
+    required this.skippedInvalidPath,
+  });
+  final String content;
+  final int exported;
+  final int skippedNonLocal;
+  final int skippedInvalidPath;
+  int get skipped => skippedNonLocal + skippedInvalidPath;
+}
+
 /// 歌单导入导出：清聆 JSON（全部歌单往返）与 M3U8（单歌单通用）。
 /// 导入时按路径、文件名、歌名+歌手依次与曲库对齐，换设备
 /// 路径变了也能找回；对不齐且文件不存在的条目跳过并计数。
@@ -27,24 +43,56 @@ class PlaylistTransferService {
         'playlists': playlists.map((p) => p.toJson()).toList(),
       });
 
+  /// 标签清洗（M25）：换行/控制字符替换为空格，避免歌单名、
+  /// 歌手、标题里的换行拆出假条目/假指令行。
+  static String sanitizeM3uLabel(String s) =>
+      s.replaceAll(RegExp(r'[\u0000-\u001F\u007F]'), ' ').trim();
+
+  /// 路径能否在 M3U8 中如实表达：含换行/控制字符或以 #
+  /// 开头（会被解析成指令行）的路径无法表达，跳过计数。
+  static bool isM3uPathRepresentable(String path) =>
+      path.isNotEmpty &&
+      !path.startsWith('#') &&
+      !RegExp(r'[\u0000-\u001F\u007F]').hasMatch(path);
+
   /// 单个歌单导出为 M3U8：EXTINF 带时长与歌手-歌名，
-  /// 路径写绝对路径，其他播放器也能认。
-  static String exportM3u8(Playlist playlist) {
+  /// 路径写绝对路径，其他播放器也能认。非本地条目与
+  /// 无法表达的路径跳过并计数。
+  static PlaylistExportResult exportM3u8Detailed(Playlist playlist) {
     final b = StringBuffer()
       ..writeln('#EXTM3U')
-      ..writeln('#PLAYLIST:${playlist.name}');
+      ..writeln('#PLAYLIST:${sanitizeM3uLabel(playlist.name)}');
+    var exported = 0;
+    var skippedNonLocal = 0;
+    var skippedInvalidPath = 0;
     for (final e in playlist.entries) {
+      if (e.isOnline) {
+        skippedNonLocal++;
+        continue;
+      }
+      if (!isM3uPathRepresentable(e.path)) {
+        skippedInvalidPath++;
+        continue;
+      }
       final seconds = (e.durationMs / 1000).round();
-      final label = [
-        if (e.artist.isNotEmpty) e.artist,
-        e.displayTitle,
-      ].join(' - ');
+      final label = sanitizeM3uLabel(
+        [if (e.artist.isNotEmpty) e.artist, e.displayTitle].join(' - '),
+      );
       b
         ..writeln('#EXTINF:$seconds,$label')
         ..writeln(e.path);
+      exported++;
     }
-    return b.toString();
+    return PlaylistExportResult(
+      content: b.toString(),
+      exported: exported,
+      skippedNonLocal: skippedNonLocal,
+      skippedInvalidPath: skippedInvalidPath,
+    );
   }
+
+  static String exportM3u8(Playlist playlist) =>
+      exportM3u8Detailed(playlist).content;
 
   static String _basename(String path) =>
       path.replaceAll('\\', '/').split('/').last;

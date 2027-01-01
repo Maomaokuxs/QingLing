@@ -23,8 +23,14 @@ class MusicFreeRuntime {
   final OnlineSourceMeta meta;
   final String _code;
   PluginIsolateRuntime? _runtime;
+  Future<PluginIsolateRuntime>? _runtimeFuture;
   Future<void> _chain = Future.value();
   bool _disposed = false;
+  int _queued = 0;
+  int _active = 0;
+  DateTime lastUsedAt = DateTime.now();
+  bool get isDisposed => _disposed;
+  bool get isBusy => _active > 0 || _queued > 0;
 
   static const callTimeout = Duration(seconds: 12);
 
@@ -32,7 +38,7 @@ class MusicFreeRuntime {
   /// 不是 MusicFree 插件（无 platform）或代码报错抛
   /// [OnlineException]，导入流程据此拒绝并提示。
   static Future<Map<String, dynamic>> probe(String code) async {
-    final runtime = await PluginIsolateRuntime.spawn();
+    final runtime = await PluginIsolateRuntime.spawn(pluginLabel: 'probe');
     try {
       await _installEnv(runtime, const {});
       final load = await runtime.evaluate(asciiEscapeJs(_loadScript(code)));
@@ -91,25 +97,44 @@ class MusicFreeRuntime {
     );
   }
 
-  Future<PluginIsolateRuntime> _ensureRuntime() async {
+  Future<PluginIsolateRuntime> _ensureRuntime() {
     final existing = _runtime;
-    if (existing != null) return existing;
-    final runtime = await PluginIsolateRuntime.spawn();
-    await _installEnv(runtime, meta.userVariableValues);
-    final load = await runtime
-        .evaluate(asciiEscapeJs(_loadScript(_code)))
-        .catchError((Object e) {
+    if (existing != null && !existing.isDead) return Future.value(existing);
+    if (existing != null) _runtime = null;
+    // 并发首调共用同一个建运行时 future，不双建泄漏；
+    // 建的过程中被 dispose 的，建完立刻销毁不复活。
+    return _runtimeFuture ??= () async {
+      try {
+        final runtime = await PluginIsolateRuntime.spawn(
+          pluginLabel: meta.platform,
+        );
+        if (_disposed) {
           runtime.dispose();
-          throw OnlineException('音源「${meta.platform}」加载超时，已终止');
-        });
-    if (load.isError) {
-      runtime.dispose();
-      throw OnlineException(
-        '音源「${meta.platform}」加载失败：${_shortError(load.result)}',
-      );
-    }
-    _runtime = runtime;
-    return runtime;
+          throw OnlineException('音源「${meta.platform}」已被移除');
+        }
+        await _installEnv(runtime, meta.userVariableValues);
+        final load = await runtime
+            .evaluate(asciiEscapeJs(_loadScript(_code)))
+            .catchError((Object e) {
+              runtime.dispose();
+              throw OnlineException('音源「${meta.platform}」加载超时，已终止');
+            });
+        if (load.isError) {
+          runtime.dispose();
+          throw OnlineException(
+            '音源「${meta.platform}」加载失败：${_shortError(load.result)}',
+          );
+        }
+        if (_disposed) {
+          runtime.dispose();
+          throw OnlineException('音源「${meta.platform}」已被移除');
+        }
+        _runtime = runtime;
+        return runtime;
+      } finally {
+        _runtimeFuture = null;
+      }
+    }();
   }
 
   /// 调用插件方法（同插件串行排队，QuickJS 单线程不并发进）。
@@ -118,12 +143,26 @@ class MusicFreeRuntime {
     if (_disposed) {
       return Future.error(OnlineException('音源「${meta.platform}」已被移除'));
     }
+    if (_queued >= 8) {
+      return Future.error(OnlineException('音源「${meta.platform}」调用排队过多，已拒绝'));
+    }
+    _queued++;
+    lastUsedAt = DateTime.now();
     final completer = Completer<Object?>();
     _chain = _chain.then((_) async {
+      _queued--;
+      if (_disposed) {
+        completer.completeError(OnlineException('音源「${meta.platform}」已被移除'));
+        return;
+      }
+      _active++;
       try {
         completer.complete(await _callNow(method, args));
       } catch (e) {
         completer.completeError(e);
+      } finally {
+        _active--;
+        lastUsedAt = DateTime.now();
       }
     });
     return completer.future;
@@ -157,6 +196,9 @@ class MusicFreeRuntime {
       _runtime?.dispose();
       _runtime = null;
       throw OnlineException('音源「${meta.platform}」响应超时');
+    } finally {
+      // OOM/isolate 死亡后引用清掉，下次调用重建。
+      if (_runtime?.isDead ?? false) _runtime = null;
     }
   }
 
@@ -167,32 +209,104 @@ class MusicFreeRuntime {
   }
 }
 
-/// 运行时池：按音源 id 缓存，删音源/改用户变量时失效重建。
+/// 运行时池：按音源 id 缓存，删音源/改用户变量时
+/// 失效重建。并发 obtain 共用同一 future 不双建；
+/// obtain 中途被失效的建完即销毁不复活；空闲
+/// 超时回收，池大小封顶淘汰最久未用且不忙的。
 class MusicFreeRuntimePool {
   final _runtimes = <String, MusicFreeRuntime>{};
+  final _pending = <String, Future<MusicFreeRuntime>>{};
+  final _generations = <String, int>{};
+  Timer? _sweepTimer;
+  static const _idleLimit = Duration(minutes: 10);
+  static const _maxRuntimes = 8;
 
-  MusicFreeRuntime? _existing(String id) => _runtimes[id];
+  void _ensureSweep() {
+    _sweepTimer ??= Timer.periodic(const Duration(minutes: 1), (_) {
+      _sweepIdle();
+      if (_runtimes.isEmpty && _pending.isEmpty) {
+        _sweepTimer?.cancel();
+        _sweepTimer = null;
+      }
+    });
+  }
+
+  void _sweepIdle() {
+    final now = DateTime.now();
+    final idle = [
+      for (final e in _runtimes.entries)
+        if (!e.value.isBusy && now.difference(e.value.lastUsedAt) > _idleLimit)
+          e.key,
+    ];
+    for (final id in idle) {
+      invalidate(id);
+    }
+  }
 
   Future<MusicFreeRuntime> obtain(
     OnlineSourceMeta meta,
     Future<String?> Function() readCode,
-  ) async {
-    final existing = _existing(meta.id);
-    if (existing != null) return existing;
-    final code = await readCode();
-    if (code == null || code.isEmpty) {
-      throw OnlineException('音源「${meta.platform}」插件文件不存在');
+  ) {
+    _ensureSweep();
+    _sweepIdle();
+    final existing = _runtimes[meta.id];
+    if (existing != null && !existing.isDisposed) {
+      existing.lastUsedAt = DateTime.now();
+      return Future.value(existing);
     }
-    final runtime = MusicFreeRuntime._(meta, code);
-    _runtimes[meta.id] = runtime;
-    return runtime;
+    final pending = _pending[meta.id];
+    if (pending != null) return pending;
+    final generation = _generations[meta.id] ?? 0;
+    late Future<MusicFreeRuntime> future;
+    future = () async {
+      try {
+        final code = await readCode();
+        if (code == null || code.isEmpty) {
+          throw OnlineException('音源「${meta.platform}」插件文件不存在');
+        }
+        final runtime = MusicFreeRuntime._(meta, code);
+        if ((_generations[meta.id] ?? 0) != generation) {
+          runtime.dispose();
+          throw OnlineException('音源「${meta.platform}」已被移除');
+        }
+        _runtimes[meta.id] = runtime;
+        _evictOverflow(keep: meta.id);
+        return runtime;
+      } finally {
+        if (identical(_pending[meta.id], future)) {
+          _pending.remove(meta.id);
+        }
+      }
+    }();
+    _pending[meta.id] = future;
+    return future;
+  }
+
+  void _evictOverflow({required String keep}) {
+    while (_runtimes.length > _maxRuntimes) {
+      String? victim;
+      DateTime? oldest;
+      for (final e in _runtimes.entries) {
+        if (e.key == keep || e.value.isBusy) continue;
+        if (oldest == null || e.value.lastUsedAt.isBefore(oldest)) {
+          oldest = e.value.lastUsedAt;
+          victim = e.key;
+        }
+      }
+      if (victim == null) return;
+      invalidate(victim);
+    }
   }
 
   void invalidate(String id) {
+    _generations[id] = (_generations[id] ?? 0) + 1;
     _runtimes.remove(id)?.dispose();
   }
 
   void invalidateAll() {
+    for (final id in {..._runtimes.keys, ..._pending.keys}) {
+      _generations[id] = (_generations[id] ?? 0) + 1;
+    }
     for (final r in _runtimes.values) {
       r.dispose();
     }

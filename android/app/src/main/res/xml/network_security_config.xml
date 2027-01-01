@@ -1,17 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  明文 HTTP 放行兜底（仅媒体直链场景）：
-  用户导入的音源解析出的播放/封面直链有些只有 http，
-  targetSdk 36 默认禁明文会让播放器直接 Source error。
-  解析层已优先把直链升级 https，这里只兜底实在只有
-  http 的 CDN。插件自身的网络请求仍走宿主校验
-  （域名/协议检查在插件宿主层），不因本配置放宽。
+  明文 HTTP 策略：
+  - 已知敏感域名（更新检查/下载/镜像）一律禁明文，纵深防御：
+    更新通道代码层已只允许 https，这里再按域名钉死，
+    任何其它路径想对这些域名发 http 都会被系统拦下。
+  - base 仍放行明文，仅作媒体直链兜底：用户导入的插件
+    解析出的播放/封面直链有些只有 http，targetSdk 36 默认
+    禁明文会让播放器直接 Source error。解析层已优先把直链
+    升级 https，这里兜底实在只有 http 的 CDN。直链域名
+    由插件运行时决定、无法预先枚举，故 base 无法按域名
+    收窄到白名单；插件自身的网络请求仍走宿主校验
+    （域名/协议检查在插件宿主层），不因本配置放宽。
   选 networkSecurityConfig 而非 usesCleartextTraffic：
-  范围等效，但配置集中可审计，将来可按域名收紧；
-  且有本配置时 usesCleartextTraffic 会被系统忽略，
-  两处都写只会误导。
+  范围等效，但配置集中可审计；且有本配置时
+  usesCleartextTraffic 会被系统忽略，两处都写只会误导。
 -->
 <network-security-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">gitee.com</domain>
+    </domain-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
