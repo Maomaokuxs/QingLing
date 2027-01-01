@@ -563,4 +563,10 @@ void main() {
       contains('曲库为空'),
     );
   });
+
+  test('#15 歌单管理页有入口', () {
+    final src = File('lib/screens/prism_shell.dart').readAsStringSync();
+    expect(src, contains('PlaylistsScreen(coordinator:'));
+    expect(src, contains('歌单管理'));
+  });
 }

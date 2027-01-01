@@ -38,6 +38,7 @@ import 'home_screen.dart';
 import 'online_screen.dart';
 import 'lrc_dedup_screen.dart';
 import 'pending_fix_screen.dart';
+import 'playlists_screen.dart';
 import 'settings_screen.dart';
 import 'trash_screen.dart';
 
@@ -934,6 +935,7 @@ class PlaylistDrawerLayer extends StatefulWidget {
     required this.onSelectPlaylist,
     required this.onSelectOnline,
     required this.onCreatePlaylist,
+    this.onManagePlaylists,
     this.onOpenChanged,
   });
 
@@ -948,6 +950,10 @@ class PlaylistDrawerLayer extends StatefulWidget {
   final ValueChanged<String?> onSelectPlaylist;
   final VoidCallback onSelectOnline;
   final VoidCallback onCreatePlaylist;
+
+  /// 歌单管理页入口（#15）：失效条目清理/重命名/删除
+  /// 在管理页，边栏给入口不再无路可达。
+  final VoidCallback? onManagePlaylists;
 
   /// 边栏可见性变化（系统返回先收边栏的页面据此拦截）。
   final ValueChanged<bool>? onOpenChanged;
@@ -1250,6 +1256,15 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
                   onTap: widget.onCreatePlaylist,
                   icon: _DrawerGlyph(t: t, kind: 'add'),
                 ),
+                if (widget.onManagePlaylists != null)
+                  item(
+                    name: '歌单管理',
+                    candidates: const [],
+                    coverKey: 'manage',
+                    selected: false,
+                    onTap: widget.onManagePlaylists!,
+                    icon: _DrawerGlyph(t: t, kind: 'playlist'),
+                  ),
                 SizedBox(height: widget.bottomInset),
               ],
             ),
@@ -2095,6 +2110,15 @@ class _LibraryPageState extends State<_LibraryPage>
     OnlineService.saveLastPageOnline(false);
     _setDrawer(false);
     if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  void _openPlaylistManager() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlaylistsScreen(coordinator: widget.coordinator),
+      ),
+    );
   }
 
   Future<void> _createPlaylist() async {
@@ -3592,6 +3616,7 @@ class _LibraryPageState extends State<_LibraryPage>
             onSelectPlaylist: _selectPlaylist,
             onSelectOnline: _openOnline,
             onCreatePlaylist: _createPlaylist,
+            onManagePlaylists: _openPlaylistManager,
             onOpenChanged: (open) {
               if (_drawerOpen != open && mounted) {
                 setState(() => _drawerOpen = open);
