@@ -63,20 +63,21 @@ class IgnoreService {
 
   static bool isIgnored(String key) => ignored.value.contains(key);
 
-  static Future<void> ignore(String key, {String? label}) async {
+  static Future<bool> ignore(String key, {String? label}) async {
     final cleanLabel = label?.trim();
     if (ignored.value.contains(key) &&
         (cleanLabel == null ||
             cleanLabel.isEmpty ||
             labels.value[key] == cleanLabel)) {
-      return;
+      return true;
     }
     final prevI = ignored.value; final prevL = labels.value;
     ignored.value = {...ignored.value, key};
     if (cleanLabel != null && cleanLabel.isNotEmpty) {
       labels.value = {...labels.value, key: cleanLabel};
     }
-    if (!await _save()) { ignored.value = prevI; labels.value = prevL; }
+    if (!await _save()) { ignored.value = prevI; labels.value = prevL; return false; }
+    return true;
   }
 
   static Future<void> unignore(String key) async {

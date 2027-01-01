@@ -2,7 +2,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
+import 'package:song_dedup/models/song_file.dart';
+import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/data_dir.dart';
+import 'package:song_dedup/services/scan_coordinator.dart';
+import 'package:song_dedup/services/settings_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -30,5 +35,76 @@ void main() {
     expect(DataDir.isCustom, isFalse, reason: '写失败内存必须保持旧根');
     expect(DataDir.displayPath, DataDir.defaultDisplayPath);
     expect(DataDir.rootDesc['type'], 'default');
+  });
+
+  test('#1 盖章段期间删除不被覆盖', () async {
+    final tmp = await Directory.systemTemp.createTemp('coord_r2_');
+    addTearDown(() => tmp.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => tmp.path,
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding
+          .instance
+          .defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          ),
+    );
+    SharedPreferences.setMockInitialValues({});
+    await SettingsService.load();
+    SettingsService.fingerprintEnabledNotifier.value = false;
+    SettingsService.crossLingualEnabledNotifier.value = false;
+    SettingsService.spectralEnabledNotifier.value = false;
+    SongFile mk(String path, int dur) => SongFile(
+      id: 0,
+      path: path,
+      displayName: path.split('/').last,
+      title: '夜曲',
+      artist: '周杰伦',
+      album: '',
+      durationMs: dur,
+      sizeBytes: 8000000,
+      extension: 'mp3',
+      dateModified: 100,
+    );
+    var deleted = false;
+    late ScanCoordinator c;
+    c = ScanCoordinator(
+      scanAll:
+          ({
+            bool includeShort = false,
+            scanAllDirs,
+            scanDirs,
+            cachedSongs,
+            onMediaProgress,
+          }) async => ScanAllResult([
+            mk('/a/1.mp3', 210000),
+            if (!deleted) mk('/a/2.mp3', 211000),
+            mk('/a/3.mp3', 210500),
+          ]),
+    );
+    addTearDown(c.dispose);
+    var stamped = 0;
+    c.debugOnBeforeStamp = () {
+      // 第一轮盖章前用户删歌：旧实现快照已拍、变更被清掉复活。
+      if (++stamped == 1) {
+        deleted = true;
+        c.applyDeletion({'/a/2.mp3'}, 1);
+      }
+    };
+    expect(await c.scan(), ScanOutcome.completed);
+    expect(c.allSongs.map((s) => s.path), isNot(contains('/a/2.mp3')));
+    expect(
+      c.groups.expand((g) => g.songs).map((s) => s.path),
+      isNot(contains('/a/2.mp3')),
+    );
+    // 落盘章同样不含已删：第二轮复用不复活。
+    c.debugOnBeforeStamp = null;
+    await c.scan();
+    expect(c.allSongs.map((s) => s.path), isNot(contains('/a/2.mp3')));
   });
 }
