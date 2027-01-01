@@ -939,7 +939,23 @@ class LocalDataStore implements DataStore {
   Future<List<DataEntry>> list(String sub) async {
     final out = <DataEntry>[];
     final dir = _dir(sub);
-    if (!await dir.exists()) return out;
+    // 不存在=空目录；存在但不是目录（根被文件占等）是
+    // 读取失败，抛错不装空（#14）。
+    final type = await FileSystemEntity.type(dir.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      final rootType = await FileSystemEntity.type(
+        root.path,
+        followLinks: false,
+      );
+      if (rootType != FileSystemEntityType.notFound &&
+          rootType != FileSystemEntityType.directory) {
+        throw FileSystemException('data root is not a directory', root.path);
+      }
+      return out;
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw FileSystemException('data sub is not a directory', dir.path);
+    }
     await for (final e in dir.list()) {
       if (e is File) {
         out.add(DataEntry(e.path.split('/').last, await e.length()));
