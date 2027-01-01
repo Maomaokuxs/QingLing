@@ -139,4 +139,27 @@ void main() {
     final ps = File('lib/services/online/plugin_store.dart').readAsStringSync();
     expect(ps.contains('请检查存储空间'), isFalse);
   });
+
+  test('#31/#32 脱敏五形态种子', () {
+    AppLog.info('Authorization: Bearer SECRETBEARER1');
+    AppLog.info('{"token":"SECRETJSON1","secret":"SECRETJSON2"}');
+    AppLog.info('Cookie: session=SECRETCOOKIE1; theme=SECRETCOOKIE2');
+    AppLog.info('open /data/data/com.qingling.app/files/SecretSong.flac');
+    AppLog.recordCrash('0.4.0', StateError('x' * 6000), StackTrace.current);
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    for (final w in [
+      'SECRETBEARER1',
+      'SECRETJSON1',
+      'SECRETJSON2',
+      'SECRETCOOKIE1',
+      'SECRETCOOKIE2',
+      '/data/data/',
+      'SecretSong',
+    ]) {
+      expect(text, isNot(contains(w)), reason: w);
+    }
+    final crash = AppLog.crashFile!.readAsStringSync();
+    expect(crash.length, lessThanOrEqualTo(4096 + 20));
+    expect(crash, contains('<truncated>'));
+  });
 }

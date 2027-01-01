@@ -91,13 +91,32 @@ class AppLog {
   /// 写入层统一脱敏：自由文本也过同一道。
   /// 链接只留域名，敏感键值与绝对路径不落盘。
   static String sanitize(String msg) {
-    var s = msg.replaceAllMapped(
+    var s = msg;
+    // Bearer 先跑：键值正则会先吃掉 Bearer 只留令牌（#31/#32 旧漏网）。
+    s = s.replaceAll(
+      RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
+      'Bearer <redacted>',
+    );
+    // Cookie 整段到行尾：分号分隔的后续键值不能漏。
+    s = s.replaceAllMapped(
+      RegExp(r'(cookie|set-cookie)(\s*[:=]\s*)[^\n]*', caseSensitive: false),
+      (m) => '${m.group(1)}${m.group(2)}<redacted>',
+    );
+    // JSON 形敏感键："token":"…" / 'secret': '…'。
+    s = s.replaceAllMapped(
+      RegExp(
+        r"""["'](token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key)["'](\s*:\s*)["'][^"']*["']""",
+        caseSensitive: false,
+      ),
+      (m) => '"${m.group(1)}"${m.group(2)}"<redacted>"',
+    );
+    s = s.replaceAllMapped(
       RegExp(r'https?://[^\s)\]]+'),
       (m) => Uri.tryParse(m.group(0)!)?.host ?? '<url>',
     );
     s = s.replaceAllMapped(
       RegExp(
-        r'(token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key)(\s*[:=]\s*)[^\s,;]+',
+        r'(token|sign|password|authorization|secret|auth|session|api[-_]?key)(\s*[:=]\s*)[^\s,;]+',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',
@@ -107,18 +126,11 @@ class AppLog {
       '<path>',
     );
     s = s.replaceAll(
-      RegExp(r'/(storage|sdcard|data/user|home|mnt|media|run/media)/[^\s:)\]]+'),
+      RegExp(r'/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/[^\s:)\]]+'),
       '<path>',
     );
-    // songs=[歌名@码率, …] 旧日志形态整段打码（#31/#32 旧漏网）。
     s = s.replaceAll(RegExp(r'songs=\[[^\]]*\]'), 'songs=<redacted>');
-    s = s.replaceAll(
-      RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
-      'Bearer <redacted>',
-    );
     s = s.replaceAll(RegExp(r'\b[0-9a-fA-F]{32,}\b'), '<redacted>');
-    // 歌曲名/歌手/专辑/文件名键值不落盘（#31/#32）：自由文本里
-    // title=… song:… 一类整段打码，到分隔符为止。
     s = s.replaceAllMapped(
       RegExp(
         r'(title|song|artist|album|filename|file|path|name|displaytitle|displayname|歌名|歌手|专辑|文件名|路径)(\s*[:=]\s*)[^\s,;\]]+',
@@ -126,18 +138,13 @@ class AppLog {
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',
     );
-    // 带音频/歌词扩展名的文件名（含引号内）整段打码，歌名
-    // 常以文件名形态进异常文本。
-    // 引号内整段先打码：异常文本常把歌名/文件名放引号里。
     s = s.replaceAllMapped(
       RegExp(
-        r'''["'][^"']*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)["']''',
+        r"""["'][^"']*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)["']""",
         caseSensitive: false,
       ),
       (_) => '<file>',
     );
-    // 带空格文件名整段打码：从分隔符后到扩展名为止，
-    // 只打最后一截会把歌名前半段留盘上（#31/#32 残留）。
     s = s.replaceAll(
       RegExp(
         r'[^\s:;,=]+(?: [^\s:;,=]+)*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)\b',
@@ -191,14 +198,16 @@ class AppLog {
     final f = crashFile;
     if (f == null) return;
     try {
-      f.writeAsStringSync(
-        '清聆崩溃记录\n'
-        '版本：$version\n'
-        '时间：${DateTime.now().toIso8601String()}\n'
-        '错误：${sanitize('$error')}\n'
-        '堆栈：\n${sanitize('$stack')}\n',
-        flush: true,
-      );
+      var text =
+          '清聆崩溃记录\n'
+          '版本：$version\n'
+          '时间：${DateTime.now().toIso8601String()}\n'
+          '错误：${sanitize('$error')}\n'
+          '堆栈：\n${sanitize('$stack')}\n';
+      if (text.length > maxLineChars) {
+        text = '${text.substring(0, maxLineChars)}…<truncated>';
+      }
+      f.writeAsStringSync(text, flush: true);
     } catch (_) {}
   }
 
