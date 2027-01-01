@@ -321,6 +321,7 @@ class OnlineService {
     }
     // 同名替换先确认：探针已拿到新插件身份、尚未落盘，
     // 取消则旧插件原样保留、不留半成品。
+    var replaceConfirmed = false;
     if (confirmReplace != null) {
       OnlineSourceMeta? existing;
       for (final m in sources) {
@@ -328,11 +329,18 @@ class OnlineService {
           existing = m;
         }
       }
-      if (existing != null && !await confirmReplace(existing, meta)) {
-        throw PluginReplaceCancelled(existing.platform);
+      if (existing != null) {
+        if (!await confirmReplace(existing, meta)) {
+          throw PluginReplaceCancelled(existing.platform);
+        }
+        replaceConfirmed = true;
       }
     }
-    final result = await _store.save(meta, code);
+    final result = await _store.save(
+      meta,
+      code,
+      inheritFromReplaced: replaceConfirmed,
+    );
     final saved = result.saved;
     _pool.invalidate(saved.id);
     _lxPool.invalidate(saved.id);
