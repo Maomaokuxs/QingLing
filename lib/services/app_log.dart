@@ -126,7 +126,7 @@ class AppLog {
       '<path>',
     );
     s = s.replaceAll(
-      RegExp(r'/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/(?:[^\s,;)\]]+ ?)+'),
+      RegExp(r'/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/(?:[^\s,;)\].]+ )*[^\s,;)\]]*\.[a-z0-9]{1,5}(?![/\w])|/(storage|sdcard|data/user|data/data|home|mnt|media|run/media)/[^\s,;)\]]+'),
       '<path>',
     );
     s = s.replaceAll(RegExp(r'songs=\[[^\]]*\]'), 'songs=<redacted>');
