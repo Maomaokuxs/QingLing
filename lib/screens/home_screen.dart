@@ -314,24 +314,6 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  /// 清理报告文本：删除清单 + 释放空间，供系统分享。
-  String _buildDeleteReport(List<TrashRecord> records) {
-    final buf = StringBuffer();
-    final now = DateTime.now();
-    String two(int v) => v.toString().padLeft(2, '0');
-    buf.writeln('清聆 清理报告');
-    buf.writeln(
-      '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}',
-    );
-    final freed = records.fold(0, (p, e) => p + e.size);
-    buf.writeln('共删除 ${records.length} 个文件，释放 ${_fmt(freed)}');
-    buf.writeln('---');
-    for (final r in records) {
-      buf.writeln('${r.name} | ${_fmt(r.size)} | ${r.originalPath}');
-    }
-    return buf.toString();
-  }
-
   List<DuplicateGroup> get filtered {
     var list = groups.where(_matchTierFilter).toList();
     if (sortBy == 'size') {

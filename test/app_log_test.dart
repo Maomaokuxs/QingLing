@@ -119,4 +119,24 @@ void main() {
       }
     }
   });
+
+  test('#31/#32 旧漏网与scan歌名不落盘', () {
+    AppLog.info("group songs=[SecretOld@320kbps, OtherOld@128kbps]");
+    AppLog.info("name=SecretName displayName=SecretDisp 歌名=SecretCn");
+    AppLog.info("fail: 'Single Quoted Secret.mp3' content://media/external/audio/123");
+    AppLog.info("path /mnt/media_rw/1234/SecretDir/song.flac");
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    for (final w in ['SecretOld','OtherOld','SecretName','SecretDisp','SecretCn','Single Quoted','content://','SecretDir']) {
+      expect(text, isNot(contains(w)), reason: w);
+    }
+    final scan = File('lib/services/scan_coordinator.dart').readAsStringSync();
+    for (final line in scan.split('\n')) {
+      if (line.contains('[song_dedup] group')) {
+        expect(line.contains('displayName'), isFalse, reason: line);
+      }
+    }
+    expect(scan.contains('displayName@'), isFalse);
+    final ps = File('lib/services/online/plugin_store.dart').readAsStringSync();
+    expect(ps.contains('请检查存储空间'), isFalse);
+  });
 }

@@ -103,9 +103,15 @@ class AppLog {
       (m) => '${m.group(1)}${m.group(2)}<redacted>',
     );
     s = s.replaceAll(
-      RegExp(r'/(storage|sdcard|data/user|home)/[^\s:)\]]+'),
+      RegExp(r'(content|file)://[^\s:)\]]+'),
       '<path>',
     );
+    s = s.replaceAll(
+      RegExp(r'/(storage|sdcard|data/user|home|mnt|media|run/media)/[^\s:)\]]+'),
+      '<path>',
+    );
+    // songs=[歌名@码率, …] 旧日志形态整段打码（#31/#32 旧漏网）。
+    s = s.replaceAll(RegExp(r'songs=\[[^\]]*\]'), 'songs=<redacted>');
     s = s.replaceAll(
       RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
       'Bearer <redacted>',
@@ -115,7 +121,7 @@ class AppLog {
     // title=… song:… 一类整段打码，到分隔符为止。
     s = s.replaceAllMapped(
       RegExp(
-        r'(title|song|artist|album|filename|file|path)(\s*[:=]\s*)[^\s,;\]]+',
+        r'(title|song|artist|album|filename|file|path|name|displaytitle|displayname|歌名|歌手|专辑|文件名|路径)(\s*[:=]\s*)[^\s,;\]]+',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',
@@ -125,7 +131,7 @@ class AppLog {
     // 引号内整段先打码：异常文本常把歌名/文件名放引号里。
     s = s.replaceAllMapped(
       RegExp(
-        r'"[^"]*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)"',
+        r'''["'][^"']*\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)["']''',
         caseSensitive: false,
       ),
       (_) => '<file>',

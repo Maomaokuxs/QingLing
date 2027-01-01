@@ -798,7 +798,8 @@ class ScanCoordinator extends ChangeNotifier {
       for (final grp in g.take(5)) {
         AppLog.info(
           '[song_dedup] group reason=${grp.reason} '
-          'songs=${grp.songs.map((s) => '${s.displayName}@${s.bitrateKbps}kbps').toList()}',
+          'songs=${grp.songs.length} '
+          'bitrates=${grp.songs.map((s) => s.bitrateKbps).toList()}',
         );
       }
       return mode == ScanMode.reuse && !hasMutations

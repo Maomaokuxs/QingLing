@@ -202,7 +202,7 @@ class PluginStore {
       return true;
     } catch (e) {
       AppLog.error('plugin store save failed', e);
-      saveIssue.value = '插件索引保存失败，刚才的变更已撤销，请检查存储空间后重试。';
+      saveIssue.value = '插件索引保存失败，刚才的变更已撤销，请重试。';
       try {
         await tmp?.delete();
       } catch (_) {}
@@ -304,7 +304,7 @@ class PluginStore {
           await backupFile.rename(finalFile.path);
         } catch (_) {}
       }
-      throw const OnlineException('插件保存失败：文件写不进去，请检查存储空间后重试');
+      throw const OnlineException('插件保存失败：文件写不进去，请重试');
     }
     // 保留条目里同名/同 id 的被这次导入取代，清掉。
     final preservedBefore = _preservedRaw;
@@ -335,7 +335,7 @@ class PluginStore {
           await backupFile.rename(finalFile.path);
         } catch (_) {}
       }
-      throw const OnlineException('插件保存失败：索引写不进去，请检查存储空间后重试');
+      throw const OnlineException('插件保存失败：索引写不进去，请重试');
     }
     if (backupFile != null) {
       try {
