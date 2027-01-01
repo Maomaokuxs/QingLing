@@ -78,11 +78,14 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     coordinator.addListener(_onCoordinatorChanged);
-    coordinator.onScanError = (e) {
-      if (!mounted) return;
-      qSnack(context, '扫描失败: ${errorDisplayText(e)}');
-    };
+    // 共享协调器的错误回调只由外壳挂：本页是二级页，卸载后
+    // 回调若还指向本页，后续扫描失败会被静默吞掉。自建协调器
+    // （旧入口、无外壳）才由本页挂。
     if (widget.coordinator == null) {
+      coordinator.onScanError = (e) {
+        if (!mounted) return;
+        qSnack(context, '扫描失败: ${errorDisplayText(e)}');
+      };
       coordinator.loadCachedSongs();
       coordinator.maybeAutoScan();
       _maybeCheckUpdateOnStartup();

@@ -232,6 +232,7 @@ class _PrismShellState extends State<PrismShell>
   @override
   void dispose() {
     coordinator.removeListener(_changed);
+    coordinator.onScanError = null;
     _launch.dispose();
     _pageController.dispose();
     coordinator.dispose();
