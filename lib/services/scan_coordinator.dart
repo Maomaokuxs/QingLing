@@ -787,7 +787,9 @@ class ScanCoordinator extends ChangeNotifier {
           }
           stageMs['cacheSaveMs'] = sw.elapsedMilliseconds;
           if (_cancelRequested) {
-            await ScanCache.restoreRaw(stampSnapshot);
+            if (!await ScanCache.restoreRaw(stampSnapshot)) {
+              return _finishCancelRollbackFailed(prevStatus);
+            }
             return _finishCancelled(prevStatus);
           }
         }
@@ -818,7 +820,9 @@ class ScanCoordinator extends ChangeNotifier {
           );
           historyRecorded = true;
           if (_cancelRequested) {
-            await ScanCache.restoreRaw(stampSnapshot);
+            if (!await ScanCache.restoreRaw(stampSnapshot)) {
+              return _finishCancelRollbackFailed(prevStatus);
+            }
             return _finishCancelled(prevStatus);
           }
           // 历史记录期间又来变更：再合并一轮（不重复记历史）。
@@ -882,6 +886,18 @@ class ScanCoordinator extends ChangeNotifier {
         unawaited(scan());
       }
     }
+  }
+
+  /// 取消后旧章回滚失败（#10）：新章可能已落盘，不能报
+  /// 「取消成功」；如实报失败并标记待重扫，下轮全量校正。
+  ScanOutcome _finishCancelRollbackFailed(String prevStatus) {
+    needsRescan = true;
+    const error = ServiceError(ServiceErrorCode.scanIncomplete);
+    lastScanError = error;
+    status = prevStatus;
+    AppLog.error('[song_dedup] scan cancel rollback failed, needs rescan');
+    onScanError?.call(error);
+    return ScanOutcome.failed;
   }
 
   ScanOutcome _finishCancelled(String prevStatus) {

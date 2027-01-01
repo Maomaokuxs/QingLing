@@ -86,7 +86,11 @@ class ScanCache {
 
   /// 回滚盖章：恢复旧缓存内容；旧内容为 null 时删缓存文件。
   /// 原子写（临时文件+改名），失败返回 false。
+  /// 测试注入回滚成败；生产保持 null。
+  static bool? testRestoreSucceeds;
+
   static Future<bool> restoreRaw(String? raw) async {
+    if (testRestoreSucceeds != null) return testRestoreSucceeds!;
     try {
       final dir = await CacheService.cacheDir();
       final f = File('${dir.path}/$_fileName');

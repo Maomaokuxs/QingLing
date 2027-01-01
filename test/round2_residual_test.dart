@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/data_dir.dart';
+import 'package:song_dedup/services/scan_cache.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/services/settings_service.dart';
 
@@ -162,5 +163,44 @@ void main() {
     while (c.scanning) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
+  });
+
+  test('#10 取消回滚失败不报取消成功', () async {
+    final tmp = await Directory.systemTemp.createTemp('coord_r2c_');
+    addTearDown(() => tmp.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => tmp.path,
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding
+          .instance
+          .defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          ),
+    );
+    SharedPreferences.setMockInitialValues({});
+    await SettingsService.load();
+    SettingsService.fingerprintEnabledNotifier.value = false;
+    final c = ScanCoordinator(
+      scanAll:
+          ({
+            bool includeShort = false,
+            scanAllDirs,
+            scanDirs,
+            cachedSongs,
+            onMediaProgress,
+          }) async => ScanAllResult(const []),
+    );
+    addTearDown(c.dispose);
+    ScanCache.testRestoreSucceeds = false;
+    addTearDown(() => ScanCache.testRestoreSucceeds = null);
+    c.debugOnBeforeStamp = c.cancelScan;
+    expect(await c.scan(), ScanOutcome.failed);
+    expect(c.needsRescan, isTrue);
+    expect(c.lastScanError, isNotNull);
   });
 }
