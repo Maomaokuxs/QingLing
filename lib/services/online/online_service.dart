@@ -990,6 +990,7 @@ class OnlineService {
         song.onlineUrl = up.url;
         song.onlineUrlUpgraded = true;
       }
+      await PluginHost.precheckDirectHost(Uri.parse(song.onlineUrl!));
       PluginHost.logDirectUrl('media-cache', song.onlineUrl!);
       return (
         url: song.onlineUrl!,
@@ -1014,6 +1015,7 @@ class OnlineService {
     );
     final lxUrl = lx.url;
     if (lxUrl != null) {
+      await PluginHost.precheckDirectHost(Uri.parse(lxUrl));
       if (writeCache) {
         song.onlineUrl = lxUrl;
         song.onlineHeaders = null;
@@ -1106,6 +1108,7 @@ class OnlineService {
       };
       if (headers.isEmpty) headers = null;
     }
+    await PluginHost.precheckDirectHost(Uri.parse(url));
     AppLog.info('online resolve via musicfree source=${song.sourceName ?? ''}');
     PluginHost.logDirectUrl('media', url);
     if (writeCache) {
@@ -1393,11 +1396,18 @@ class OnlineService {
     Map<String, String>? headers,
     String kind, {
     bool allowLoopbackForTest = false,
+    Duration timeout = const Duration(seconds: 60),
   }) async {
+    // 直链严管（#21）：每一跳过字面校验 + DNS 预检/固定连接
+    // （fake-IP 窄口径保留），跨域重定向剥凭证头，总时限封顶。
+    final deadline = DateTime.now().add(timeout);
     var current = uri;
+    var currentHeaders = headers;
     for (var hop = 0; ; hop++) {
-      // 测试放行只窄到回环地址：其余私网与非法地址
-      // 照常拦截，重定向每一跳都重查。
+      final remain = deadline.difference(DateTime.now());
+      if (remain <= Duration.zero) {
+        throw const OnlineException('直链请求超时');
+      }
       final loopbackOk =
           allowLoopbackForTest &&
           (current.scheme == 'http' || current.scheme == 'https') &&
@@ -1408,10 +1418,15 @@ class OnlineService {
         throw const OnlineException('链接不正确或指向本地网络，已拦截');
       }
       PluginHost.logDirectUrl(kind, current.toString());
-      final req = await client.getUrl(current);
+      final hopClient = loopbackOk
+          ? client
+          : await PluginHost.clientForDirect(current, remain);
+      final req = await hopClient.getUrl(current).timeout(remain);
       req.followRedirects = false;
-      headers?.forEach(req.headers.set);
-      final resp = await req.close();
+      currentHeaders?.forEach(req.headers.set);
+      final resp = await req.close().timeout(
+        deadline.difference(DateTime.now()),
+      );
       final redirect = PluginHost.nextRedirect(
         method: 'GET',
         uri: current,
@@ -1420,14 +1435,24 @@ class OnlineService {
       );
       if (redirect == null) return resp;
       try {
-        await resp.drain<void>();
+        await resp.drain<void>().timeout(
+          deadline.difference(DateTime.now()),
+        );
       } catch (_) {}
       if (hop >= 5) {
         throw const OnlineException('直链重定向次数过多');
       }
+      currentHeaders = PluginHost.headersForRedirect(
+        currentHeaders,
+        current,
+        redirect.uri,
+      );
       current = redirect.uri;
     }
   }
+
+  /// 直链下载体积上限（#21）：单曲封顶 512MiB，超限整份拒绝。
+  static const maxDirectDownloadBytes = 512 * 1024 * 1024;
 
   static Future<int> fetchToFile(
     Uri uri,
@@ -1437,25 +1462,42 @@ class OnlineService {
     // 仅测试夹具用：本地回环服务器模拟下载，生产调用不传、
     // 直链校验照常拦截私网地址。
     bool allowLoopbackForTest = false,
+    int maxBytes = maxDirectDownloadBytes,
+    Duration timeout = const Duration(minutes: 10),
   }) async {
     final client = HttpClient();
     try {
+      final deadline = DateTime.now().add(timeout);
       final resp = await _openDirect(
         client,
         uri,
         headers,
         'download',
         allowLoopbackForTest: allowLoopbackForTest,
+        timeout: timeout,
       );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw OnlineException('下载失败（HTTP ${resp.statusCode}）');
       }
       final total = resp.contentLength;
+      if (total > maxBytes) {
+        throw const OnlineException('下载失败（文件过大）');
+      }
       var received = 0;
       final sink = file.openWrite();
       try {
-        await for (final chunk in resp) {
+        // 空闲超时 60 秒 + 总时限 + 体积上限（#21）：慢滴流
+        // 与无限流都拖不住、撑不爆。
+        await for (final chunk in resp.timeout(
+          const Duration(seconds: 60),
+        )) {
+          if (DateTime.now().isAfter(deadline)) {
+            throw const OnlineException('下载超时');
+          }
           received += chunk.length;
+          if (received > maxBytes) {
+            throw const OnlineException('下载失败（文件过大）');
+          }
           sink.add(chunk);
           onProgress?.call(received, total);
         }

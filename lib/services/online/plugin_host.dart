@@ -204,6 +204,53 @@ class PluginHost {
     return url;
   }
 
+  /// 直链连接（#21）：与宿主代发同规——域名先解析预检
+  /// （任一私网整组拒绝，fake-IP 全段窄口径放行走系统连接），
+  /// 再用只连已校验地址的固定池，堵 DNS 重绑定到内网。
+  static Future<HttpClient> clientForDirect(Uri uri, Duration remain) =>
+      _clientFor(uri, remain);
+
+  /// 直链域名 DNS 预检（#21，播放解析用）：播放器直连前
+  /// 先解析，解析出私网整组拒绝；fake-IP 全段窄口径放行
+  /// （TUN 映射形态，混真私网/CGNAT 仍拦，字面量已在
+  /// [validateDirectUrl] 拦截）。解析失败 fail-closed。
+  static Future<void> precheckDirectHost(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (InternetAddress.tryParse(uri.host) != null) return;
+    final List<InternetAddress> addrs;
+    try {
+      addrs = await InternetAddress.lookup(uri.host).timeout(timeout);
+    } catch (e) {
+      AppLog.warn('online direct dns failed host=${uri.host}', e);
+      throw const OnlineException('播放地址解析失败，请稍后再试');
+    }
+    if (!addressesAllPublic(addrs) && !addressesAllFakeIp(addrs)) {
+      AppLog.warn('online direct dns blocked host=${uri.host}');
+      throw const OnlineException('链接不正确或指向本地网络，已拦截');
+    }
+  }
+
+  /// 重定向带头规则（#21，纯逻辑可测）：跨主机/跨端口或
+  /// https 降级 http 时剥凭证头与 Referer，同源原样带。
+  static Map<String, String> headersForRedirect(
+    Map<String, String>? headers,
+    Uri from,
+    Uri to,
+  ) {
+    if (headers == null) return const {};
+    final crossOrigin = from.host != to.host || from.port != to.port;
+    final downgrade = from.scheme == 'https' && to.scheme == 'http';
+    if (!crossOrigin && !downgrade) return headers;
+    return {
+      for (final e in headers.entries)
+        if (!_credentialHeaders.contains(e.key.toLowerCase()) &&
+            !(crossOrigin && e.key.toLowerCase() == 'referer'))
+          e.key: e.value,
+    };
+  }
+
   /// 直链域名记录：只记 host 与用途，不记路径/参数/签名。
   static void logDirectUrl(String kind, String url) {
     final host = Uri.tryParse(url)?.host ?? '';

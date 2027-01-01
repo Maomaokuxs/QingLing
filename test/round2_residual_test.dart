@@ -9,6 +9,9 @@ import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/backup_service.dart';
 import 'package:song_dedup/services/data_dir.dart';
 import 'package:song_dedup/services/export_list_service.dart';
+import 'package:song_dedup/services/online/online_models.dart';
+import 'package:song_dedup/services/online/online_service.dart';
+import 'package:song_dedup/services/online/plugin_host.dart';
 import 'package:song_dedup/services/scan_cache.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/services/settings_service.dart';
@@ -229,5 +232,77 @@ void main() {
     ).readAsStringSync();
     expect(settings, contains('droppedRecords'));
     expect(settings, contains('条损坏记录已跳过'));
+  });
+
+  test('#21 跨域重定向剥凭证头同源保留', () {
+    final headers = {
+      'Authorization': 'Bearer x',
+      'Cookie': 's=1',
+      'Referer': 'https://a.example/p?sig=1',
+      'User-Agent': 'ua',
+    };
+    final cross = PluginHost.headersForRedirect(
+      headers,
+      Uri.parse('https://a.example/x'),
+      Uri.parse('https://b.example/y'),
+    );
+    expect(cross.keys, ['User-Agent']);
+    final same = PluginHost.headersForRedirect(
+      headers,
+      Uri.parse('https://a.example/x'),
+      Uri.parse('https://a.example/y'),
+    );
+    expect(same.length, 4);
+    final downgrade = PluginHost.headersForRedirect(
+      headers,
+      Uri.parse('https://a.example/x'),
+      Uri.parse('http://a.example/y'),
+    );
+    expect(downgrade.containsKey('Authorization'), isFalse);
+    expect(downgrade.containsKey('Cookie'), isFalse);
+  });
+
+  test('#21 直链下载体积超限整份拒绝', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) {
+      req.response.contentLength = 100000;
+      req.response.add(List<int>.filled(100000, 7));
+      req.response.close();
+    });
+    final dir = await Directory.systemTemp.createTemp('dl_r2_');
+    addTearDown(() => dir.delete(recursive: true));
+    await expectLater(
+      OnlineService.fetchToFile(
+        Uri.parse('http://127.0.0.1:${server.port}/a.mp3'),
+        null,
+        File('${dir.path}/a.mp3'),
+        allowLoopbackForTest: true,
+        maxBytes: 1024,
+      ),
+      throwsA(isA<OnlineException>()),
+    );
+  });
+
+  test('#21 DNS预检字面私网与fake-IP口径', () async {
+    // 字面量私网在 validateDirectUrl 拦截；fake-IP 全段放行、
+    // 混私网拦截（addressesAllFakeIp 窄口径钉住）。
+    expect(PluginHost.validateDirectUrl('http://192.168.1.1/a.mp3'), isNull);
+    expect(PluginHost.validateDirectUrl('http://198.18.0.5/a.mp3'), isNull);
+    expect(
+      PluginHost.addressesAllFakeIp([InternetAddress('198.18.0.5')]),
+      isTrue,
+    );
+    expect(
+      PluginHost.addressesAllFakeIp([
+        InternetAddress('198.18.0.5'),
+        InternetAddress('192.168.1.1'),
+      ]),
+      isFalse,
+    );
+    expect(
+      PluginHost.addressesAllFakeIp([InternetAddress('100.64.0.5')]),
+      isFalse,
+    );
   });
 }
