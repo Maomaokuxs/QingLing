@@ -329,6 +329,16 @@ class _PrismShellState extends State<PrismShell>
                         child: _OrganizePage(
                           coordinator: coordinator,
                           onStartOrganize: () => _scanThenDecision(),
+                          // 已有结果直接开，不重扫：取消/失败后
+                          // 也能看现成结果。
+                          onOpenDuplicates: () => _pushDecision(),
+                          onOpenFakeLossless: () => _push(
+                            context,
+                            PendingFixScreen(
+                              coordinator: coordinator,
+                              initialKind: PendingFixKind.fakeLossless,
+                            ),
+                          ),
                         ),
                       ),
                       _KeepAlivePage(
@@ -4039,11 +4049,19 @@ class _OrganizePage extends StatelessWidget {
   const _OrganizePage({
     required this.coordinator,
     required this.onStartOrganize,
+    required this.onOpenDuplicates,
+    required this.onOpenFakeLossless,
   });
   final ScanCoordinator coordinator;
 
   /// 开始整理：直接扫描，扫完自动进重复歌曲二级页。
   final VoidCallback onStartOrganize;
+
+  /// 重复行：直接开现有结果，不重扫。
+  final VoidCallback onOpenDuplicates;
+
+  /// 假无损行：跳待完善页的假无损组，不进重复页。
+  final VoidCallback onOpenFakeLossless;
 
   @override
   Widget build(BuildContext context) {
@@ -4293,7 +4311,7 @@ class _OrganizePage extends StatelessWidget {
                         title: '重复歌曲',
                         subtitle: '${coordinator.groups.length} 组 · 宁可漏过，不可错选',
                         trailing: const QChevron(),
-                        onTap: coordinator.scanning ? null : onStartOrganize,
+                        onTap: coordinator.scanning ? null : onOpenDuplicates,
                       ),
                     if (fakeCount > 0)
                       QRow(
@@ -4304,7 +4322,7 @@ class _OrganizePage extends StatelessWidget {
                         title: '假无损检测',
                         subtitle: '$fakeCount 首疑似转制 FLAC',
                         trailing: const QChevron(),
-                        onTap: coordinator.scanning ? null : onStartOrganize,
+                        onTap: coordinator.scanning ? null : onOpenFakeLossless,
                       ),
                     if (!pending.isEmpty || pending.uncheckedCount > 0)
                       QRow(
