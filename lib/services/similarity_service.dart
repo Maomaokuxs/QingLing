@@ -42,6 +42,17 @@ class _SimKey {
 }
 
 class SimilarityService {
+  /// 本轮重复分析失败/尝试计数（#20）：哈希/chroma/频谱
+  /// 任一分析失败都计数，扫描完整性据此判定是否盖章，
+  /// 部分失败不冒充完整分析。
+  static int lastAnalysisFailures = 0;
+  static int lastAnalysisTargets = 0;
+
+  /// 分析完整性阈值（纯函数）：失败 >5 或 >尝试数 1%
+  /// 视为不完整（与扫描文件失败阈值同口径）。
+  static bool analysisIncomplete(int failures, int targets) =>
+      failures > 5 || (targets > 0 && failures > targets * 0.01);
+
   /// 分组逻辑版本号：改动任何分组/细分/兼容判定逻辑时必须 +1。
   /// ScanCache 靠它判断缓存是否过期——版本对不上就丢弃缓存、全量重扫，
   /// 否则一次错分组会靠增量扫描永远复用下去（一次错、次次错）。
@@ -102,6 +113,8 @@ class SimilarityService {
     // 取消检查点：指纹层批次间检查，取消即停算（结果由调用方丢弃）。
     bool Function()? isCancelled,
   }) async {
+    lastAnalysisFailures = 0;
+    lastAnalysisTargets = 0;
     if (all.isEmpty) return [];
     // Tier 1~3：同步 CPU 密集计算（O(n²) 字符串比对），在后台 isolate
     // 执行，避免大曲库卡住 UI 线程导致界面冻结/ANR。
@@ -231,10 +244,13 @@ class SimilarityService {
       if (isCancelled?.call() ?? false) break;
       var r = cache.lookup(s.path, s.dateModified, s.sizeBytes);
       if (r == null) {
+        lastAnalysisTargets++;
         r = await SpectralAnalysisService.analyze(s.id, s.path);
         if (r != null) {
           cache.store(s.path, s.dateModified, s.sizeBytes, r);
           changed = true;
+        } else {
+          lastAnalysisFailures++;
         }
       }
       if (r != null) s.spectral = r;
@@ -518,7 +534,10 @@ class SimilarityService {
     // 之后不再接收与它不兼容的已知歌（团判定保证）。
     bool unknownArtist(SongFile s) {
       final n = _normText(s.artist);
-      return n.isEmpty || n == 'unknown' || n == 'unknownartist' || n.length < 2;
+      return n.isEmpty ||
+          n == 'unknown' ||
+          n == 'unknownartist' ||
+          n.length < 2;
     }
 
     final ordered = [
@@ -674,9 +693,7 @@ class SimilarityService {
         if (sb.durationMs > limit) break;
         if (grouped.contains(sb.path)) continue;
         // 入组两两复验（M6）：与组内每个成员都相似才入组。
-        if (cur.every(
-          (m) => _isSimilarKey(kOf(m), kOf(sb), titleThreshold),
-        )) {
+        if (cur.every((m) => _isSimilarKey(kOf(m), kOf(sb), titleThreshold))) {
           cur.add(sb);
         }
       }
@@ -902,7 +919,11 @@ class SimilarityService {
           slice.map((s) => pool.hashFileQuick(s.path, s.extension)),
         );
         for (var j = 0; j < slice.length; j++) {
-          if (fps[j].isEmpty) continue;
+          lastAnalysisTargets++;
+          if (fps[j].isEmpty) {
+            lastAnalysisFailures++;
+            continue;
+          }
           quickOf[slice[j]] = fps[j];
           cache.storeQuick(
             slice[j].path,
@@ -934,6 +955,8 @@ class SimilarityService {
           slice.map((s) => pool.hashFile(s.path, s.sizeBytes, s.extension)),
         );
         for (var j = 0; j < slice.length; j++) {
+          lastAnalysisTargets++;
+          if (fps[j].isEmpty) lastAnalysisFailures++;
           slice[j].fingerprint = fps[j];
           if (fps[j].isNotEmpty) {
             cache.storeCoarse(
@@ -979,6 +1002,8 @@ class SimilarityService {
           slice.map((s) => pool.hashFileFull(s.path, s.extension)),
         );
         for (var j = 0; j < slice.length; j++) {
+          lastAnalysisTargets++;
+          if (fps[j].isEmpty) lastAnalysisFailures++;
           slice[j].fullFingerprint = fps[j];
           if (fps[j].isNotEmpty) {
             cache.storeFull(
@@ -1718,10 +1743,13 @@ class SimilarityService {
         AppLog.warn('similarity_service error', e);
         fp = null;
       }
+      lastAnalysisTargets++;
       if (fp != null) {
         cache.store(s.path, s.dateModified, s.sizeBytes, fp);
         dirty = true;
         fps[s.path] = fp;
+      } else {
+        lastAnalysisFailures++;
       }
       done++;
       onProgress?.call(done, targets.length);

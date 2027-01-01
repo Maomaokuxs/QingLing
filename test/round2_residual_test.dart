@@ -19,6 +19,7 @@ import 'package:song_dedup/models/duplicate_group.dart';
 import 'package:song_dedup/services/cache_service.dart';
 import 'package:song_dedup/services/scan_cache.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
+import 'package:song_dedup/services/similarity_service.dart';
 import 'package:song_dedup/services/settings_service.dart';
 
 void main() {
@@ -464,5 +465,17 @@ void main() {
     final ui = File('lib/screens/online_screen.dart').readAsStringSync();
     expect(ui, contains('部分平台搜索失败'));
     expect(ui, contains('_searchPartials'));
+  });
+
+  test('#20 分析失败超阈值判不完整', () {
+    expect(SimilarityService.analysisIncomplete(0, 100), isFalse);
+    expect(SimilarityService.analysisIncomplete(1, 100), isFalse);
+    expect(SimilarityService.analysisIncomplete(2, 100), isTrue);
+    expect(SimilarityService.analysisIncomplete(6, 10000), isTrue);
+    final src = File(
+      'lib/services/scan_coordinator.dart',
+    ).readAsStringSync();
+    expect(src, contains('analysisIncomplete'));
+    expect(src, contains('部分分析失败，待重扫'));
   });
 }

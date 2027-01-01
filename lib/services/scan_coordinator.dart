@@ -702,6 +702,21 @@ class ScanCoordinator extends ChangeNotifier {
       // 期间新到的变更不能被 finally 清掉：保存后比对变更集，
       // 变了就再合并再盖章（最多三轮），仍在变则结果照常合并
       // 最后一轮并标记待重扫，绝不整轮覆盖期间变更。
+      // 重复分析完整性（#20）：部分分析失败超阈值时结果
+      // 照常展示但不盖完整章、标记待重扫。
+      final analysisIncomplete =
+          mode != ScanMode.reuse &&
+          SimilarityService.analysisIncomplete(
+            SimilarityService.lastAnalysisFailures,
+            SimilarityService.lastAnalysisTargets,
+          );
+      if (analysisIncomplete) {
+        AppLog.error(
+          '[song_dedup] analysis incomplete: '
+          'failures=${SimilarityService.lastAnalysisFailures}/'
+          '${SimilarityService.lastAnalysisTargets}',
+        );
+      }
       var g = <DuplicateGroup>[];
       var newSelections = <String, Set<String>>{};
       var hasMutations = false;
@@ -768,7 +783,7 @@ class ScanCoordinator extends ChangeNotifier {
             deletedDuring.isNotEmpty ||
             ignoredDuring.isNotEmpty ||
             overrides.isNotEmpty;
-        if (mode != ScanMode.reuse || hasMutations) {
+        if (!analysisIncomplete && (mode != ScanMode.reuse || hasMutations)) {
           if (!stampSnapshotTaken) {
             stampSnapshot = await ScanCache.readRaw();
             stampSnapshotTaken = true;
@@ -806,7 +821,9 @@ class ScanCoordinator extends ChangeNotifier {
             );
         mutationsSettled = !changedSinceSnapshot;
         if (changedSinceSnapshot && attempt < 2) continue;
-        if ((mode != ScanMode.reuse || hasMutations) && !historyRecorded) {
+        if (!analysisIncomplete &&
+            (mode != ScanMode.reuse || hasMutations) &&
+            !historyRecorded) {
           stageMs['totalMs'] = totalSw.elapsedMilliseconds;
           await ScanHistoryService.record(
             groups: g,
@@ -850,6 +867,7 @@ class ScanCoordinator extends ChangeNotifier {
       // 扫描中改过设置：本轮按快照完成，标记待重扫（M10）。
       needsRescan = scanScopeKey() != settings.scopeKey || !mutationsSettled;
       status = g.isEmpty ? '未发现重复（共 $totalSongs 首）' : '发现 ${g.length} 组重复';
+      if (analysisIncomplete) status = '$status（部分分析失败，待重扫）';
       notifyListeners();
       unawaited(CoverArtService.prebuild(allSongs));
       ensureMediaTagsChecked();
