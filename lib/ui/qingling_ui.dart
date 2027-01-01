@@ -1239,8 +1239,8 @@ class _QSongCoverState extends State<QSongCover> {
           });
       return;
     }
-    // 同步命中优先：预建/缓存已建好时首帧就是真图（或确认无封面
-    // 直接占位），不先闪一帧占位再换真图。
+    // 内存同步命中优先：已回填时首帧就是真图（或确认无封面
+    // 直接占位）；磁盘命中走异步 load，构建期不读盘。
     final (hit, bytes) = CoverArtService.peekSync(
       widget.song.path,
       widget.song.sizeBytes,
