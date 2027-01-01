@@ -268,22 +268,37 @@ class OnlineService {
     _health.pruneTo({for (final m in sources) m.id});
   }
 
-  static Future<void> saveLastPageOnline(bool online) async {
+  static Future<bool> saveLastPageOnline(bool online) async {
+    final prev = restoreOnlinePage;
     restoreOnlinePage = online;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('last_page_online', online);
+    final ok = await prefs.setBool('last_page_online', online);
+    if (!ok) {
+      restoreOnlinePage = prev;
+      AppLog.warn('online prefs write failed last_page_online');
+    }
+    return ok;
   }
 
-  static Future<void> saveBrowseTab(int tab) async {
+  static Future<bool> saveBrowseTab(int tab) async {
+    final prev = restoreBrowseTab;
     restoreBrowseTab = tab.clamp(0, 4);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('online_browse_tab', restoreBrowseTab);
+    final ok = await prefs.setInt('online_browse_tab', restoreBrowseTab);
+    if (!ok) {
+      restoreBrowseTab = prev;
+      AppLog.warn('online prefs write failed online_browse_tab');
+    }
+    return ok;
   }
 
   static void _saveHealth() {
     SharedPreferences.getInstance()
         .then((prefs) => prefs.setString(_healthKey, _health.encode()))
-        .catchError((_) => false);
+        .then((ok) {
+          if (!ok) AppLog.warn('online prefs write failed health');
+        })
+        .catchError((_) {});
   }
 
   /// 预热已启用落雪源运行时（进在线页/导入后调用）：
@@ -624,13 +639,19 @@ class OnlineService {
     return validBrowsePlatform(prefs.getString('online_browse_platform'));
   }
 
-  static Future<void> saveBrowsePlatform(String platform) async {
+  static Future<bool> saveBrowsePlatform(String platform) async {
+    final prev = restoreBrowsePlatform;
     restoreBrowsePlatform = validBrowsePlatform(platform);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final ok = await prefs.setString(
       'online_browse_platform',
-      validBrowsePlatform(platform),
+      restoreBrowsePlatform,
     );
+    if (!ok) {
+      restoreBrowsePlatform = prev;
+      AppLog.warn('online prefs write failed online_browse_platform');
+    }
+    return ok;
   }
 
   /// 默认音质（落盘保持）：128k/320k/flac，解析失败降档。
@@ -642,10 +663,16 @@ class OnlineService {
     return validQuality(prefs.getString('online_quality'));
   }
 
-  static Future<void> saveQuality(String quality) async {
+  static Future<bool> saveQuality(String quality) async {
+    final prev = _quality;
     _quality = validQuality(quality);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('online_quality', _quality);
+    final ok = await prefs.setString('online_quality', _quality);
+    if (!ok) {
+      _quality = prev;
+      AppLog.warn('online prefs write failed online_quality');
+    }
+    return ok;
   }
 
   static String _quality = '320k';
@@ -657,10 +684,19 @@ class OnlineService {
     return validQuality(prefs.getString('online_download_quality'));
   }
 
-  static Future<void> saveDownloadQuality(String quality) async {
+  static Future<bool> saveDownloadQuality(String quality) async {
+    final prev = _downloadQuality;
     _downloadQuality = validQuality(quality);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('online_download_quality', _downloadQuality);
+    final ok = await prefs.setString(
+      'online_download_quality',
+      _downloadQuality,
+    );
+    if (!ok) {
+      _downloadQuality = prev;
+      AppLog.warn('online prefs write failed online_download_quality');
+    }
+    return ok;
   }
 
   static String _downloadQuality = '320k';

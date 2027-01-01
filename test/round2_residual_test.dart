@@ -512,4 +512,20 @@ void main() {
     expect(parsed.joined.keys, ['wy:1']);
     expect(parsed.dropped, 3);
   });
+
+  test('#9 在线 prefs 写返回值必查', () {
+    final src = File(
+      'lib/services/online/online_service.dart',
+    ).readAsStringSync();
+    for (final fn in [
+      'saveLastPageOnline',
+      'saveBrowseTab',
+      'saveBrowsePlatform',
+      'saveQuality',
+      'saveDownloadQuality',
+    ]) {
+      expect(src, contains('Future<bool> $fn'), reason: fn);
+    }
+    expect(src, contains('online prefs write failed'));
+  });
 }

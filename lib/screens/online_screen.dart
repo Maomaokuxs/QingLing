@@ -454,15 +454,26 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       query,
       ..._recentSearches.where((e) => e != query),
     ].take(10).toList();
+    final prev = _recentSearches;
     setState(() => _recentSearches = next);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_recentKey, next);
+    if (!await prefs.setStringList(_recentKey, next)) {
+      AppLog.warn('recent searches save failed');
+      if (mounted) setState(() => _recentSearches = prev);
+    }
   }
 
   Future<void> _clearRecentSearches() async {
+    final prev = _recentSearches;
     setState(() => _recentSearches = const []);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_recentKey);
+    if (!await prefs.remove(_recentKey)) {
+      AppLog.warn('recent searches clear failed');
+      if (mounted) {
+        setState(() => _recentSearches = prev);
+        qSnack(context, '清除搜索记录失败');
+      }
+    }
   }
 
   /// 搜索点歌（与曲库同逻辑）：留在搜索页，插入当前
