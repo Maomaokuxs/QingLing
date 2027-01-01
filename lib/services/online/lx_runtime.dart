@@ -9,6 +9,44 @@ import 'online_models.dart';
 import 'plugin_host.dart';
 import 'plugin_isolate.dart';
 
+/// 初始化等待闸门：等待状态绑定具体运行时身份。
+/// 运行时重建（超时销毁/OOM/退出）后是新身份，必须
+/// 重新等它初始化；旧身份的「等过了/已就绪」不能
+/// 让新运行时跳过等待。纯逻辑，可单测。
+class InitedWaitGate {
+  Object? _token;
+  bool _ready = false;
+  bool _waited = false;
+
+  bool get ready => _ready;
+
+  /// 是否需要为 [token] 发起等待。同一身份只等一次；
+  /// 换了身份自动复位并要求重新等。
+  bool begin(Object token) {
+    if (!identical(_token, token)) {
+      _token = token;
+      _ready = false;
+      _waited = false;
+    }
+    if (_ready || _waited) return false;
+    _waited = true;
+    return true;
+  }
+
+  /// 标记 [token] 初始化就绪；迟到的旧身份结果不生效。
+  void markReady(Object token) {
+    if (identical(_token, token)) _ready = true;
+  }
+
+  /// 复位：不带身份全清；带身份只清该身份（防误清新运行时）。
+  void reset([Object? token]) {
+    if (token != null && !identical(_token, token)) return;
+    _token = null;
+    _ready = false;
+    _waited = false;
+  }
+}
+
 /// 落雪（LX）源运行时：每个脚本独立 JS runtime（QuickJS），
 /// 注入 MusicFree 沙箱 shim + 落雪垫片后加载脚本，
 /// musicUrl 调用走 __ql_lx_call 桥（参数/结果全 JSON）。
@@ -17,6 +55,7 @@ import 'plugin_isolate.dart';
 /// require 白名单外抛错，碰不到文件系统与数据库。
 /// 单次调用超时 [callTimeout]，插件跑在独立 isolate，
 /// 超时硬终止该 isolate 下次重建，同步死循环堵不住应用。
+
 class LxRuntime {
   LxRuntime._(this.meta, this._code, {this.onUpdateAlert});
 
@@ -130,9 +169,7 @@ class LxRuntime {
     if (existing != null && !existing.isDead) return Future.value(existing);
     if (existing != null) {
       _runtime = null;
-      _initedReady = false;
-      _initedWaited = false;
-      _initedFuture = null;
+      _resetInited();
     }
     // 并发首调/预热共用同一建运行时 future，不双建；
     // 建的过程中被 dispose 的建完立刻销毁不复活。
@@ -167,14 +204,27 @@ class LxRuntime {
     }();
   }
 
-  bool _initedReady = false;
-  bool _initedWaited = false;
+  final _initedGate = InitedWaitGate();
   Future<void>? _initedFuture;
+  PluginIsolateRuntime? _initedFutureRuntime;
+
+  void _resetInited([PluginIsolateRuntime? runtime]) {
+    _initedGate.reset(runtime);
+    if (runtime == null || identical(_initedFutureRuntime, runtime)) {
+      _initedFuture = null;
+      _initedFutureRuntime = null;
+    }
+  }
 
   Future<void> _waitInitedOnce(PluginIsolateRuntime runtime) {
-    if (_initedReady || _initedWaited) return Future.value();
-    _initedWaited = true;
-    return _initedFuture ??= _waitInited(runtime);
+    // 同一运行时并发等待共用同一 future；重建出的新
+    // 运行时身份不同，闸门复位、真等它初始化完成。
+    if (identical(_initedFutureRuntime, runtime) && _initedFuture != null) {
+      return _initedFuture!;
+    }
+    if (!_initedGate.begin(runtime)) return Future.value();
+    _initedFutureRuntime = runtime;
+    return _initedFuture = _waitInited(runtime);
   }
 
   Future<void> _waitInited(PluginIsolateRuntime runtime) async {
@@ -190,7 +240,7 @@ class LxRuntime {
       if (!result.isError) {
         final decoded = jsonDecode(result.result);
         if (decoded is Map && decoded['inited'] != null) {
-          _initedReady = true;
+          _initedGate.markReady(runtime);
           final update = decoded['updateAlert'];
           if (update is Map) {
             // 更新提示不弹窗打扰播放：记日志并回调服务层，
@@ -207,12 +257,12 @@ class LxRuntime {
       }
     } catch (_) {
       // 初始化等待失败不阻塞：调用时 handler 不在会明确报错。
-      // 超时硬终止过的 runtime 清掉引用，下次调用重建。
-      if (runtime.isDead && identical(_runtime, runtime)) {
-        _runtime = null;
-        _initedReady = false;
-        _initedWaited = false;
-        _initedFuture = null;
+    } finally {
+      // 等待期间运行时死了（OOM/退出/被终止）：清掉引用
+      // 与等待状态，重建出的新运行时重新等初始化。
+      if (runtime.isDead) {
+        if (identical(_runtime, runtime)) _runtime = null;
+        _resetInited(runtime);
       }
     }
   }
@@ -304,16 +354,12 @@ class LxRuntime {
       AppLog.warn('lx plugin timeout platform=${meta.platform} $source');
       _runtime?.dispose();
       _runtime = null;
-      _initedReady = false;
-      _initedWaited = false;
-      _initedFuture = null;
+      _resetInited();
       throw OnlineException('落雪源「${meta.platform}」响应超时');
     } finally {
       if (_runtime?.isDead ?? false) {
         _runtime = null;
-        _initedReady = false;
-        _initedWaited = false;
-        _initedFuture = null;
+        _resetInited();
       }
     }
   }
