@@ -3092,9 +3092,10 @@ class _LibraryPageState extends State<_LibraryPage>
         children: [
           GridView.builder(
             controller: _albumScroll,
-            // 预取一屏多，封面提前解码，滑到时不现加载卡顿；
+            // 预取约一行多，封面提前解码；原 900 预取一屏多，
+            // 切标签同帧多构建十余格大封面掉帧，收至 300。
             // 不保活滑出格子，免得大封面位图堆内存。
-            scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+            scrollCacheExtent: const ScrollCacheExtent.pixels(300),
             addAutomaticKeepAlives: false,
             padding: EdgeInsets.fromLTRB(12, 0, 48, _pageBottomInset(context)),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -3161,7 +3162,7 @@ class _LibraryPageState extends State<_LibraryPage>
       children: [
         ListView.builder(
           controller: isFolder ? _folderScroll : _artistScroll,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(300),
           addAutomaticKeepAlives: false,
           padding: EdgeInsets.fromLTRB(12, 0, 48, _pageBottomInset(context)),
           itemCount: groups.length,
