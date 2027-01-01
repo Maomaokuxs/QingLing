@@ -289,6 +289,7 @@ class PlaylistService {
       }
       try {
         playlists.value = decodePlaylists(rawValue);
+        if (lastDecodeHadBad) await _quarantine(prefs, rawValue);
       } catch (e) {
         // 损坏隔离（M23）：原文存隔离键，后续保存覆盖正键
         // 也不丢损坏数据，可人工/后续版本修复。
@@ -322,6 +323,7 @@ class PlaylistService {
 
   /// 解析落盘/备份的歌单 JSON。坏条目逐条跳过不整表丢弃；
   /// 保证「我喜欢」存在且排第一、id 不重复。
+  static bool lastDecodeHadBad = false;
   static List<Playlist> decodePlaylists(String raw) {
     final decoded = jsonDecode(raw);
     final List rawList;
@@ -332,13 +334,13 @@ class PlaylistService {
     } else {
       throw const FormatException('playlists structure malformed');
     }
-    return normalizePlaylists(
-      rawList
-          .whereType<Map>()
-          .map((e) => _tryParse(Map<String, dynamic>.from(e)))
-          .whereType<Playlist>()
-          .toList(),
-    );
+    final parsed = rawList
+        .whereType<Map>()
+        .map((e) => _tryParse(Map<String, dynamic>.from(e)))
+        .whereType<Playlist>()
+        .toList();
+    lastDecodeHadBad = parsed.length != rawList.length;
+    return normalizePlaylists(parsed);
   }
 
   static Playlist? _tryParse(Map<String, dynamic> j) {
@@ -390,7 +392,13 @@ class PlaylistService {
   }
 
   /// 提交新列表：先改内存落盘，失败回滚旧列表返回 false。
-  static Future<bool> _commit(List<Playlist> next) async {
+  static Future<void> _commitChain = Future.value();
+  static Future<bool> _commit(List<Playlist> next) {
+    final run = _commitChain.then((_) => _commitInner(next));
+    _commitChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+  static Future<bool> _commitInner(List<Playlist> next) async {
     final prev = playlists.value;
     playlists.value = next;
     if (await _save()) return true;

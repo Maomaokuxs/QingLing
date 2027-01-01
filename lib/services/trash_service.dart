@@ -169,15 +169,17 @@ class TrashService {
     List<Map<String, dynamic>> records,
   ) => store.writeTextVerified(sub, _logName, encodeTrashLog(records));
 
+  static bool _pendingCorrupt = false;
   static Future<List<Map<String, dynamic>>> _readPending(
     DataStore store,
     String sub,
   ) async {
     final raw = await store.readText(sub, _pendingName);
-    if (raw == null) return [];
+    if (raw == null) { _pendingCorrupt = false; return []; }
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map && decoded['records'] is List) {
+        _pendingCorrupt = false;
         return (decoded['records'] as List)
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
@@ -186,6 +188,7 @@ class TrashService {
     } catch (e) {
       AppLog.error('trash pending corrupt', e);
     }
+    _pendingCorrupt = true;
     return [];
   }
 
@@ -194,6 +197,7 @@ class TrashService {
     String sub,
     List<Map<String, dynamic>> records,
   ) {
+    if (_pendingCorrupt) return Future.value(false);
     if (records.isEmpty) return store.delete(sub, _pendingName);
     return store.writeTextVerified(
       sub,
@@ -212,6 +216,7 @@ class TrashService {
     String sub,
   ) async {
     final pending = await _readPending(store, sub);
+    if (_pendingCorrupt) return {'__pending_corrupt__'};
     if (pending.isEmpty) return {};
     final log = await _readLogStrict(store, sub);
     if (log == null) {
@@ -578,6 +583,10 @@ class TrashService {
         try {
           final (:store, :sub) = await _ctx();
           final unresolved = await _reconcilePending(store, sub);
+          if (unresolved.contains('__pending_corrupt__')) {
+            AppLog.error('trash pending corrupt, sweep refused');
+            return 0;
+          }
           final log = await _readLogStrict(store, sub);
           if (log == null) {
             await _quarantine(store, sub);

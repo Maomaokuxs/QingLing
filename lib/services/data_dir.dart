@@ -160,16 +160,16 @@ class DataDir {
         _mode = 'default';
         _uri = null;
         _displayPath = defaultDisplayPath;
-        await prefs.setString(_prefMode, 'default');
-        await prefs.remove(_prefUri);
-        await prefs.remove(_prefPath);
+        if (!await prefs.setString(_prefMode, 'default')) return false;
+        if (!await prefs.remove(_prefUri)) return false;
+        if (!await prefs.remove(_prefPath)) return false;
       } else {
         _mode = 'custom';
         _uri = uri;
         _displayPath = (path == null || path.isEmpty) ? '自定义目录' : path;
-        await prefs.setString(_prefMode, 'custom');
-        await prefs.setString(_prefUri, uri);
-        await prefs.setString(_prefPath, _displayPath);
+        if (!await prefs.setString(_prefMode, 'custom')) return false;
+        if (!await prefs.setString(_prefUri, uri)) return false;
+        if (!await prefs.setString(_prefPath, _displayPath)) return false;
       }
       legacyTrashFallback = false;
       return true;

@@ -15,13 +15,15 @@ class IgnoreService {
 
   static final ValueNotifier<Set<String>> ignored = ValueNotifier({});
   static final ValueNotifier<Map<String, String>> labels = ValueNotifier({});
+  static bool _loadFailed = false;
 
   static Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       ignored.value = (prefs.getStringList(_prefsKey) ?? []).toSet();
       labels.value = _decodeLabels(prefs.getString(_labelsPrefsKey));
-    } catch (e) { AppLog.warn('ignore_service ignored error', e); }
+      _loadFailed = false;
+    } catch (e) { _loadFailed = true; AppLog.error('ignore_service load failed, save blocked', e); }
   }
 
   static Map<String, String> _decodeLabels(String? raw) {
@@ -39,7 +41,8 @@ class IgnoreService {
     }
   }
 
-  static Future<void> _save() async {
+  static Future<bool> _save() async {
+    if (_loadFailed) return false;
     try {
       final prefs = await SharedPreferences.getInstance();
       var list = ignored.value.toList();
@@ -52,9 +55,10 @@ class IgnoreService {
         for (final e in labels.value.entries)
           if (kept.contains(e.key)) e.key: e.value,
       };
-      await prefs.setStringList(_prefsKey, list);
-      await prefs.setString(_labelsPrefsKey, jsonEncode(labels.value));
-    } catch (e) { AppLog.warn('ignore_service ignored error', e); }
+      if (!await prefs.setStringList(_prefsKey, list)) return false;
+      if (!await prefs.setString(_labelsPrefsKey, jsonEncode(labels.value))) return false;
+      return true;
+    } catch (e) { AppLog.error('ignore_service save failed', e); return false; }
   }
 
   static bool isIgnored(String key) => ignored.value.contains(key);
@@ -67,18 +71,20 @@ class IgnoreService {
             labels.value[key] == cleanLabel)) {
       return;
     }
+    final prevI = ignored.value; final prevL = labels.value;
     ignored.value = {...ignored.value, key};
     if (cleanLabel != null && cleanLabel.isNotEmpty) {
       labels.value = {...labels.value, key: cleanLabel};
     }
-    await _save();
+    if (!await _save()) { ignored.value = prevI; labels.value = prevL; }
   }
 
   static Future<void> unignore(String key) async {
     if (!ignored.value.contains(key)) return;
+    final prevI = ignored.value; final prevL = labels.value;
     ignored.value = {...ignored.value}..remove(key);
     labels.value = {...labels.value}..remove(key);
-    await _save();
+    if (!await _save()) { ignored.value = prevI; labels.value = prevL; }
   }
 
   /// 备份恢复：整表覆盖忽略分组。旧备份没有 label 时传空表，
