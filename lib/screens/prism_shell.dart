@@ -1883,7 +1883,8 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   /// 点歌单只换浏览列表：不停播、不动队列，抽屉收回，
-  /// 搜索清空、列表回顶。
+  /// 搜索清空、列表回顶。下钻中选歌单先清下钻回歌曲
+  /// 标签，免得标题换了新歌单、列表还是旧下钻。
   void _selectPlaylist(String? id) {
     _closeSearch();
     setState(() {
@@ -1891,6 +1892,10 @@ class _LibraryPageState extends State<_LibraryPage>
       _onlineSearchOpen = false;
       _playlistId = id;
       _currentLetter = '';
+      _libraryTabDirection = _libraryTab == 0 ? _libraryTabDirection : -1;
+      _libraryTab = 0;
+      _libraryDrillTitle = null;
+      _libraryDrillSongs = null;
     });
     _librarySearchOpen.value = false;
     OnlineService.saveLastPageOnline(false);
