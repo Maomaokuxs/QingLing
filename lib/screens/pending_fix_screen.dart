@@ -96,7 +96,7 @@ class _PendingFixScreenState extends State<PendingFixScreen> {
           }
       }
     } catch (e) {
-      if (mounted) qSnack(context, '打开 Lyrico 失败：$e');
+      if (mounted) qSnack(context, '打开编辑失败');
     } finally {
       _editing = false;
     }

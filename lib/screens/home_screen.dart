@@ -162,7 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      qSnack(context, '无法试听: $e');
+      qSnack(context, '无法试听');
     }
   }
 
@@ -172,7 +172,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _playFromStart(s);
     } catch (e) {
       if (!mounted) return;
-      qSnack(context, '无法试听: $e');
+      qSnack(context, '无法试听');
     }
   }
 

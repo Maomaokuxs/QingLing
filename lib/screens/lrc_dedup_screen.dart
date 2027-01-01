@@ -59,7 +59,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
       if (!mounted) return;
       setState(() {
         scanning = false;
-        status = '扫描失败：$e';
+        status = '扫描失败，请重试';
       });
     }
   }
@@ -135,21 +135,21 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
         for (final r in records)
           if (result.rollbackSafe.contains(r.originalPath)) r,
       ]);
-      await ExportListService.finalizePendingDelete(
-        pending.id,
-        {...result.deleted, ...result.unknown},
-      );
+      await ExportListService.finalizePendingDelete(pending.id, {
+        ...result.deleted,
+        ...result.unknown,
+      });
       if (!mounted) return;
       final notBackedUp = toDel.length - records.length;
       qSnack(
         context,
         result.deleted.isEmpty
             ? result.unknown.isNotEmpty
-                ? '删除结果无法确认，回收站备份已保留'
-                : '未删除（已取消或备份失败）'
+                  ? '删除结果无法确认，回收站备份已保留'
+                  : '未删除（已取消或备份失败）'
             : '已移入回收站 ${result.deleted.length} 个，可恢复'
-                '${notBackedUp > 0 ? '，$notBackedUp 个备份失败未删' : ''}'
-                '${result.unknown.isNotEmpty ? '，${result.unknown.length} 个结果无法确认、备份已保留' : ''}',
+                  '${notBackedUp > 0 ? '，$notBackedUp 个备份失败未删' : ''}'
+                  '${result.unknown.isNotEmpty ? '，${result.unknown.length} 个结果无法确认、备份已保留' : ''}',
       );
       if (result.deleted.isNotEmpty) _scan();
     } catch (e) {
