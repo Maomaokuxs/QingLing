@@ -767,13 +767,13 @@ class ScanCoordinator extends ChangeNotifier {
             deletedDuring.isNotEmpty ||
             ignoredDuring.isNotEmpty ||
             overrides.isNotEmpty;
-        debugOnBeforeStamp?.call();
         if (mode != ScanMode.reuse || hasMutations) {
           if (!stampSnapshotTaken) {
             stampSnapshot = await ScanCache.readRaw();
             stampSnapshotTaken = true;
             if (_cancelRequested) return _finishCancelled(prevStatus);
           }
+          debugOnBeforeStamp?.call();
           sw = Stopwatch()..start();
           final saved = await ScanCache.save(
             groups: allGroups,
