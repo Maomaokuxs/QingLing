@@ -910,10 +910,7 @@ Future<void> showPlaylistDrawerMenu(
     if (ok) {
       final deleted = await PlaylistService.delete(playlist.id);
       if (context.mounted) {
-        qSnack(
-          context,
-          deleted ? '已删除「${playlist.name}」' : '删除歌单失败，未保存，请重试',
-        );
+        qSnack(context, deleted ? '已删除「${playlist.name}」' : '删除歌单失败，未保存，请重试');
       }
     }
   }
@@ -3689,7 +3686,19 @@ class _LibraryPageState extends State<_LibraryPage>
                                                     .coordinator
                                                     .allSongs
                                                     .isEmpty
-                                              ? '共 0 首\n曲库为空，下拉刷新扫描'
+                                              ? ScanCoordinator.libraryEmptyText(
+                                                  scanning: widget
+                                                      .coordinator
+                                                      .scanning,
+                                                  hasCompletedScan: widget
+                                                      .coordinator
+                                                      .hasCompletedScan,
+                                                  scanFailed:
+                                                      widget
+                                                          .coordinator
+                                                          .lastScanError !=
+                                                      null,
+                                                )
                                               : '没有匹配的歌曲',
                                           icon: _isCustomPlaylist
                                               ? QIcons.playlist
@@ -4546,18 +4555,17 @@ class _OrganizePage extends StatelessWidget {
                 ),
               ),
               TrashRetentionRow(
-                onTap: () =>
-                    _push(
-                      context,
-                      TrashScreen(
-                        groups: coordinator.groups,
-                        onRestored: () {
-                          if (coordinator.scanning) return false;
-                          coordinator.scan().ignore();
-                          return true;
-                        },
-                      ),
-                    ),
+                onTap: () => _push(
+                  context,
+                  TrashScreen(
+                    groups: coordinator.groups,
+                    onRestored: () {
+                      if (coordinator.scanning) return false;
+                      coordinator.scan().ignore();
+                      return true;
+                    },
+                  ),
+                ),
               ),
               QRow(
                 leading: const QIconTile(QIcons.chart),
@@ -5829,13 +5837,13 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                                       context,
                                                       switch (result) {
                                                         PlaylistToggleResult
-                                                              .added =>
+                                                            .added =>
                                                           '已收藏到「我喜欢」',
                                                         PlaylistToggleResult
-                                                              .removed =>
+                                                            .removed =>
                                                           '已取消收藏',
                                                         PlaylistToggleResult
-                                                              .failed =>
+                                                            .failed =>
                                                           '收藏操作失败，未保存，请重试',
                                                       },
                                                     );

@@ -528,4 +528,39 @@ void main() {
     }
     expect(src, contains('online prefs write failed'));
   });
+
+  test('#11 空态四态文案分开', () {
+    expect(
+      ScanCoordinator.libraryEmptyText(
+        scanning: true,
+        hasCompletedScan: false,
+        scanFailed: false,
+      ),
+      contains('正在扫描'),
+    );
+    expect(
+      ScanCoordinator.libraryEmptyText(
+        scanning: false,
+        hasCompletedScan: false,
+        scanFailed: true,
+      ),
+      contains('扫描失败'),
+    );
+    expect(
+      ScanCoordinator.libraryEmptyText(
+        scanning: false,
+        hasCompletedScan: false,
+        scanFailed: false,
+      ),
+      contains('还没有扫描'),
+    );
+    expect(
+      ScanCoordinator.libraryEmptyText(
+        scanning: false,
+        hasCompletedScan: true,
+        scanFailed: false,
+      ),
+      contains('曲库为空'),
+    );
+  });
 }

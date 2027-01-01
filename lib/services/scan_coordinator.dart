@@ -50,6 +50,22 @@ class ScanCoordinator extends ChangeNotifier {
   bool scanning = false;
   String status = '准备就绪';
 
+  /// 是否有过完整扫描结果（#11）：空态据此区分
+  /// 未扫描/扫描中/失败/真空，不把未扫描显示成空曲库。
+  bool hasCompletedScan = false;
+
+  /// 曲库为空时的空态文案（纯函数可测，#11）。
+  static String libraryEmptyText({
+    required bool scanning,
+    required bool hasCompletedScan,
+    required bool scanFailed,
+  }) {
+    if (scanning) return '正在扫描曲库…';
+    if (scanFailed) return '扫描失败，曲库状态未知\n下拉重试扫描';
+    if (!hasCompletedScan) return '还没有扫描\n下拉刷新扫描曲库';
+    return '共 0 首\n曲库为空，下拉刷新扫描';
+  }
+
   /// 当前结果是否待重扫：启动恢复时完整章对不上（改过开关/范围）
   /// 仍展示上次完整结果，但标记待重扫，扫完清除。
   bool needsRescan = false;
@@ -259,6 +275,7 @@ class ScanCoordinator extends ChangeNotifier {
       if (cache == null || scanning || allSongs.isNotEmpty) return;
       if (gen != _scanGeneration) return; // 期间已开扫，不覆盖
       backfillSpectral(cache.allFiles, cache.groups);
+      hasCompletedScan = true;
       allSongs = cache.allFiles;
       totalSongs = cache.totalSongs;
       groups = cache.groups
@@ -858,6 +875,7 @@ class ScanCoordinator extends ChangeNotifier {
       }
       if (generation != _scanGeneration) return ScanOutcome.cancelled;
 
+      hasCompletedScan = true;
       allSongs = all;
       totalSongs = all.length;
       groups = g;
