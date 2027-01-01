@@ -24,6 +24,7 @@ import '../services/search_service.dart';
 import '../services/service_error.dart';
 import '../services/settings_service.dart';
 import '../services/update_service.dart';
+import '../ui/back_arbiter.dart';
 import '../ui/qingling_ui.dart';
 import '../widgets/add_songs_to_playlist_sheet.dart';
 import '../widgets/add_to_playlist_sheet.dart';
@@ -1962,29 +1963,35 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 在线页自己的 PopScope 处理搜索/退在线——同一
   /// 次返回只走一层，不双触发。
   bool handleBack() {
-    if (_drawerOpen) {
-      _setDrawer(false);
-      return true;
-    }
-    if (_onlineOpen) {
-      final online = _onlineKey.currentState;
-      if (online != null) return online.handleBack();
-      _exitOnline();
-      return true;
-    }
-    if (_searchOpen) {
-      if (_searchDrillTitle != null) {
+    // 层序决策走纯函数 decideBackLayer，全组合脚本测试
+    // （tools/back_key_test.sh），一次返回只退一层。
+    switch (decideBackLayer(
+      drawerOpen: _drawerOpen,
+      onlineOpen: _onlineOpen,
+      searchOpen: _searchOpen,
+      searchDrillOpen: _searchDrillTitle != null,
+      libraryDrillOpen: _libraryDrillTitle != null,
+    )) {
+      case BackLayer.drawer:
+        _setDrawer(false);
+        return true;
+      case BackLayer.online:
+        final online = _onlineKey.currentState;
+        if (online != null) return online.handleBack();
+        _exitOnline();
+        return true;
+      case BackLayer.searchDrill:
         setState(_clearSearchDrill);
-      } else {
+        return true;
+      case BackLayer.search:
         _closeSearch();
-      }
-      return true;
+        return true;
+      case BackLayer.libraryDrill:
+        setState(_clearLibraryDrill);
+        return true;
+      case BackLayer.none:
+        return false;
     }
-    if (_libraryDrillTitle != null) {
-      setState(_clearLibraryDrill);
-      return true;
-    }
-    return false;
   }
 
   void _clearSearchDrill() {

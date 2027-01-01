@@ -16,6 +16,7 @@ import '../services/online/platform_search.dart';
 import '../services/player_service.dart';
 import '../services/playlist_service.dart';
 import '../services/scan_coordinator.dart';
+import '../ui/back_arbiter.dart';
 import '../ui/qingling_ui.dart';
 import '../widgets/add_to_playlist_sheet.dart';
 import 'prism_shell.dart' show QMiniPlayer;
@@ -192,10 +193,11 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   /// 外壳单一仲裁调用（#16）：搜索开着先退搜索，
   /// 否则退在线。一次返回只走一层。
   bool handleBack() {
-    if (_searchOpen) {
-      _closeSearch();
-    } else {
-      widget.onExitOnline?.call();
+    switch (decideOnlineBackLayer(searchOpen: _searchOpen)) {
+      case OnlineBackLayer.search:
+        _closeSearch();
+      case OnlineBackLayer.exitOnline:
+        widget.onExitOnline?.call();
     }
     return true;
   }
