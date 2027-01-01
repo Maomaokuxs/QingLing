@@ -279,10 +279,12 @@ class PlaylistService {
       final prefs = await SharedPreferences.getInstance();
       final rawValue = prefs.get(_prefsKey);
       if (rawValue == null || (rawValue is String && rawValue.isEmpty)) {
+        lastDecodeHadBad = false;
         playlists.value = [_emptyFavorites()];
         return;
       }
       if (rawValue is! String) {
+        lastDecodeHadBad = true;
         await _quarantine(prefs, '$rawValue');
         playlists.value = [_emptyFavorites()];
         return;
@@ -294,11 +296,13 @@ class PlaylistService {
         // 损坏隔离（M23）：原文存隔离键，后续保存覆盖正键
         // 也不丢损坏数据，可人工/后续版本修复。
         AppLog.error('playlist_service corrupt, quarantined', e);
+        lastDecodeHadBad = true;
         await _quarantine(prefs, rawValue);
         playlists.value = [_emptyFavorites()];
       }
     } catch (e) {
       AppLog.error('playlist_service load error', e);
+      lastDecodeHadBad = true;
       playlists.value = [_emptyFavorites()];
     }
   }

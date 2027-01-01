@@ -17,6 +17,9 @@ class IgnoreService {
   static final ValueNotifier<Map<String, String>> labels = ValueNotifier({});
   static bool _loadFailed = false;
 
+  /// 加载是否失败（备份严格读据此拒绝不完整备份，#5）。
+  static bool get loadFailed => _loadFailed;
+
   static Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -94,19 +97,33 @@ class IgnoreService {
     Set<String> next, {
     Map<String, String> nextLabels = const {},
   }) async {
+    final prevI = ignored.value;
+    final prevL = labels.value;
     ignored.value = next;
     labels.value = {
       for (final e in nextLabels.entries)
         if (next.contains(e.key) && e.value.trim().isNotEmpty)
           e.key: e.value.trim(),
     };
-    await _save();
+    // 写失败回滚内存并抛错（#5）：备份导入/回滚据此如实判定，
+    // 不把没落盘的整表覆盖报成成功。
+    if (!await _save()) {
+      ignored.value = prevI;
+      labels.value = prevL;
+      throw StateError('ignore save failed');
+    }
   }
 
   static Future<void> clear() async {
+    final prevI = ignored.value;
+    final prevL = labels.value;
     ignored.value = {};
     labels.value = {};
-    await _save();
+    if (!await _save()) {
+      ignored.value = prevI;
+      labels.value = prevL;
+      throw StateError('ignore save failed');
+    }
   }
 
   /// 设置页逐条显示名。优先用忽略时保存的组名；旧记录从 key 解析。

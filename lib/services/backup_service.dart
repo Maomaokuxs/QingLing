@@ -64,9 +64,29 @@ class BackupService {
     final settings = await SettingsService.exportSettings();
     await IgnoreService.load();
     await DataDir.load();
-    final lists = await ExportListService.loadAll();
+    // 严格读（#5）：任一节损坏/加载失败就拒绝组装备份，
+    // 不把缺节的备份冒充完整备份导出。
+    if (IgnoreService.loadFailed) {
+      throw const BackupException(ServiceErrorCode.backupReadFailed);
+    }
+    final List<ExportList> lists;
+    try {
+      lists = await ExportListService.loadAllStrict();
+    } catch (e) {
+      AppLog.error('backup build lists strict read failed', e);
+      throw const BackupException(ServiceErrorCode.backupReadFailed);
+    }
     await PlaylistService.load();
-    final trash = await TrashService.loadLog();
+    if (PlaylistService.lastDecodeHadBad) {
+      throw const BackupException(ServiceErrorCode.backupReadFailed);
+    }
+    final List<TrashRecord> trash;
+    try {
+      trash = await TrashService.loadLogStrict();
+    } catch (e) {
+      AppLog.error('backup build trash strict read failed', e);
+      throw const BackupException(ServiceErrorCode.backupReadFailed);
+    }
     String version = '';
     try {
       version = await AppVersion.get();
@@ -341,7 +361,16 @@ class BackupService {
     final settingsSnapshot = await SettingsService.exportSettings();
     final ignoredSnapshot = {...IgnoreService.ignored.value};
     final labelsSnapshot = {...IgnoreService.labels.value};
-    final listsSnapshot = await ExportListService.loadAll();
+    final List<ExportList> listsSnapshot;
+    try {
+      listsSnapshot = await ExportListService.loadAllStrict();
+    } catch (e) {
+      AppLog.error('backup import lists snapshot failed', e);
+      throw const BackupException(
+        ServiceErrorCode.backupImportFailed,
+        rollbackComplete: true,
+      );
+    }
     final trashSnapshot = await TrashService.snapshotLogRaw();
     if (trashSnapshot == null) {
       // 快照阶段失败、尚未做任何更改。
@@ -378,7 +407,10 @@ class BackupService {
         AppLog.error('backup rollback lists failed', e);
       }
       try {
-        await TrashService.restoreLogRaw(trashSnapshot);
+        if (!await TrashService.restoreLogRaw(trashSnapshot)) {
+          complete = false;
+          AppLog.error('backup rollback trash returned false');
+        }
       } catch (e) {
         complete = false;
         AppLog.error('backup rollback trash failed', e);

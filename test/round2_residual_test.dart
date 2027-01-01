@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:song_dedup/models/song_file.dart';
 import 'package:song_dedup/services/audio_scanner.dart';
+import 'package:song_dedup/services/backup_service.dart';
 import 'package:song_dedup/services/data_dir.dart';
+import 'package:song_dedup/services/export_list_service.dart';
 import 'package:song_dedup/services/scan_cache.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/services/settings_service.dart';
@@ -202,5 +204,30 @@ void main() {
     expect(await c.scan(), ScanOutcome.failed);
     expect(c.needsRescan, isTrue);
     expect(c.lastScanError, isNotNull);
+  });
+
+  test('#5 组装备份严格读：清单损坏拒绝导出', () async {
+    final tmp = await Directory.systemTemp.createTemp('backup_r2_');
+    addTearDown(() => tmp.delete(recursive: true));
+    DataDir.testRoot = Directory('${tmp.path}/data');
+    ExportListService.testDir = () async => Directory('${tmp.path}/docs');
+    addTearDown(() {
+      DataDir.testRoot = null;
+      ExportListService.testDir = null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final docs = Directory('${tmp.path}/docs');
+    await docs.create(recursive: true);
+    await File('${docs.path}/export_lists.json').writeAsString('{坏了');
+    await expectLater(
+      BackupService.buildBackup(),
+      throwsA(isA<BackupException>()),
+    );
+    // 丢弃数必须上屏（源码钉住，防回退成静默丢弃）
+    final settings = File(
+      'lib/screens/settings_screen.dart',
+    ).readAsStringSync();
+    expect(settings, contains('droppedRecords'));
+    expect(settings, contains('条损坏记录已跳过'));
   });
 }
