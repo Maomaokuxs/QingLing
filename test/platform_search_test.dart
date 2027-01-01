@@ -536,6 +536,11 @@ void main() {
       expect(decodePlatformName('&#55357;&#56832;好'), '😀好');
       expect(decodePlatformName('【风靡】『精选』丨热歌~'), '【风靡】『精选』丨热歌~');
       expect(decodePlatformName('坏\uD83D名'), '坏名');
+      expect(
+        decodePlatformName('[00:01]a\n[00:02]b', keepNewlines: true),
+        '[00:01]a\n[00:02]b',
+      );
+      expect(decodePlatformName('[00:01]a\n[00:02]b'), '[00:01]a[00:02]b');
     });
 
     test('长名按码点截断不切半个 emoji', () {

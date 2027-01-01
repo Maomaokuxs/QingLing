@@ -75,7 +75,7 @@ List<dynamic> _list(Object? v) =>
 /// 数字实体含十六进制与代理对写法（emoji 常被写成
 /// &#x1F600; 或 &#55357;&#56832;），都要还原；孤代理与
 /// 控制字符清掉，免得渲染成问号菱形或截断后半个字符。
-String decodePlatformName(String raw) {
+String decodePlatformName(String raw, {bool keepNewlines = false}) {
   var s = raw
       .replaceAll('&amp;', '&')
       .replaceAll('&lt;', '<')
@@ -122,7 +122,9 @@ String decodePlatformName(String raw) {
       continue;
     }
     if (u >= 0xDC00 && u <= 0xDFFF) continue;
-    if (u < 0x20 && u != 0x09) continue;
+    if (u < 0x20 && u != 0x09 && !(keepNewlines && (u == 0x0A || u == 0x0D))) {
+      continue;
+    }
     buf.writeCharCode(u);
   }
   return buf.toString().trim();
@@ -677,7 +679,10 @@ Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
     final raw = platformLongText(body[key]);
     if (raw.isEmpty) return '';
     try {
-      return decodePlatformName(utf8.decode(base64Decode(raw)));
+      return decodePlatformName(
+        utf8.decode(base64Decode(raw)),
+        keepNewlines: true,
+      );
     } catch (_) {
       return '';
     }
@@ -1482,8 +1487,26 @@ Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
     }
   }
 
-  final rawLrc = await fetchText(_s(song.raw['lrcUrl']));
-  final translation = await fetchText(_s(song.raw['trcUrl']));
+  var lrcUrl = _s(song.raw['lrcUrl']);
+  var trcUrl = _s(song.raw['trcUrl']);
+  if (lrcUrl.isEmpty) {
+    // 榜单歌不带 lrcUrl：按歌名+歌手同平台搜索回退，
+    // 只认 copyrightId/onlineId 对上的那首，防错词。
+    try {
+      final page = await _searchMg('${song.title} ${song.artist}', 1, 20);
+      for (final cand in page.items) {
+        final cid = _s(cand.raw['copyrightId']);
+        if (cand.onlineId == song.onlineId ||
+            (cid.isNotEmpty && cid == _s(song.raw['copyrightId']))) {
+          lrcUrl = _s(cand.raw['lrcUrl']);
+          if (trcUrl.isEmpty) trcUrl = _s(cand.raw['trcUrl']);
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+  final rawLrc = await fetchText(lrcUrl);
+  final translation = await fetchText(trcUrl);
   return (rawLrc: rawLrc, translation: translation);
 }
 
