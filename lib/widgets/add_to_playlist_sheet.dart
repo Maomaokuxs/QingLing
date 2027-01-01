@@ -100,11 +100,19 @@ class _AddToPlaylistSheetState extends State<_AddToPlaylistSheet> {
     );
     if (name == null || !context.mounted) return;
     final created = await PlaylistService.create(name);
-    if (created == null || !context.mounted) return;
-    await PlaylistService.addSong(created.id, song);
-    if (context.mounted) {
+    if (!context.mounted) return;
+    if (created == null) {
+      qSnack(context, '新建歌单失败，未保存，请重试');
+      return;
+    }
+    final added = await PlaylistService.addSong(created.id, song);
+    if (!context.mounted) return;
+    if (added) {
       qSnack(context, '已加入「${created.name}」');
       Navigator.pop(context);
+    } else {
+      // 歌单已建但歌没加进去：留在弹层，用户可点新歌单重试。
+      qSnack(context, '歌单已新建，但歌曲未加入，请重试');
     }
   }
 
@@ -145,14 +153,21 @@ class _AddToPlaylistSheetState extends State<_AddToPlaylistSheet> {
                         onTap: () async {
                           if (!_toggling.add(p.id)) return;
                           try {
-                            final nowIn = await PlaylistService.toggleSong(
+                            final result = await PlaylistService.toggleSong(
                               p.id,
                               song,
                             );
                             if (context.mounted) {
                               qSnack(
                                 context,
-                                nowIn ? '已加入「${p.name}」' : '已从「${p.name}」移出',
+                                switch (result) {
+                                  PlaylistToggleResult.added =>
+                                    '已加入「${p.name}」',
+                                  PlaylistToggleResult.removed =>
+                                    '已从「${p.name}」移出',
+                                  PlaylistToggleResult.failed =>
+                                    '操作失败，未保存，请重试',
+                                },
                               );
                             }
                           } catch (_) {

@@ -823,7 +823,12 @@ Future<void> showPlaylistDrawerMenu(
       initial: playlist.name,
       confirm: '保存',
     );
-    if (name != null) await PlaylistService.rename(playlist.id, name);
+    if (name != null && name != playlist.name) {
+      final renamed = await PlaylistService.rename(playlist.id, name);
+      if (!renamed && context.mounted) {
+        qSnack(context, '重命名失败，未保存，请重试');
+      }
+    }
   } else if (action == 'delete') {
     final ok = await qConfirm(
       context,
@@ -832,7 +837,15 @@ Future<void> showPlaylistDrawerMenu(
       confirm: '删除',
       danger: true,
     );
-    if (ok) await PlaylistService.delete(playlist.id);
+    if (ok) {
+      final deleted = await PlaylistService.delete(playlist.id);
+      if (context.mounted) {
+        qSnack(
+          context,
+          deleted ? '已删除「${playlist.name}」' : '删除歌单失败，未保存，请重试',
+        );
+      }
+    }
   }
 }
 
@@ -1827,7 +1840,12 @@ class _LibraryPageState extends State<_LibraryPage>
     );
     if (name == null || !mounted) return;
     final created = await PlaylistService.create(name);
-    if (created != null && mounted) _selectPlaylist(created.id);
+    if (!mounted) return;
+    if (created != null) {
+      _selectPlaylist(created.id);
+    } else {
+      qSnack(context, '新建歌单失败，未保存，请重试');
+    }
   }
 
   List<SongFile> _searchSource() {
@@ -5519,16 +5537,24 @@ class _NowPlayingPageState extends State<NowPlayingPage>
                                                 behavior:
                                                     HitTestBehavior.opaque,
                                                 onTap: () async {
-                                                  final nowFav =
+                                                  final result =
                                                       await PlaylistService.toggleFavorite(
                                                         song,
                                                       );
                                                   if (context.mounted) {
                                                     qSnack(
                                                       context,
-                                                      nowFav
-                                                          ? '已收藏到「我喜欢」'
-                                                          : '已取消收藏',
+                                                      switch (result) {
+                                                        PlaylistToggleResult
+                                                              .added =>
+                                                          '已收藏到「我喜欢」',
+                                                        PlaylistToggleResult
+                                                              .removed =>
+                                                          '已取消收藏',
+                                                        PlaylistToggleResult
+                                                              .failed =>
+                                                          '收藏操作失败，未保存，请重试',
+                                                      },
                                                     );
                                                   }
                                                 },

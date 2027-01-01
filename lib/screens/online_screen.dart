@@ -464,11 +464,16 @@ class _OnlineHomePageState extends State<OnlineHomePage> {
         sheet.title,
         artworkUrl: coverUrl,
       );
-      if (playlist == null) throw const OnlineException('歌单名不能为空');
+      if (playlist == null) throw const OnlineException('新建歌单失败，未保存，请重试');
       createdId = playlist.id;
-      await PlaylistService.addSongs(playlist.id, [
+      final addedCount = await PlaylistService.addSongs(playlist.id, [
         for (final s in songs) s.toSongFile(),
       ]);
+      // 歌曲非空却一首没加进去：落盘失败，走下方回滚，
+      // 不登记已加入、不报加入成功。
+      if (addedCount == 0) {
+        throw const OnlineException('加入失败，未保存，请重试');
+      }
       _joined[_sheetKey(sheet)] = {
         'playlistId': playlist.id,
         'title': sheet.title,
@@ -1411,9 +1416,16 @@ class OnlineSongRow extends StatelessWidget {
       case 'playlist':
         showAddToPlaylistSheet(context, songFile);
       case 'fav':
-        final added = await PlaylistService.toggleFavorite(songFile);
+        final result = await PlaylistService.toggleFavorite(songFile);
         if (context.mounted) {
-          qSnack(context, added ? '已收藏到「我喜欢」' : '已取消收藏');
+          qSnack(
+            context,
+            switch (result) {
+              PlaylistToggleResult.added => '已收藏到「我喜欢」',
+              PlaylistToggleResult.removed => '已取消收藏',
+              PlaylistToggleResult.failed => '收藏操作失败，未保存，请重试',
+            },
+          );
         }
       case 'download':
         qSnack(context, '开始下载「${song.title}」');
@@ -1723,13 +1735,17 @@ class _LinkImportPageState extends State<LinkImportPage> {
           ? '导入歌单'
           : _nameController.text.trim();
       final playlist = await PlaylistService.create(name);
-      if (playlist == null) throw const OnlineException('歌单名不能为空');
+      if (playlist == null) throw const OnlineException('新建歌单失败，未保存，请重试');
       final files = <SongFile>[
         for (var i = 0; i < _songs.length; i++)
           _localMatches[i] ?? _songs[i].toSongFile(),
       ];
       final added = await PlaylistService.addSongs(playlist.id, files);
       if (!mounted) return;
+      if (added == 0 && files.isNotEmpty) {
+        qSnack(context, '保存失败，未保存，请重试');
+        return;
+      }
       qSnack(context, '已保存到歌单「${playlist.name}」，共 $added 首');
       Navigator.pop(context);
     } catch (e) {

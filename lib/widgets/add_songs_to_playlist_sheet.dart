@@ -88,6 +88,12 @@ class _AddSongsSheetState extends State<_AddSongsSheet> {
       ];
       final added = await PlaylistService.addSongs(widget.playlist.id, songs);
       if (!mounted) return;
+      if (added == 0) {
+        // 有待加歌曲却一首没加：落盘失败或歌单已删，
+        // 留在弹层保留选择，不报已添加 0 首。
+        qSnack(context, '添加失败，未保存，请重试');
+        return;
+      }
       qSnack(context, '已添加 $added 首到「${widget.playlist.name}」');
       Navigator.pop(context, added);
     } catch (_) {

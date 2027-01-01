@@ -23,7 +23,11 @@ class PlaylistsScreen extends StatelessWidget {
     );
     if (name == null || !context.mounted) return;
     final created = await PlaylistService.create(name);
-    if (created == null || !context.mounted) return;
+    if (!context.mounted) return;
+    if (created == null) {
+      qSnack(context, '新建歌单失败，未保存，请重试');
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -42,8 +46,11 @@ class PlaylistsScreen extends StatelessWidget {
       initial: p.name,
       confirm: '保存',
     );
-    if (name == null) return;
-    await PlaylistService.rename(p.id, name);
+    if (name == null || name == p.name) return;
+    final ok = await PlaylistService.rename(p.id, name);
+    if (!ok && context.mounted) {
+      qSnack(context, '重命名失败，未保存，请重试');
+    }
   }
 
   Future<void> _delete(BuildContext context, Playlist p) async {
@@ -55,8 +62,13 @@ class PlaylistsScreen extends StatelessWidget {
       danger: true,
     );
     if (!ok) return;
-    await PlaylistService.delete(p.id);
-    if (context.mounted) qSnack(context, '已删除「${p.name}」');
+    final deleted = await PlaylistService.delete(p.id);
+    if (context.mounted) {
+      qSnack(
+        context,
+        deleted ? '已删除「${p.name}」' : '删除歌单失败，未保存，请重试',
+      );
+    }
   }
 
   @override
@@ -330,7 +342,12 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       playlist.id,
       (e) => missingPaths.contains(e.path),
     );
-    if (mounted) qSnack(context, '已清理 $removed 首失效歌曲');
+    if (mounted) {
+      qSnack(
+        context,
+        removed > 0 ? '已清理 $removed 首失效歌曲' : '清理失败，未保存，请重试',
+      );
+    }
   }
 
   Future<void> _rename(Playlist p) async {
@@ -340,8 +357,9 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       initial: p.name,
       confirm: '保存',
     );
-    if (name == null) return;
-    await PlaylistService.rename(p.id, name);
+    if (name == null || name == p.name) return;
+    final ok = await PlaylistService.rename(p.id, name);
+    if (!ok && mounted) qSnack(context, '重命名失败，未保存，请重试');
   }
 
   Future<void> _delete(Playlist p) async {
@@ -353,8 +371,13 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       danger: true,
     );
     if (!ok || !mounted) return;
-    await PlaylistService.delete(p.id);
-    if (mounted) Navigator.pop(context);
+    final deleted = await PlaylistService.delete(p.id);
+    if (!mounted) return;
+    if (deleted) {
+      Navigator.pop(context);
+    } else {
+      qSnack(context, '删除歌单失败，未保存，请重试');
+    }
   }
 
   @override
@@ -554,9 +577,22 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         ),
         child: const Icon(QIcons.delete, color: Colors.white, size: 22),
       ),
-      onDismissed: (_) async {
-        await PlaylistService.removeSong(playlist.id, entry.path);
-        if (context.mounted) qSnack(context, '已从「${playlist.name}」移出');
+      // 先落盘移除再放行滑动消失；失败保留该行并提示，
+      // 不出现行已消失、重启又回来的假移除。
+      confirmDismiss: (_) async {
+        final removed = await PlaylistService.removeSong(
+          playlist.id,
+          entry.path,
+        );
+        if (context.mounted) {
+          qSnack(
+            context,
+            removed
+                ? '已从「${playlist.name}」移出'
+                : '移出失败，未保存，请重试',
+          );
+        }
+        return removed;
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

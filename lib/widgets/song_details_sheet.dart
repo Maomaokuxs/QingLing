@@ -122,9 +122,16 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     if (_togglingFavorite) return;
     _togglingFavorite = true;
     try {
-      final nowFav = await PlaylistService.toggleFavorite(widget.song);
+      final result = await PlaylistService.toggleFavorite(widget.song);
       if (mounted) {
-        qSnack(context, nowFav ? '已收藏到「我喜欢」' : '已取消收藏');
+        qSnack(
+          context,
+          switch (result) {
+            PlaylistToggleResult.added => '已收藏到「我喜欢」',
+            PlaylistToggleResult.removed => '已取消收藏',
+            PlaylistToggleResult.failed => '收藏操作失败，未保存，请重试',
+          },
+        );
       }
     } catch (_) {
       if (mounted) qSnack(context, '收藏操作失败');
