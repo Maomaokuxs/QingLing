@@ -723,3 +723,44 @@ class OnlineException implements Exception {
   @override
   String toString() => message;
 }
+
+/// 已加入歌单记录解析（#8，纯逻辑可测）：逐条隔离坏条目，
+/// 一条损坏不拖垮全表；dropped 计数供调用方隔离原文。
+({Map<String, Map<String, String>> joined, int dropped}) parseJoinedSheets(
+  String raw,
+) {
+  final decoded = jsonDecode(raw);
+  if (decoded is! Map) {
+    return (joined: <String, Map<String, String>>{}, dropped: 1);
+  }
+  final joined = <String, Map<String, String>>{};
+  var dropped = 0;
+  for (final e in decoded.entries) {
+    final key = e.key;
+    final value = e.value;
+    if (key is! String || key.isEmpty || value is! Map) {
+      dropped++;
+      continue;
+    }
+    final info = <String, String>{};
+    var bad = false;
+    for (final kv in value.entries) {
+      if (kv.key is! String || kv.value is! String) {
+        bad = true;
+        break;
+      }
+      info[kv.key as String] = kv.value as String;
+    }
+    // 必备字段缺失算坏条目：没有 playlistId/sourceId/onlineId
+    // 的记录无法同步也无法判定存活，隔离不冒充已加入。
+    if (bad ||
+        (info['playlistId'] ?? '').isEmpty ||
+        (info['sourceId'] ?? '').isEmpty ||
+        (info['onlineId'] ?? '').isEmpty) {
+      dropped++;
+      continue;
+    }
+    joined[key] = info;
+  }
+  return (joined: joined, dropped: dropped);
+}

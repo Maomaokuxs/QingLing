@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/song_file.dart';
+import '../services/app_log.dart';
 import '../services/online/aggregate_search.dart';
 import '../services/online/lx_source.dart';
 import '../services/online/online_models.dart';
@@ -213,7 +214,9 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     final key = '$platform:$tab';
     bool fresh(String k) => browseCacheFresh(_browseCacheAt[k], DateTime.now());
     if (!force &&
-        ((tab == 0 && _hotCache.containsKey(platform) && fresh('$platform:$tab')) ||
+        ((tab == 0 &&
+                _hotCache.containsKey(platform) &&
+                fresh('$platform:$tab')) ||
             (tab == 1 &&
                 _sheetCache.containsKey(platform) &&
                 fresh('$platform:$tab')) ||
@@ -522,22 +525,38 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     final raw = prefs.getString('online_joined_sheets');
     if (raw == null) return;
     try {
-      final decoded = jsonDecode(raw) as Map;
-      _joined = {
-        for (final e in decoded.entries)
-          '${e.key}': {
-            for (final kv in (e.value as Map).entries)
-              '${kv.key}': '${kv.value}',
-          },
-      };
+      // 逐条隔离（#8）：一条坏记录不清空全表；有丢弃时
+      // 原文隔离到备份键，后续保存覆盖正键也不丢坏数据。
+      final parsed = parseJoinedSheets(raw);
+      _joined = parsed.joined;
+      if (parsed.dropped > 0) {
+        AppLog.warn(
+          'joined sheets dropped ${parsed.dropped} bad entries, quarantined',
+        );
+        if (!prefs.containsKey('online_joined_sheets.corrupt')) {
+          await prefs.setString('online_joined_sheets.corrupt', raw);
+        }
+      }
     } catch (_) {
-      _joined = {};
+      // 整表解析不了：隔离原文且本会话不覆盖正键
+      // （_joined 保持空但保存被 _joinedLoadFailed 拦住）。
+      _joinedLoadFailed = true;
+      if (!prefs.containsKey('online_joined_sheets.corrupt')) {
+        await prefs.setString('online_joined_sheets.corrupt', raw);
+      }
     }
   }
 
+  bool _joinedLoadFailed = false;
+
   Future<void> _saveJoined() async {
+    if (_joinedLoadFailed) {
+      throw StateError('joined sheets load failed, save blocked');
+    }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('online_joined_sheets', jsonEncode(_joined));
+    if (!await prefs.setString('online_joined_sheets', jsonEncode(_joined))) {
+      throw StateError('joined sheets save failed');
+    }
   }
 
   /// 已加入记录对应的主页歌单是否还活着：歌单被删

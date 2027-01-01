@@ -491,4 +491,25 @@ void main() {
       isFalse,
     );
   });
+
+  test('#8 已加入记录一条坏不拖垮全表', () {
+    final raw = jsonEncode({
+      'wy:1': {
+        'playlistId': 'p1',
+        'sourceId': 'wy',
+        'onlineId': '1',
+        'title': '好歌单',
+      },
+      'wy:2': '坏了',
+      'wy:3': {'playlistId': 'p3'},
+      'wy:4': {
+        'playlistId': 'p4',
+        'sourceId': 'wy',
+        'onlineId': 4,
+      },
+    });
+    final parsed = parseJoinedSheets(raw);
+    expect(parsed.joined.keys, ['wy:1']);
+    expect(parsed.dropped, 3);
+  });
 }
