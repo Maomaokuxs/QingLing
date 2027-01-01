@@ -36,7 +36,8 @@ class AppLog {
   static File? get crashFile =>
       _dir == null ? null : File('${_dir!.path}/$_crashName');
 
-  static void info(String msg) => _write('INFO', msg);
+  static void info(String msg, [Object? error]) =>
+      _write('INFO', error == null ? msg : '$msg: $error');
 
   /// 标准格式事件日志：时间 [级别] [模块] 事件 k=v …。
   /// 字段值自动脱敏：完整链接只留域名，令牌类键不记值。
@@ -45,6 +46,7 @@ class AppLog {
     String event, {
     Map<String, Object?> fields = const {},
     bool warn = false,
+    bool error = false,
   }) {
     final parts = <String>[];
     for (final e in fields.entries) {
@@ -60,7 +62,11 @@ class AppLog {
       parts.add('${e.key}=$v');
     }
     _write(
-      warn ? 'WARN' : 'INFO',
+      error
+          ? 'ERROR'
+          : warn
+          ? 'WARN'
+          : 'INFO',
       '[$module] $event${parts.isEmpty ? '' : ' ${parts.join(' ')}'}',
     );
   }
@@ -157,7 +163,8 @@ class AppLog {
     final f = _file;
     if (f == null || !f.existsSync()) return '（无日志）';
     try {
-      final text = f.readAsStringSync();
+      // 读出再清洗一道：旧版本落盘的行可能没过写入脱敏。
+      final text = sanitize(f.readAsStringSync());
       if (text.length <= maxChars) return text;
       return text.substring(text.length - maxChars);
     } catch (_) {
@@ -169,7 +176,7 @@ class AppLog {
     final f = crashFile;
     if (f == null || !f.existsSync()) return '（无崩溃记录）';
     try {
-      return f.readAsStringSync();
+      return sanitize(f.readAsStringSync());
     } catch (_) {
       return '（崩溃记录读取失败）';
     }

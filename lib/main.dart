@@ -36,7 +36,7 @@ Future<void> _cleanOrphanCaches() async {
       }
     }
   } catch (e) {
-    AppLog.warn('main ignored error', e);
+    AppLog.info('main ignored error', e);
   }
 }
 

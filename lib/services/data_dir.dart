@@ -46,13 +46,11 @@ class DataDir {
   static DataStore Function(Map<String, dynamic> desc)? testStoreForDesc;
 
   static bool get isCustom => _mode == 'custom' && _uri != null;
-  static String get displayPath =>
-      isCustom ? _displayPath : defaultDisplayPath;
+  static String get displayPath => isCustom ? _displayPath : defaultDisplayPath;
 
   /// 当前根描述（原生通道用）：默认或自定义 SAF。
-  static Map<String, dynamic> get rootDesc => isCustom
-      ? {'type': 'custom', 'uri': _uri}
-      : {'type': 'default'};
+  static Map<String, dynamic> get rootDesc =>
+      isCustom ? {'type': 'custom', 'uri': _uri} : {'type': 'default'};
 
   static Future<void> load() async {
     if (_loaded) return;
@@ -65,7 +63,9 @@ class DataDir {
       if (_mode == 'custom' && (_uri == null || _uri!.isEmpty)) {
         _mode = 'default';
       }
-    } catch (e) { AppLog.warn('data_dir ignored error', e); }
+    } catch (e) {
+      AppLog.warn('data_dir ignored error', e);
+    }
   }
 
   /// 当前数据目录的存储抽象。
@@ -81,7 +81,7 @@ class DataDir {
         try {
           await store.ensureStructure();
         } catch (e) {
-          AppLog.info('[song_dedup] data dir ensure failed: $e');
+          AppLog.error('[song_dedup] data dir ensure failed', e);
         }
       });
 
@@ -103,11 +103,13 @@ class DataDir {
   /// 只选不切换，切换（含搬移确认）由 [switchTo] 执行。
   static Future<({String uri, String path})?> pickDirectory() async {
     try {
-      final r = await SystemChannel.channel
-          .invokeMapMethod<String, dynamic>('pickDirectory');
+      final r = await SystemChannel.channel.invokeMapMethod<String, dynamic>(
+        'pickDirectory',
+      );
       if (r == null) return null;
       return (uri: r['uri'] as String, path: r['path'] as String? ?? '');
-    } catch (e) { AppLog.warn('data_dir error', e);
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return null;
     }
   }
@@ -121,11 +123,10 @@ class DataDir {
     String? uri,
     String? path,
     required bool moveExisting,
-  }) =>
-      DataOpQueue.run(
-        'dataDir.switchTo',
-        () => _switchTo(uri: uri, path: path, moveExisting: moveExisting),
-      );
+  }) => DataOpQueue.run(
+    'dataDir.switchTo',
+    () => _switchTo(uri: uri, path: path, moveExisting: moveExisting),
+  );
 
   static Future<bool> _switchTo({
     String? uri,
@@ -137,19 +138,20 @@ class DataDir {
     final newDesc = uri == null
         ? <String, dynamic>{'type': 'default'}
         : <String, dynamic>{'type': 'custom', 'uri': uri};
-    if (oldDesc['type'] == newDesc['type'] && oldDesc['uri'] == newDesc['uri']) {
+    if (oldDesc['type'] == newDesc['type'] &&
+        oldDesc['uri'] == newDesc['uri']) {
       return true;
     }
     try {
-      final newStore = testStoreForDesc?.call(newDesc) ??
-          ChannelDataStore(newDesc);
+      final newStore =
+          testStoreForDesc?.call(newDesc) ?? ChannelDataStore(newDesc);
       await newStore.ensureStructure();
       if (moveExisting) {
         // 不再用原生 moveBetween（同大小当同内容、列目录
         // 失败当成功，DataDir.kt 创造者侧）；Dart 侧搬移
         // 做哈希校验与冲突处理，失败如实传播。
-        final oldStore = testStoreForDesc?.call(oldDesc) ??
-            ChannelDataStore(oldDesc);
+        final oldStore =
+            testStoreForDesc?.call(oldDesc) ?? ChannelDataStore(oldDesc);
         final ok = await moveBetweenStores(oldStore, newStore);
         if (!ok) return false;
       }
@@ -172,11 +174,10 @@ class DataDir {
       legacyTrashFallback = false;
       return true;
     } catch (e) {
-      AppLog.info('[song_dedup] data dir switch failed: $e');
+      AppLog.error('[song_dedup] data dir switch failed', e);
       return false;
     }
   }
-
 
   /// 两根之间搬移三个子目录（D6）：逐文件拷出算哈希、
   /// 目标已有同内容跳过、不同内容冲突改名（回收站日志/
@@ -206,13 +207,14 @@ class DataDir {
           }),
         );
       } catch (e) {
-        AppLog.warn('data_dir move journal failed', e);
+        AppLog.error('data_dir move journal failed', e);
       }
     }
 
     try {
       await to.ensureStructure();
-      tempDir = tempDirOverride ??
+      tempDir =
+          tempDirOverride ??
           await Directory.systemTemp.createTemp('qingling_move');
       await writeJournal('started');
       // 先列全部子目录：列失败直接抛、整体中止，不装空目录。
@@ -227,10 +229,12 @@ class DataDir {
           throw StateError('list trash failed but log exists');
         }
         plan[sub] = entries
-            .where((e) =>
-                e.name != '.nomedia' &&
-                !e.name.startsWith('.tmp-') &&
-                !e.name.startsWith('.move-journal-'))
+            .where(
+              (e) =>
+                  e.name != '.nomedia' &&
+                  !e.name.startsWith('.tmp-') &&
+                  !e.name.startsWith('.move-journal-'),
+            )
             .toList();
       }
       for (final sub in subs) {
@@ -253,18 +257,32 @@ class DataDir {
             }
             final destHash = await hashFile(destTmp);
             if (destHash == srcHash) {
-              moved.add({'sub': sub, 'name': name, 'dest': name,
-                  'hash': srcHash, 'action': 'already'});
+              moved.add({
+                'sub': sub,
+                'name': name,
+                'dest': name,
+                'hash': srcHash,
+                'action': 'already',
+              });
               continue;
             }
             if (sub == trashSub &&
                 (name == 'trash_log.json' || name == 'trash_pending.json')) {
               // 日志冲突合并记录，不改名（改名等于丢记录）。
               final mergedOk = await _mergeTrashJson(
-                  to, sub, name, await srcTmp.readAsString());
+                to,
+                sub,
+                name,
+                await srcTmp.readAsString(),
+              );
               if (!mergedOk) throw StateError('log merge failed $name');
-              moved.add({'sub': sub, 'name': name, 'dest': name,
-                  'hash': srcHash, 'action': 'merged'});
+              moved.add({
+                'sub': sub,
+                'name': name,
+                'dest': name,
+                'hash': srcHash,
+                'action': 'merged',
+              });
               continue;
             }
             destName = await nextAvailableNameAsync(
@@ -281,8 +299,13 @@ class DataDir {
               await hashFile(verifyTmp) != srcHash) {
             throw StateError('hash verify failed $sub/$destName');
           }
-          moved.add({'sub': sub, 'name': name, 'dest': destName,
-              'hash': srcHash, 'action': 'copied'});
+          moved.add({
+            'sub': sub,
+            'name': name,
+            'dest': destName,
+            'hash': srcHash,
+            'action': 'copied',
+          });
         }
       }
       await writeJournal('copied');
@@ -298,7 +321,7 @@ class DataDir {
       await to.delete(listSub, journalName);
       return true;
     } catch (e) {
-      AppLog.info('[song_dedup] data dir move failed: $e');
+      AppLog.error('[song_dedup] data dir move failed', e);
       await writeJournal('failed: $e');
       return false;
     } finally {
@@ -315,11 +338,16 @@ class DataDir {
   /// 回收站日志/pending 合并：按 trashPath+time 并集，
   /// 校验写回。任一侧损坏判失败（不覆盖、不丢记录）。
   static Future<bool> _mergeTrashJson(
-      DataStore to, String sub, String name, String incomingRaw) async {
+    DataStore to,
+    String sub,
+    String name,
+    String incomingRaw,
+  ) async {
     final incoming = tryParseTrashLog(incomingRaw);
     final existingRaw = await to.readText(sub, name);
-    final existing =
-        existingRaw == null ? <Map<String, dynamic>>[] : tryParseTrashLog(existingRaw);
+    final existing = existingRaw == null
+        ? <Map<String, dynamic>>[]
+        : tryParseTrashLog(existingRaw);
     if (incoming == null || existing == null) return false;
     String keyOf(Map<String, dynamic> r) =>
         '${(r['trashPath'] as String).split('/').last}|${r['time']}';
@@ -332,7 +360,8 @@ class DataDir {
 
   /// 旧回收站位置（Android/data/.../files/trash，回退内部文档 trash）。
   static Future<Directory> _legacyTrashDir() async {
-    final base = await getExternalStorageDirectory() ??
+    final base =
+        await getExternalStorageDirectory() ??
         await getApplicationDocumentsDirectory();
     return Directory('${base.path}/trash');
   }
@@ -379,11 +408,7 @@ class DataDir {
       List<File> files;
       try {
         files = await legacy.exists()
-            ? await legacy
-                .list()
-                .where((e) => e is File)
-                .cast<File>()
-                .toList()
+            ? await legacy.list().where((e) => e is File).cast<File>().toList()
             : <File>[];
       } catch (e) {
         // 列不了旧目录（属主/权限问题，2026-12-25 实测：shell 造的
@@ -394,8 +419,10 @@ class DataDir {
         // 可读（真实升级时旧目录是应用自己建的、本就可读）即迁移合并。
         legacyTrashFallback = false;
         await prefs.remove(_prefMigrated);
-        AppLog.info('[song_dedup] trash migration cannot list legacy '
-            '${legacy.path}: $e, keep legacy and retry later');
+        AppLog.error(
+          '[song_dedup] trash migration cannot list legacy '
+          '${legacy.path}: $e, keep legacy and retry later',
+        );
         return;
       }
       if (files.isEmpty) {
@@ -403,16 +430,17 @@ class DataDir {
         await prefs.setBool(_prefMigrated, true);
         return;
       }
-      AppLog.info('[song_dedup] trash migration: ${files.length} legacy '
-          'file(s) in ${legacy.path}');
+      AppLog.info(
+        '[song_dedup] trash migration: ${files.length} legacy '
+        'file(s) in ${legacy.path}',
+      );
       if (storeOverride == null) await ensureStructure();
       final s = storeOverride ?? store;
       // 先搬音频（记录最后搬，记录在新位置出现即代表迁移完成）。
       // 哈希校验（D6）：同大小不同内容不算已搬好，冲突改名
       // 搬入并在日志合并时 remap 记录指向新名。
       final remap = <String, String>{};
-      final tempDir =
-          await Directory.systemTemp.createTemp('qingling_migrate');
+      final tempDir = await Directory.systemTemp.createTemp('qingling_migrate');
       try {
         for (final f in files) {
           final name = f.path.split('/').last;
@@ -435,15 +463,18 @@ class DataDir {
           }
           final ok = await s.copyIn(trashSub, destName, f.path);
           final verifyTmp = File('${tempDir.path}/verify-$destName');
-          final verified = ok &&
+          final verified =
+              ok &&
               await s.sizeOf(trashSub, destName) == size &&
               await s.copyOut(trashSub, destName, verifyTmp.path) &&
               await hashFile(verifyTmp) == srcHash;
           if (!verified) {
             legacyTrashFallback = true;
             await prefs.remove(_prefMigrated);
-            AppLog.info('[song_dedup] trash migration failed at $name, '
-                'keep legacy and retry later');
+            AppLog.error(
+              '[song_dedup] trash migration failed at $name, '
+              'keep legacy and retry later',
+            );
             return;
           }
         }
@@ -462,8 +493,10 @@ class DataDir {
           // 旧日志损坏：不覆盖新日志、不删旧文件，保留重试。
           legacyTrashFallback = true;
           await prefs.remove(_prefMigrated);
-          AppLog.info('[song_dedup] trash migration legacy log corrupt, '
-              'keep legacy and retry later');
+          AppLog.error(
+            '[song_dedup] trash migration legacy log corrupt, '
+            'keep legacy and retry later',
+          );
           return;
         }
         final converted = legacyRecords.map((r) {
@@ -481,8 +514,10 @@ class DataDir {
         if (existing == null) {
           legacyTrashFallback = true;
           await prefs.remove(_prefMigrated);
-          AppLog.info('[song_dedup] trash migration dest log corrupt, '
-              'keep legacy and retry later');
+          AppLog.error(
+            '[song_dedup] trash migration dest log corrupt, '
+            'keep legacy and retry later',
+          );
           return;
         }
         String keyOf(Map<String, dynamic> r) =>
@@ -493,14 +528,19 @@ class DataDir {
         }
         // 校验写：临时名+正名回读哈希都过才算成功（D1/D6）。
         final ok = await s.writeTextVerified(
-            trashSub, 'trash_log.json', encodeTrashLog(merged.values.toList()));
+          trashSub,
+          'trash_log.json',
+          encodeTrashLog(merged.values.toList()),
+        );
         final back = ok ? await s.readText(trashSub, 'trash_log.json') : null;
         final backRecords = back == null ? null : tryParseTrashLog(back);
         if (!ok || backRecords == null || backRecords.length < merged.length) {
           legacyTrashFallback = true;
           await prefs.remove(_prefMigrated);
-          AppLog.info('[song_dedup] trash migration log write unverified, '
-              'keep legacy and retry later');
+          AppLog.error(
+            '[song_dedup] trash migration log write unverified, '
+            'keep legacy and retry later',
+          );
           return;
         }
       }
@@ -527,8 +567,10 @@ class DataDir {
       legacyTrashFallback = true;
       try {
         await prefs?.remove(_prefMigrated);
-      } catch (e) { AppLog.warn('data_dir ignored error', e); }
-      AppLog.info('[song_dedup] trash migration error: $e, retry later');
+      } catch (e) {
+        AppLog.warn('data_dir ignored error', e);
+      }
+      AppLog.error('[song_dedup] trash migration error, retry later', e);
     }
   }
 
@@ -574,7 +616,7 @@ List<Map<String, dynamic>>? tryParseTrashLog(String raw) {
     }
     return out;
   } catch (e) {
-    AppLog.warn('data_dir trash log corrupt', e);
+    AppLog.error('data_dir trash log corrupt', e);
     return null;
   }
 }
@@ -614,7 +656,10 @@ abstract class DataStore {
 /// 已是临时名+改名替换的原子写，本地存储同理。
 extension DataStoreVerifiedWrite on DataStore {
   Future<bool> writeTextVerified(
-      String sub, String name, String content) async {
+    String sub,
+    String name,
+    String content,
+  ) async {
     final tmpName = '.tmp-$name-${DateTime.now().microsecondsSinceEpoch}';
     final expected = hashText(content);
     try {
@@ -667,7 +712,8 @@ class LocalDataStore implements DataStore {
         return false;
       }
       final tmp = File(
-          '${dir.path}/.tmp-$name-${DateTime.now().microsecondsSinceEpoch}');
+        '${dir.path}/.tmp-$name-${DateTime.now().microsecondsSinceEpoch}',
+      );
       try {
         await tmp.writeAsBytes(bytes, flush: true);
         await tmp.rename(dest.path);
@@ -695,7 +741,8 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (!await f.exists()) return null;
       return await f.readAsString();
-    } catch (e) { AppLog.warn('data_dir error', e);
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return null;
     }
   }
@@ -717,7 +764,8 @@ class LocalDataStore implements DataStore {
       // 流式拷到同目录临时文件再重命名，大文件不进内存、
       // 写一半不留半截正名文件。
       tmp = File(
-          '${dir.path}/.tmp-$name-${DateTime.now().microsecondsSinceEpoch}');
+        '${dir.path}/.tmp-$name-${DateTime.now().microsecondsSinceEpoch}',
+      );
       await File(srcPath).copy(tmp.path);
       await tmp.rename(dest.path);
       return true;
@@ -751,7 +799,8 @@ class LocalDataStore implements DataStore {
         return false;
       }
       tmp = File(
-          '$destPath.qingling-tmp-${DateTime.now().microsecondsSinceEpoch}');
+        '$destPath.qingling-tmp-${DateTime.now().microsecondsSinceEpoch}',
+      );
       await src.copy(tmp.path);
       await tmp.rename(destPath);
       return true;
@@ -773,7 +822,8 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (await f.exists()) await f.delete();
       return true;
-    } catch (e) { AppLog.warn('data_dir error', e);
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return false;
     }
   }
@@ -787,7 +837,8 @@ class LocalDataStore implements DataStore {
       final f = _file(sub, name);
       if (!await f.exists()) return null;
       return await f.length();
-    } catch (e) { AppLog.warn('data_dir error', e);
+    } catch (e) {
+      AppLog.warn('data_dir error', e);
       return null;
     }
   }
@@ -825,12 +876,14 @@ class ChannelDataStore implements DataStore {
   final Map<String, dynamic> rootDesc;
   ChannelDataStore(this.rootDesc);
 
-
   Future<T?> _call<T>(String method, [Map<String, dynamic>? args]) async {
     try {
-      return await SystemChannel.channel.invokeMethod<T>(method, {'root': rootDesc, ...?args});
+      return await SystemChannel.channel.invokeMethod<T>(method, {
+        'root': rootDesc,
+        ...?args,
+      });
     } catch (e) {
-      AppLog.info('[song_dedup] datadir $method failed: $e');
+      AppLog.warn('[song_dedup] datadir $method failed', e);
       return null;
     }
   }
@@ -842,8 +895,11 @@ class ChannelDataStore implements DataStore {
 
   @override
   Future<bool> writeText(String sub, String name, String content) async =>
-      await _call<bool>('writeText',
-          {'sub': sub, 'name': name, 'content': content}) ??
+      await _call<bool>('writeText', {
+        'sub': sub,
+        'name': name,
+        'content': content,
+      }) ??
       false;
 
   @override
@@ -852,14 +908,20 @@ class ChannelDataStore implements DataStore {
 
   @override
   Future<bool> copyIn(String sub, String name, String srcPath) async =>
-      await _call<bool>('copyIn',
-          {'sub': sub, 'name': name, 'srcPath': srcPath}) ??
+      await _call<bool>('copyIn', {
+        'sub': sub,
+        'name': name,
+        'srcPath': srcPath,
+      }) ??
       false;
 
   @override
   Future<bool> copyOut(String sub, String name, String destPath) async =>
-      await _call<bool>('copyOut',
-          {'sub': sub, 'name': name, 'destPath': destPath}) ??
+      await _call<bool>('copyOut', {
+        'sub': sub,
+        'name': name,
+        'destPath': destPath,
+      }) ??
       false;
 
   @override
