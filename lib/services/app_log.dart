@@ -105,7 +105,7 @@ class AppLog {
     // JSON 形敏感键："token":"…" / 'secret': '…'。
     s = s.replaceAllMapped(
       RegExp(
-        r"""["'](token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key)["'](\s*:\s*)["'][^"']*["']""",
+        r"""["']([a-z0-9_-]*(?:token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key))["'](\s*:\s*)["'][^"']*["']""",
         caseSensitive: false,
       ),
       (m) => '"${m.group(1)}"${m.group(2)}"<redacted>"',
@@ -116,7 +116,7 @@ class AppLog {
     );
     s = s.replaceAllMapped(
       RegExp(
-        r'(token|sign|password|authorization|secret|auth|session|api[-_]?key)(\s*[:=]\s*)[^\s,;]+',
+        r'([a-z0-9_-]*(?:token|sign|password|authorization|secret|auth|session|api[-_]?key))(\s*[:=]\s*)[^\s,;]+',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',

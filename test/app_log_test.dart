@@ -141,7 +141,7 @@ void main() {
   });
 
   test('#31/#32 脱敏五形态种子', () {
-    AppLog.info('Authorization: Bearer SECRETBEARER1');
+    AppLog.info('Authorization: Bearer SECRETBEARER1 {"access_token":"SECRETACCESS1","refresh_token":"SECRETREFRESH1"}');
     AppLog.info('{"token":"SECRETJSON1","secret":"SECRETJSON2"}');
     AppLog.info('Cookie: session=SECRETCOOKIE1; theme=SECRETCOOKIE2');
     AppLog.info('open /data/data/com.qingling.app/files/SecretSong.flac');
@@ -149,7 +149,7 @@ void main() {
     final text = File('${dir.path}/app.log').readAsStringSync();
     for (final w in [
       'SECRETBEARER1',
-      'SECRETJSON1',
+      'SECRETJSON1','SECRETACCESS1','SECRETREFRESH1',
       'SECRETJSON2',
       'SECRETCOOKIE1',
       'SECRETCOOKIE2',
