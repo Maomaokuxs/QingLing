@@ -36,6 +36,14 @@ void main() {
     expect(text, contains('a.example.com'));
   });
 
+  test('单条限长与凭据清洗', () {
+    AppLog.warn('Bearer abcdefghij ${'x' * 5000}');
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    expect(text, isNot(contains('abcdefghij')));
+    expect(text, contains('<truncated>'));
+    expect(text.length, lessThan(4400));
+  });
+
   test('日志滚动不超上限且保留最新', () {
     for (var i = 0; i < 200; i++) {
       AppLog.info('line-$i ${'x' * 40}');

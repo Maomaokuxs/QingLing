@@ -81,7 +81,7 @@ class AppLog {
     );
     s = s.replaceAllMapped(
       RegExp(
-        r'(token|cookie|sign|password|authorization)(\s*[:=]\s*)[^\s,;]+',
+        r'(token|cookie|sign|password|authorization|secret|auth|session|api[-_]?key)(\s*[:=]\s*)[^\s,;]+',
         caseSensitive: false,
       ),
       (m) => '${m.group(1)}${m.group(2)}<redacted>',
@@ -90,11 +90,21 @@ class AppLog {
       RegExp(r'/(storage|sdcard|data/user|home)/[^\s:)\]]+'),
       '<path>',
     );
+    s = s.replaceAll(
+      RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
+      'Bearer <redacted>',
+    );
+    s = s.replaceAll(RegExp(r'\b[0-9a-fA-F]{32,}\b'), '<redacted>');
     return s;
   }
 
+  static const maxLineChars = 4096;
+
   static void _write(String level, String rawMsg) {
-    final msg = sanitize(rawMsg);
+    var msg = sanitize(rawMsg);
+    if (msg.length > maxLineChars) {
+      msg = '${msg.substring(0, maxLineChars)}…<truncated>';
+    }
     final f = _file;
     if (f == null) return;
     try {
@@ -135,8 +145,8 @@ class AppLog {
         '清聆崩溃记录\n'
         '版本：$version\n'
         '时间：${DateTime.now().toIso8601String()}\n'
-        '错误：$error\n'
-        '堆栈：\n$stack\n',
+        '错误：${sanitize('$error')}\n'
+        '堆栈：\n${sanitize('$stack')}\n',
         flush: true,
       );
     } catch (_) {}
