@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/song_file.dart';
@@ -35,6 +37,21 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
 
   /// 点歌关闭防重入：连点不二次 pop 误关下层。
   bool _closing = false;
+
+  /// 弹层内反馈行（#29）：SnackBar 在弹层下层会被盖住，
+  /// 失败/模式切换在标题下内联显示，几秒后自动消失。
+  String? _feedback;
+  Timer? _feedbackTimer;
+
+  void _showFeedback(String text) {
+    if (!mounted) return;
+    _feedbackTimer?.cancel();
+    setState(() => _feedback = text);
+    _feedbackTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _feedback = null);
+    });
+  }
+
   List<SongFile>? _frozenSongs;
   int _frozenIndex = -1;
 
@@ -52,6 +69,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
 
   @override
   void dispose() {
+    _feedbackTimer?.cancel();
     _scroll.dispose();
     super.dispose();
   }
@@ -66,13 +84,39 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
 
   Future<void> _onTapSong(String rowKey) async {
     if (_closing) return;
+    final player = PlayerService.instance;
     final i = _indexOfRowKey(rowKey);
-    if (i < 0) return;
+    if (i < 0) {
+      _showFeedback('这首歌已不在队列里');
+      return;
+    }
+    final tappedPath = player.songs[i].path;
     _closing = true;
     try {
-      await PlayerService.instance.jumpTo(i);
+      await player.jumpTo(i);
     } catch (_) {
       _closing = false;
+      _showFeedback('无法播放这首歌，已留在队列');
+      return;
+    }
+    // jumpTo 内部吞错（#29）：以实际状态判成败，没播起来
+    // 就不关弹层、明确提示，不假装已跳转。起播状态可能
+    // 滞后几百毫秒，短暂轮询再判，免得误报失败。
+    var started = false;
+    for (var attempt = 0; attempt < 7; attempt++) {
+      if (player.current?.path == tappedPath &&
+          player.playing &&
+          player.resolveState != OnlineResolveState.failed) {
+        started = true;
+        break;
+      }
+      if (player.current?.path != tappedPath) break;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (!mounted) return;
+    }
+    if (!started) {
+      _closing = false;
+      _showFeedback('无法播放这首歌，已留在队列');
       return;
     }
     if (mounted) Navigator.pop(context);
@@ -82,9 +126,34 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
     if (_closing) return;
     final player = PlayerService.instance;
     final i = _indexOfRowKey(rowKey);
-    if (i < 0 || i == player.index || i == player.index + 1) return;
-    await player.playNextInQueue(i);
-    // 反馈靠行移动 +「下一首」徽章，弹层内不叠提示条。
+    if (i < 0) {
+      _showFeedback('这首歌已不在队列里');
+      return;
+    }
+    if (i == player.index) {
+      _showFeedback('这首正在播放');
+      return;
+    }
+    if (i == player.index + 1 &&
+        (player.mode == PlayMode.sequential ||
+            player.mode == PlayMode.repeatAll)) {
+      _showFeedback('这首已是下一首');
+      return;
+    }
+    final tappedPath = player.songs[i].path;
+    final switched = await player.playNextInQueue(i);
+    if (!mounted) return;
+    // 以队列实际落点判成败；模式被切回顺序必须明说（#29）。
+    final landed =
+        player.index + 1 < player.songs.length &&
+        player.songs[player.index + 1].path == tappedPath;
+    if (!landed) {
+      _showFeedback('没能设为下一首');
+    } else if (switched) {
+      _showFeedback('已设为下一首，播放模式已切为顺序播放');
+    } else {
+      _showFeedback('已设为下一首');
+    }
   }
 
   void _onDismissed(String rowKey) {
@@ -116,6 +185,7 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
             player.mode,
             _dragging,
             _frozenIndex,
+            _feedback,
             height,
             t.dark,
             QTokens.accent,
@@ -138,6 +208,17 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
               ),
               const SizedBox(height: 6),
               Text('长按手柄拖动排序 · 左滑移除 · 长按设为下一首', style: t.caption),
+              if (_feedback != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _feedback!,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: t.primary,
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               if (songs.isEmpty)
                 SizedBox(
@@ -167,8 +248,13 @@ class _PlayQueueSheetState extends State<_PlayQueueSheet> {
                         _frozenIndex = player.index;
                         setState(() => _dragging = true);
                       },
-                      onReorderItem: (oldIndex, newIndex) =>
-                          player.moveInQueue(oldIndex, newIndex),
+                      onReorderItem: (oldIndex, newIndex) {
+                        player.moveInQueue(oldIndex, newIndex).then((switched) {
+                          if (switched) {
+                            _showFeedback('已按新顺序播放，模式已切为顺序播放');
+                          }
+                        });
+                      },
                       onReorderEnd: (_) {
                         // 等落位动画与队列同步通知过后再解冻，
                         // 避免松手瞬间列表跳变。

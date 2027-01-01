@@ -55,7 +55,7 @@ class PrismShell extends StatefulWidget {
 }
 
 class _PrismShellState extends State<PrismShell>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final coordinator = ScanCoordinator();
   final _pageController = PageController();
   final _libraryKey = GlobalKey<_LibraryPageState>();
@@ -64,6 +64,28 @@ class _PrismShellState extends State<PrismShell>
   /// 搜索/抽屉开着时横滑不切页（先收起再切），
   /// 免得切走后返回键被看不见的搜索/抽屉消费。
   bool _pageDragBlocked = false;
+
+  /// 返回键单一仲裁（#8/#16）：本监听先于路由 PopScope
+  /// 收到系统返回，消费掉就不进 PopScope，在线页与曲库
+  /// 不会双触发。层序：边栏 > 曲库搜索/下钻 > 在线
+  /// （在线搜索/退在线交在线页自己的 PopScope）。
+  /// 不在曲库页时：在线开着先回曲库页露出它，不在
+  /// 不可见页里退在线/关搜索；其余交系统默认。
+  @override
+  Future<bool> didPopRoute() => _handleBack();
+
+  Future<bool> _handleBack() async {
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    final library = _libraryKey.currentState;
+    if (_tab != 0) {
+      if (library != null && library.onlineOpen) {
+        _switchTab(0);
+        return true;
+      }
+      return false;
+    }
+    return library?.handleBack() ?? false;
+  }
 
   /// 三页横滑切页手动驱动：PageView 本身不可滚，横滑经
   /// 方向锁定识别器（横向占优才锁定）后在此跟手移页，
@@ -102,12 +124,7 @@ class _PrismShellState extends State<PrismShell>
     final target = (page + (v < -300 ? 0.5 : (v > 300 ? -0.5 : 0)))
         .round()
         .clamp(0, 2);
-    if (target != _tab) setState(() => _tab = target);
-    _pageController.animateToPage(
-      target,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOutCubic,
-    );
+    _switchTab(target, duration: const Duration(milliseconds: 300));
   }
 
   void _pageDragCancel() {
@@ -120,12 +137,7 @@ class _PrismShellState extends State<PrismShell>
       0,
       2,
     );
-    if (target != _tab) setState(() => _tab = target);
-    _pageController.animateToPage(
-      target,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOutCubic,
-    );
+    _switchTab(target, duration: const Duration(milliseconds: 300));
   }
 
   /// 开始整理扫描后自动进二级页的防重入标记（扫描中与跳转间隙都算）。
@@ -152,10 +164,18 @@ class _PrismShellState extends State<PrismShell>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     coordinator.addListener(_changed);
     coordinator.onScanError = (e) {
       if (!mounted) return;
-      qSnack(context, e is ServiceError ? serviceErrorText(e) : '扫描失败，详情见诊断导出');
+      qSnack(
+        context,
+        e is EmptyScanScopeError
+            ? '未选择扫描目录，请在设置里选择后再扫描'
+            : e is ServiceError
+            ? serviceErrorText(e)
+            : '扫描失败，详情见诊断导出',
+      );
     };
     coordinator.loadCachedSongs();
     coordinator.maybeAutoScan();
@@ -171,19 +191,23 @@ class _PrismShellState extends State<PrismShell>
   bool _decisionOpen = false;
 
   /// 切标签页统一入口：离开曲库前先收起搜索/抽屉，
-  /// 不让不可见的浮层留到别的页消费返回键。
+  /// 不让不可见的浮层留到别的页消费返回键。同页重选
+  /// 不收浮层，但仍动画对齐（横滑取消/回弹靠它归位）。
   void _switchTab(
     int i, {
     Duration duration = const Duration(milliseconds: 420),
   }) {
-    if (i == _tab) return;
-    if (_tab == 0) _libraryKey.currentState?.closeOverlaysForTabSwitch();
-    setState(() => _tab = i);
-    _pageController.animateToPage(
-      i,
-      duration: duration,
-      curve: Curves.easeOutCubic,
-    );
+    if (i != _tab) {
+      if (_tab == 0) _libraryKey.currentState?.closeOverlaysForTabSwitch();
+      setState(() => _tab = i);
+    }
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        i,
+        duration: duration,
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   Future<void> _scanThenDecision({String? focusGroupKey}) async {
@@ -255,6 +279,7 @@ class _PrismShellState extends State<PrismShell>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     coordinator.removeListener(_changed);
     coordinator.onScanError = null;
     _launch.dispose();
@@ -332,13 +357,23 @@ class _PrismShellState extends State<PrismShell>
                           // 已有结果直接开，不重扫：取消/失败后
                           // 也能看现成结果。
                           onOpenDuplicates: () => _pushDecision(),
-                          onOpenFakeLossless: () => _push(
-                            context,
-                            PendingFixScreen(
-                              coordinator: coordinator,
-                              initialKind: PendingFixKind.fakeLossless,
-                            ),
-                          ),
+                          onOpenFakeLossless: () {
+                            // 检测关着时待完善不列假无损组，
+                            // 明说而不是跳过去找不到（#18）。
+                            if (!SettingsService
+                                .spectralEnabledNotifier
+                                .value) {
+                              qSnack(context, '假无损检测已关闭，可在设置里开启');
+                              return;
+                            }
+                            _push(
+                              context,
+                              PendingFixScreen(
+                                coordinator: coordinator,
+                                initialKind: PendingFixKind.fakeLossless,
+                              ),
+                            );
+                          },
                         ),
                       ),
                       _KeepAlivePage(
@@ -544,6 +579,10 @@ double _pageBottomInset(BuildContext context) =>
 /// 不直接弹出；播放页自下而上另走 _pushPlayer）。
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, QSlidePageRoute(builder: (_) => page));
+
+/// 回收站保留期文案（#19）：0 天是永不自动清理，
+/// 不能写成「0 天自动清理」。
+String trashRetentionLabel(int days) => days <= 0 ? '永不自动清理' : '$days 天自动清理';
 
 /// 播放页从简约播放器处展开：起始矩形就是一体底栏的
 /// 播放行位置，向上长满全屏；收回时缩回简约播放器。
@@ -1169,8 +1208,16 @@ class PlaylistDrawerLayerState extends State<PlaylistDrawerLayer> {
                         showPlaylistDrawerMenu(itemContext, playlist);
                       }
                     },
-                    onReorderItem: (oldIndex, newIndex) =>
-                        PlaylistService.reorderPlaylists(oldIndex, newIndex),
+                    onReorderItem: (oldIndex, newIndex) async {
+                      if (oldIndex == newIndex) return;
+                      final ok = await PlaylistService.reorderPlaylists(
+                        oldIndex,
+                        newIndex,
+                      );
+                      if (!ok && context.mounted) {
+                        qSnack(context, '顺序调整保存失败，已恢复原顺序');
+                      }
+                    },
                     itemCount: custom.length,
                     itemBuilder: (context, index) {
                       final playlist = custom[index];
@@ -1362,6 +1409,14 @@ class _LibraryPageState extends State<_LibraryPage>
   int _searchTabDirection = 1;
   String? _searchDrillTitle;
   List<SongFile>? _searchDrillSongs;
+
+  /// 搜索下钻的实时解析描述（#27）：kind=album/artist/
+  /// playlist，key=组名/歌单 id。列表每次按当前曲库/
+  /// 歌单重解析，删歌/删歌单后不留可点的旧快照。
+  String? _searchDrillKind;
+  String? _searchDrillKey;
+  (Object, String, String)? _searchDrillCacheKey;
+  List<SongFile>? _searchDrillCache;
   Timer? _searchCloseTimer;
 
   /// 搜索结果缓存：同来源同词不每帧全量搜索；
@@ -1384,6 +1439,11 @@ class _LibraryPageState extends State<_LibraryPage>
   int _libraryTabDirection = 1;
   String? _libraryDrillTitle;
   List<SongFile>? _libraryDrillSongs;
+
+  /// 曲库下钻的实时解析描述（#27）：kind=album/artist/
+  /// folder/playlist，key=组名（文件夹为完整路径）/歌单 id。
+  String? _libraryDrillKind;
+  String? _libraryDrillKey;
 
   /// 歌单边栏：与在线页共用 PlaylistDrawerLayer，
   /// 本页只管选歌单/进在线的回调。
@@ -1473,8 +1533,7 @@ class _LibraryPageState extends State<_LibraryPage>
       _searchEntering = true;
       _searchAllLibrary = false;
       _searchTab = 0;
-      _searchDrillTitle = null;
-      _searchDrillSongs = null;
+      _clearSearchDrill();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1486,8 +1545,26 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 退出搜索：先收键盘，搜索框随键盘下沉回播放行上方、
   /// 面板淡出，动画播完才卸载面板并让音乐栏升回。两段同步，
   /// 搜索框不跑到播放栏下面被压住。
-  void _closeSearch() {
-    if (!_searchOpen || _searchClosing) return;
+  void _closeSearch({bool immediate = false}) {
+    if (!_searchOpen) return;
+    if (immediate) {
+      // 切标签页时立即关（#16）：不等退出动画，
+      // 底栏同步升回，不在别的页留搜索状态。
+      _searchCloseTimer?.cancel();
+      _searchFocus.unfocus();
+      setState(() {
+        _searchOpen = false;
+        _searchClosing = false;
+        _searchEntering = false;
+        _query = '';
+        _searchTab = 0;
+        _clearSearchDrill();
+        _searchController.clear();
+      });
+      _librarySearchOpen.value = false;
+      return;
+    }
+    if (_searchClosing) return;
     _searchFocus.unfocus();
     setState(() {
       _searchClosing = true;
@@ -1501,8 +1578,7 @@ class _LibraryPageState extends State<_LibraryPage>
         _searchClosing = false;
         _query = '';
         _searchTab = 0;
-        _searchDrillTitle = null;
-        _searchDrillSongs = null;
+        _clearSearchDrill();
         _searchController.clear();
       });
       _librarySearchOpen.value = false;
@@ -1519,20 +1595,7 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 复位 _onlineSearchOpen 与底栏开关）。
   void closeOverlaysForTabSwitch() {
     if (_drawerOpen) _setDrawer(false);
-    if (_searchOpen) {
-      _searchCloseTimer?.cancel();
-      _searchFocus.unfocus();
-      setState(() {
-        _searchOpen = false;
-        _searchClosing = false;
-        _searchEntering = false;
-        _query = '';
-        _searchTab = 0;
-        _searchDrillTitle = null;
-        _searchDrillSongs = null;
-        _searchController.clear();
-      });
-    }
+    if (_searchOpen) _closeSearch(immediate: true);
     if (_onlineSearchOpen) {
       final online = _onlineKey.currentState;
       if (online != null) {
@@ -1581,6 +1644,17 @@ class _LibraryPageState extends State<_LibraryPage>
     // 当前歌单被删则回全部歌曲。
     if (_playlistId != null && PlaylistService.byId(_playlistId!) == null) {
       _playlistId = null;
+    }
+    // 下钻的歌单被删则退出下钻（#27），不留旧快照可点。
+    if (_libraryDrillKind == 'playlist' &&
+        _libraryDrillKey != null &&
+        PlaylistService.byId(_libraryDrillKey!) == null) {
+      _clearLibraryDrill();
+    }
+    if (_searchDrillKind == 'playlist' &&
+        _searchDrillKey != null &&
+        PlaylistService.byId(_searchDrillKey!) == null) {
+      _clearSearchDrill();
     }
     if (mounted) setState(() {});
   }
@@ -1868,6 +1942,114 @@ class _LibraryPageState extends State<_LibraryPage>
 
   void _setDrawer(bool open) => _drawerKey.currentState?.setOpen(open);
 
+  /// 外壳单一仲裁用：在线是否打开。
+  bool get onlineOpen => _onlineOpen;
+
+  /// 返回键层序（#8）：边栏 > 搜索（含搜索下钻）>
+  /// 曲库下钻。在线打开且边栏已关时返回 false，交
+  /// 在线页自己的 PopScope 处理搜索/退在线——同一
+  /// 次返回只走一层，不双触发。
+  bool handleBack() {
+    if (_drawerOpen) {
+      _setDrawer(false);
+      return true;
+    }
+    if (_onlineOpen) return false;
+    if (_searchOpen) {
+      if (_searchDrillTitle != null) {
+        setState(_clearSearchDrill);
+      } else {
+        _closeSearch();
+      }
+      return true;
+    }
+    if (_libraryDrillTitle != null) {
+      setState(_clearLibraryDrill);
+      return true;
+    }
+    return false;
+  }
+
+  void _clearSearchDrill() {
+    _searchDrillTitle = null;
+    _searchDrillSongs = null;
+    _searchDrillKind = null;
+    _searchDrillKey = null;
+    _searchDrillCacheKey = null;
+    _searchDrillCache = null;
+  }
+
+  void _clearLibraryDrill() {
+    _libraryDrillTitle = null;
+    _libraryDrillSongs = null;
+    _libraryDrillKind = null;
+    _libraryDrillKey = null;
+  }
+
+  /// 曲库下钻实时列表（#27）：按描述从当前曲库/歌单
+  /// 重解析；组/歌单已消失返回空列表（下钻头还在，
+  /// 可返回），不展示已删歌曲的旧快照。
+  List<SongFile>? _liveLibraryDrill() {
+    final kind = _libraryDrillKind;
+    final key = _libraryDrillKey;
+    if (_libraryDrillTitle == null) return null;
+    if (kind == null || key == null) return _libraryDrillSongs;
+    switch (kind) {
+      case 'playlist':
+        final playlist = PlaylistService.byId(key);
+        return playlist == null
+            ? const <SongFile>[]
+            : _resolvePlaylistSongs(playlist);
+      case 'album':
+        for (final g in _cachedGroups(1)) {
+          if (g.name == key) return g.songs;
+        }
+        return const <SongFile>[];
+      case 'artist':
+        for (final g in _cachedGroups(2)) {
+          if (g.name == key) return g.songs;
+        }
+        return const <SongFile>[];
+      case 'folder':
+        for (final g in _cachedGroups(3)) {
+          if (g.subtitle == key) return g.songs;
+        }
+        return const <SongFile>[];
+      default:
+        return _libraryDrillSongs;
+    }
+  }
+
+  /// 搜索下钻实时列表（#27）：同上，按当前搜索来源
+  /// 重解析并按来源身份缓存，不每帧全量分组。
+  List<SongFile>? _liveSearchDrill(List<SongFile> source) {
+    final kind = _searchDrillKind;
+    final key = _searchDrillKey;
+    if (_searchDrillTitle == null) return null;
+    if (kind == null || key == null) return _searchDrillSongs;
+    if (kind == 'playlist') {
+      final playlist = PlaylistService.byId(key);
+      return playlist == null
+          ? const <SongFile>[]
+          : _resolvePlaylistSongs(playlist);
+    }
+    final cacheKey = (identityHashCode(source), kind, key);
+    if (_searchDrillCacheKey == cacheKey && _searchDrillCache != null) {
+      return _searchDrillCache;
+    }
+    final groups = SearchService.allGroups(source, isAlbum: kind == 'album');
+    var songs = const <SongFile>[];
+    for (final g in groups) {
+      if (g.name == key) {
+        songs = g.songs;
+        break;
+      }
+    }
+    _searchDrillCacheKey = cacheKey;
+    _searchDrillCache = songs;
+    return songs;
+  }
+
   /// 在线页是否打开（与本地歌单同层切换）：边栏点
   /// 「在线」原地换内容、边栏收回，动画与进入歌单
   /// 完全一致，不走页面路由。退出时所在页面落盘，
@@ -1882,8 +2064,20 @@ class _LibraryPageState extends State<_LibraryPage>
     OnlineService.saveLastPageOnline(true);
   }
 
+  /// PopScope 路径下边栏刚被返回键收起的时刻：同一
+  /// 次返回若又触发在线页退出，忽略后者（#8 兜底，
+  /// 主仲裁在外壳 BackButtonListener）。
+  DateTime? _drawerBackAt;
+
   void _exitOnline() {
     if (!_onlineOpen) return;
+    final drawerBackAt = _drawerBackAt;
+    if (drawerBackAt != null &&
+        DateTime.now().difference(drawerBackAt) <
+            const Duration(milliseconds: 500)) {
+      _drawerBackAt = null;
+      return;
+    }
     setState(() {
       _onlineOpen = false;
       _onlineSearchOpen = false;
@@ -1896,7 +2090,7 @@ class _LibraryPageState extends State<_LibraryPage>
   /// 搜索清空、列表回顶。下钻中选歌单先清下钻回歌曲
   /// 标签，免得标题换了新歌单、列表还是旧下钻。
   void _selectPlaylist(String? id) {
-    _closeSearch();
+    _closeSearch(immediate: true);
     setState(() {
       _onlineOpen = false;
       _onlineSearchOpen = false;
@@ -1904,8 +2098,8 @@ class _LibraryPageState extends State<_LibraryPage>
       _currentLetter = '';
       _libraryTabDirection = _libraryTab == 0 ? _libraryTabDirection : -1;
       _libraryTab = 0;
-      _libraryDrillTitle = null;
-      _libraryDrillSongs = null;
+      _clearLibraryDrill();
+      _clearSearchDrill();
     });
     _librarySearchOpen.value = false;
     OnlineService.saveLastPageOnline(false);
@@ -1933,7 +2127,7 @@ class _LibraryPageState extends State<_LibraryPage>
     if (_searchAllLibrary) return widget.coordinator.allSongs;
     // 下钻列表（我喜欢/歌单/专辑/艺术家）内搜索只搜本列表，
     // 可切全库；普通歌单浏览搜当前歌单。
-    final drill = _libraryDrillSongs;
+    final drill = _liveLibraryDrill();
     if (drill != null) return drill;
     return _playlistId == null ? widget.coordinator.allSongs : _sourceSongs();
   }
@@ -2065,6 +2259,10 @@ class _LibraryPageState extends State<_LibraryPage>
           setState(() {
             _searchDrillTitle = group.name;
             _searchDrillSongs = group.songs;
+            _searchDrillKind = group.isAlbum ? 'album' : 'artist';
+            _searchDrillKey = group.name;
+            _searchDrillCacheKey = null;
+            _searchDrillCache = null;
           });
         },
         child: Container(
@@ -2156,6 +2354,10 @@ class _LibraryPageState extends State<_LibraryPage>
           setState(() {
             _searchDrillTitle = playlist.name;
             _searchDrillSongs = songs;
+            _searchDrillKind = 'playlist';
+            _searchDrillKey = playlist.id;
+            _searchDrillCacheKey = null;
+            _searchDrillCache = null;
           });
         },
         child: Container(
@@ -2270,8 +2472,7 @@ class _LibraryPageState extends State<_LibraryPage>
         onChanged: (i) => setState(() {
           _searchTabDirection = i >= _searchTab ? 1 : -1;
           _searchTab = i;
-          _searchDrillTitle = null;
-          _searchDrillSongs = null;
+          _clearSearchDrill();
         }),
       ),
     );
@@ -2289,8 +2490,7 @@ class _LibraryPageState extends State<_LibraryPage>
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => setState(() {
-              _searchDrillTitle = null;
-              _searchDrillSongs = null;
+              _clearSearchDrill();
             }),
             child: Padding(
               padding: const EdgeInsets.all(10),
@@ -2381,7 +2581,7 @@ class _LibraryPageState extends State<_LibraryPage>
     final query = _query.trim();
     final source = _searchSource();
     final favorites =
-        query.isEmpty && _searchTab == 0 && _searchDrillSongs == null
+        query.isEmpty && _searchTab == 0 && _searchDrillTitle == null
         ? _favoriteSongs()
         : const <SongFile>[];
     SearchResults? results;
@@ -2407,7 +2607,7 @@ class _LibraryPageState extends State<_LibraryPage>
     }
 
     final playlists = _searchPlaylists(query);
-    final drillSongs = _searchDrillSongs;
+    final drillSongs = _liveSearchDrill(source);
     final counts = <int?>[
       if (query.isEmpty) ...[
         null,
@@ -2526,8 +2726,7 @@ class _LibraryPageState extends State<_LibraryPage>
                                 TextSelection.collapsed(offset: r.length);
                             setState(() {
                               _query = r;
-                              _searchDrillTitle = null;
-                              _searchDrillSongs = null;
+                              _clearSearchDrill();
                             });
                           },
                           child: Container(
@@ -2633,17 +2832,19 @@ class _LibraryPageState extends State<_LibraryPage>
               restBottom: restBottom,
               onChanged: (v) => setState(() {
                 _query = v;
-                _searchDrillTitle = null;
-                _searchDrillSongs = null;
+                _clearSearchDrill();
               }),
               onSubmitted: _recordSearch,
               onCancel: _closeSearch,
-              leading: (_playlistId != null || _libraryDrillSongs != null)
+              leading: (_playlistId != null || _libraryDrillTitle != null)
                   ? GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => setState(
-                        () => _searchAllLibrary = !_searchAllLibrary,
-                      ),
+                      // 切范围清搜索下钻（#27）：下钻列表来自
+                      // 旧范围，留着会与新范围标签对不上。
+                      onTap: () => setState(() {
+                        _searchAllLibrary = !_searchAllLibrary;
+                        _clearSearchDrill();
+                      }),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -2654,10 +2855,12 @@ class _LibraryPageState extends State<_LibraryPage>
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
+                          // 标签按实际来源（#27）：下钻内搜的是
+                          // 下钻列表，优先写下钻名，不写歌单名。
                           _searchAllLibrary
                               ? '全库'
-                              : (_currentPlaylist?.name ??
-                                    _libraryDrillTitle ??
+                              : (_libraryDrillTitle ??
+                                    _currentPlaylist?.name ??
                                     '当前歌单'),
                           maxLines: 1,
                           style: TextStyle(
@@ -2695,8 +2898,7 @@ class _LibraryPageState extends State<_LibraryPage>
           onChanged: (i) => setState(() {
             _libraryTabDirection = i >= _libraryTab ? 1 : -1;
             _libraryTab = i;
-            _libraryDrillTitle = null;
-            _libraryDrillSongs = null;
+            _clearLibraryDrill();
           }),
         ),
       ),
@@ -2941,7 +3143,7 @@ class _LibraryPageState extends State<_LibraryPage>
 
   Widget _libraryTabContent(QTokens t) {
     final player = PlayerService.instance;
-    final drill = _libraryDrillSongs;
+    final drill = _liveLibraryDrill();
     if (drill != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2953,8 +3155,7 @@ class _LibraryPageState extends State<_LibraryPage>
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => setState(() {
-                    _libraryDrillTitle = null;
-                    _libraryDrillSongs = null;
+                    _clearLibraryDrill();
                   }),
                   child: Padding(
                     padding: const EdgeInsets.all(8),
@@ -3165,6 +3366,8 @@ class _LibraryPageState extends State<_LibraryPage>
             onTap: () => setState(() {
               _libraryDrillTitle = pl.name;
               _libraryDrillSongs = songs;
+              _libraryDrillKind = 'playlist';
+              _libraryDrillKey = pl.id;
             }),
           );
         },
@@ -3214,6 +3417,8 @@ class _LibraryPageState extends State<_LibraryPage>
                   onTap: () => setState(() {
                     _libraryDrillTitle = g.name;
                     _libraryDrillSongs = g.songs;
+                    _libraryDrillKind = 'album';
+                    _libraryDrillKey = g.name;
                   }),
                   child: Container(
                     padding: const EdgeInsets.all(10),
@@ -3282,6 +3487,8 @@ class _LibraryPageState extends State<_LibraryPage>
                 onTap: () => setState(() {
                   _libraryDrillTitle = g.name;
                   _libraryDrillSongs = g.songs;
+                  _libraryDrillKind = isFolder ? 'folder' : 'artist';
+                  _libraryDrillKey = isFolder ? g.subtitle : g.name;
                 }),
               ),
             );
@@ -3370,38 +3577,19 @@ class _LibraryPageState extends State<_LibraryPage>
     // 在歌手/专辑/歌单的歌曲列表里先退回标签列表。
     return PopScope(
       // 只在曲库为当前页时拦截：切到整理/我的后返回键
-      // 不被看不见的搜索/抽屉/下钻消费。
+      // 不被看不见的搜索/抽屉/下钻消费。是当前页时与
+      // 外壳单一仲裁同一层序（handleBack），系统返回先
+      // 被外壳仲裁消费，这里只作兜底。
       canPop:
           !widget.isCurrentPage ||
           (!_searchOpen &&
-              _libraryDrillSongs == null &&
+              _libraryDrillTitle == null &&
               !_onlineOpen &&
               !_drawerOpen),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || !widget.isCurrentPage) return;
-        // 边栏开着先收边栏，不直接退出应用。
-        if (_drawerOpen) {
-          _setDrawer(false);
-          return;
-        }
-        // 在线页返回由在线页自己的 PopScope 处理。
-        if (_onlineOpen) return;
-        if (!_searchOpen && _libraryDrillSongs != null) {
-          setState(() {
-            _libraryDrillTitle = null;
-            _libraryDrillSongs = null;
-          });
-          return;
-        }
-        if (!_searchOpen) return;
-        if (_searchDrillSongs != null) {
-          setState(() {
-            _searchDrillTitle = null;
-            _searchDrillSongs = null;
-          });
-        } else {
-          _closeSearch();
-        }
+        if (_drawerOpen) _drawerBackAt = DateTime.now();
+        handleBack();
       },
       child: Stack(
         children: [
@@ -4026,9 +4214,8 @@ class TrashRetentionRow extends StatelessWidget {
   const TrashRetentionRow({super.key, required this.onTap});
   final VoidCallback onTap;
 
-  static String subtitleFor(int days) => days == 0
-      ? '可恢复 · 删除记录 · 永不自动清理'
-      : '可恢复 · 删除记录 · $days 天自动清理';
+  static String subtitleFor(int days) =>
+      '可恢复 · 删除记录 · ${trashRetentionLabel(days)}';
 
   @override
   Widget build(BuildContext context) {

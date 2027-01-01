@@ -56,10 +56,11 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
         status = g.isEmpty ? '未发现重复歌词' : '发现 ${g.length} 组重复歌词';
       });
     } catch (e) {
+      AppLog.error('lrc scan failed', e);
       if (!mounted) return;
       setState(() {
         scanning = false;
-        status = '扫描失败，请重试';
+        status = '扫描失败，原因不明，详情见诊断导出';
       });
     }
   }
@@ -78,11 +79,27 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
     }
   }
 
+  /// 整组全勾、一个不保留的组数（#26）。
+  int get _zeroRetentionGroups {
+    var count = 0;
+    for (var i = 0; i < groups.length; i++) {
+      final sel = selections[i] ?? const <String>{};
+      if (groups[i].isNotEmpty &&
+          groups[i].every((f) => sel.contains(f.path))) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   Future<void> _confirmDeleteInner() async {
+    final zeroGroups = _zeroRetentionGroups;
     final ok = await qConfirm(
       context,
       title: '移入回收站',
-      content: '将把 $totalSelected 个重复的 .lrc 文件移入清聆回收站，可在回收站恢复（系统会弹出确认框）。',
+      content:
+          '将把 $totalSelected 个重复的 .lrc 文件移入清聆回收站，可在回收站恢复（系统会弹出确认框）。'
+          '${zeroGroups > 0 ? '\n注意：有 $zeroGroups 组已勾选全部副本，删除后这些组一份不保留。' : ''}',
       confirm: '移入回收站',
     );
     if (ok != true || !mounted) return;
@@ -111,15 +128,18 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
           ),
       ]);
     } catch (e) {
-      AppLog.warn('lrc pending delete list failed', e);
+      AppLog.error('lrc pending delete list failed', e);
       if (mounted) qSnack(context, '删除清单保存失败，未删除任何文件');
       return;
     }
+    var backupCount = 0;
+    int? deletedCount;
     try {
       // 先备份进回收站，只有成功备份的才删原文件。
       final records = await TrashService.moveToTrash(
         toDel.map((f) => f.path).toList(),
       );
+      backupCount = records.length;
       final idByPath = {for (final f in toDel) f.path: f.id};
       final result = await LrcScanner.deleteTargets([
         for (final r in records)
@@ -130,6 +150,7 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
             mtimeMs: r.mtimeMs,
           ),
       ]);
+      deletedCount = result.deleted.length;
       // 只回滚确认没删掉的；异常/未知绝不删备份（D4）。
       await TrashService.discardRecords([
         for (final r in records)
@@ -153,8 +174,17 @@ class _LrcDedupScreenState extends State<LrcDedupScreen> {
       );
       if (result.deleted.isNotEmpty) _scan();
     } catch (e) {
-      AppLog.warn('lrc delete failed', e);
-      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
+      AppLog.error('lrc delete failed', e);
+      if (mounted) {
+        qSnack(
+          context,
+          (deletedCount ?? 0) > 0
+              ? '已移入回收站 $deletedCount 个，后续处理没完成，请到回收站查看'
+              : backupCount > 0
+              ? '删除没完成，结果无法确认，请到回收站查看'
+              : '删除没完成，文件未动，请重试',
+        );
+      }
     }
   }
 

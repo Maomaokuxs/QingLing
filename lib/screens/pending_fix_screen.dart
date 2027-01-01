@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/song_file.dart';
+import '../services/app_log.dart';
 import '../services/lyrico_service.dart';
 import '../services/pending_fix_service.dart';
 import '../services/scan_coordinator.dart';
@@ -109,7 +110,10 @@ class _PendingFixScreenState extends State<PendingFixScreen> {
           }
       }
     } catch (e) {
-      if (mounted) qSnack(context, '打开编辑失败');
+      AppLog.error('pending fix edit failed', e);
+      if (mounted) {
+        qSnack(context, '打开编辑失败，原因不明，详情见诊断导出');
+      }
     } finally {
       _editing = false;
     }
@@ -204,7 +208,8 @@ class _PendingFixScreenState extends State<PendingFixScreen> {
       final caption = StringBuffer(
         scanning
             ? '正在重新扫描，修好的会自动划掉'
-            : '共 ${pending.totalSongs} 首待完善，点一首去 Lyrico 编辑',
+            : '共 ${pending.totalSongs} 首待完善，点一首去 Lyrico 编辑'
+                  '（假无损改标签不会消除，点行看说明）',
       );
       if (pending.uncheckedCount > 0) {
         caption.write(
@@ -261,8 +266,24 @@ class _PendingFixScreenState extends State<PendingFixScreen> {
                   leading: QSongCover(song: song, size: 46),
                   title: song.title.isEmpty ? song.displayName : song.title,
                   subtitle: _songSubtitle(kind, song),
-                  trailing: Icon(QIcons.edit, size: 20, color: t.primary),
-                  onTap: () => _editSong(song),
+                  trailing: Icon(
+                    kind == PendingFixKind.fakeLossless
+                        ? QIcons.info
+                        : QIcons.edit,
+                    size: 20,
+                    color: t.primary,
+                  ),
+                  // 假无损不是标签问题（#28）：不再引导去
+                  // Lyrico 编辑（改完回来还在队列的死循环），
+                  // 点行给出路说明。
+                  onTap: kind == PendingFixKind.fakeLossless
+                      ? () => qSnack(
+                          context,
+                          '疑似转制无损，改标签不会消除；'
+                          '可删除后换真无损文件，或在设置里关闭假无损检测',
+                          duration: const Duration(seconds: 6),
+                        )
+                      : () => _editSong(song),
                 ),
                 bottom: i == songs.length - 1,
               ),

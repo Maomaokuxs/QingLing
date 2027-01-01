@@ -37,7 +37,21 @@ class ScanAllResult {
   bool get accounted => songs.length + filtered + failedFiles == discovered;
 }
 
+/// 扫描范围为空（选了「以下目录」却没选任何目录）：
+/// 入口直接拒绝，不扫成 0 首、不盖完整章。
+class EmptyScanScopeError implements Exception {
+  const EmptyScanScopeError();
+  @override
+  String toString() => 'EmptyScanScopeError';
+}
+
 class AudioScanner {
+  /// 范围是否为空：非全库且目录列表无一有效路径。
+  static bool hasEmptyScope({
+    required bool scanAllDirs,
+    required List<String> scanDirs,
+  }) => !scanAllDirs && scanDirs.every((d) => d.trim().isEmpty);
+
   /// 短音频纳入判定：无时长永不纳入；30 秒以下仅开关打开时纳入。
   static bool shouldIncludeDuration(int durationMs, bool includeShort) =>
       durationMs > 0 && (includeShort || durationMs >= 30000);
@@ -67,7 +81,16 @@ class AudioScanner {
     bool includeShort = false,
   }) {
     const audioExts = {
-      'mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'wma', 'opus', 'aiff', 'mp2',
+      'mp3',
+      'flac',
+      'wav',
+      'm4a',
+      'aac',
+      'ogg',
+      'wma',
+      'opus',
+      'aiff',
+      'mp2',
     };
     final result = <SongFile>[];
     final seenPaths = <String>{};
@@ -143,9 +166,7 @@ class AudioScanner {
           filtered++;
           continue;
         }
-        final displayName = displayNameRaw.isNotEmpty
-            ? displayNameRaw
-            : title;
+        final displayName = displayNameRaw.isNotEmpty ? displayNameRaw : title;
         final ext = displayName.contains('.')
             ? displayName.split('.').last.toLowerCase()
             : (path.contains('.') ? path.split('.').last.toLowerCase() : 'mp3');
@@ -194,12 +215,13 @@ class AudioScanner {
     void Function(String stage, double fraction, int processed, int total)?
     onMediaProgress,
   }) async {
-    // 空范围守卫：限定目录但没选目录时直接失败，不扫成 0 首、不盖章。
-    final scopeAllDirs =
+    // 空范围守卫（#13）：在请求权限/遍历之前拒绝，
+    // 绝不把「没选目录」扫成 0 首完整结果。
+    final effectiveAllDirs =
         scanAllDirs ?? SettingsService.scanAllDirsNotifier.value;
-    final scopeDirs = scanDirs ?? SettingsService.scanDirsNotifier.value;
-    if (SettingsService.isEmptyScanScope(scopeAllDirs, scopeDirs)) {
-      throw const ServiceError(ServiceErrorCode.scanScopeEmpty);
+    final effectiveDirs = scanDirs ?? SettingsService.scanDirsNotifier.value;
+    if (hasEmptyScope(scanAllDirs: effectiveAllDirs, scanDirs: effectiveDirs)) {
+      throw const EmptyScanScopeError();
     }
     // 1. 请求权限 - 适配 Android 13+ READ_MEDIA_AUDIO 与旧版 READ_EXTERNAL_STORAGE
     Permission perm = Permission.audio;
@@ -226,7 +248,7 @@ class AudioScanner {
       ScanChannel.channel.setMethodCallHandler((call) async {
         if (call.method == 'scanProgress') {
           if (call.arguments is! Map) return null;
-        final args = Map<String, dynamic>.from(call.arguments as Map);
+          final args = Map<String, dynamic>.from(call.arguments as Map);
           final stage = (args['stage'] as String?) ?? 'meta';
           final processed = (args['processed'] as num?)?.toInt() ?? 0;
           final total = (args['total'] as num?)?.toInt() ?? 0;

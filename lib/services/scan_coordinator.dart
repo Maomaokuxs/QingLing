@@ -16,6 +16,8 @@ import 'service_error.dart';
 import 'settings_service.dart';
 import 'similarity_service.dart';
 
+export 'audio_scanner.dart' show EmptyScanScopeError;
+
 /// 原生媒体扫描的函数签名，与 [AudioScanner.scanAll] 一致，测试可注入假实现。
 typedef ScanAllFn =
     Future<ScanAllResult> Function({
@@ -368,7 +370,8 @@ class ScanCoordinator extends ChangeNotifier {
         ? <String>{}
         : QualityService.autoSelectByRule(
             grp.songs,
-            keepBest: settings?.keepBest ?? SettingsService.keepBestNotifier.value,
+            keepBest:
+                settings?.keepBest ?? SettingsService.keepBestNotifier.value,
             rule: settings?.keepRule ?? SettingsService.keepRuleNotifier.value,
             preferredDir:
                 settings?.keepDir ?? SettingsService.keepDirNotifier.value,
@@ -439,6 +442,22 @@ class ScanCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 整组全勾、一个不保留的组数（#26）：删除确认据此
+  /// 单独警告，不能再套「每组保留 N 个」的说法。
+  static int zeroRetentionGroupCount(
+    List<DuplicateGroup> groups,
+    Map<String, Set<String>> selections,
+  ) {
+    var count = 0;
+    for (final g in groups) {
+      final sel = selections[g.key] ?? const <String>{};
+      if (g.songs.isNotEmpty && g.songs.every((s) => sel.contains(s.path))) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   /// 单组反选。
   void invertSelection(DuplicateGroup g) {
     final sel = selections[g.key] ?? {};
@@ -507,6 +526,20 @@ class ScanCoordinator extends ChangeNotifier {
   /// 不覆盖上次完整结果，状态行恢复扫描前，不卡「正在扫描」。
   Future<ScanOutcome> scan() async {
     if (scanning) return ScanOutcome.cancelled;
+    // 空范围守卫（#13）：没选目录不启动扫描、不覆盖上次
+    // 完整结果、不盖章；明确报错让用户去设置选目录。
+    if (AudioScanner.hasEmptyScope(
+      scanAllDirs: SettingsService.scanAllDirsNotifier.value,
+      scanDirs: SettingsService.scanDirsNotifier.value,
+    )) {
+      const error = EmptyScanScopeError();
+      lastScanError = error;
+      needsRescan = true;
+      status = '未选择扫描目录';
+      notifyListeners();
+      onScanError?.call(error);
+      return ScanOutcome.failed;
+    }
     final totalSw = Stopwatch()..start();
     final stageMs = <String, int>{};
     var newOrChanged = -1;
@@ -566,7 +599,7 @@ class ScanCoordinator extends ChangeNotifier {
       stageMs['mediaScanMs'] = sw.elapsedMilliseconds;
       if (_cancelRequested) return _finishCancelled(prevStatus);
       if (!isCompleteScan(scanResult)) {
-        AppLog.warn(
+        AppLog.error(
           '[song_dedup] scan incomplete: discovered=${scanResult.discovered} '
           'unreadableDirs=${scanResult.unreadableDirs} '
           'failedFiles=${scanResult.failedFiles} '
@@ -692,7 +725,10 @@ class ScanCoordinator extends ChangeNotifier {
           final memberPaths = grp.songs.map((s) => s.path).toSet();
           newSelections[grp.key] = override.intersection(memberPaths);
         } else {
-          newSelections[grp.key] = autoSelectionFor(grp, settings: keepSettings);
+          newSelections[grp.key] = autoSelectionFor(
+            grp,
+            settings: keepSettings,
+          );
         }
       }
       stageMs['autoSelectMs'] = sw.elapsedMilliseconds;

@@ -46,9 +46,15 @@ class _HomeScreenState extends State<HomeScreen> {
   late final ScanCoordinator coordinator =
       widget.coordinator ?? ScanCoordinator();
   bool get scanning => coordinator.scanning;
-  String get status => coordinator.lastScanError == null
-      ? coordinator.status
-      : '扫描失败: ${errorDisplayText(coordinator.lastScanError!)}';
+  String get status {
+    final error = coordinator.lastScanError;
+    if (error == null) return coordinator.status;
+    if (error is EmptyScanScopeError) {
+      return '未选择扫描目录，请在设置里选择后再扫描';
+    }
+    return '扫描失败，${errorDisplayText(error)}';
+  }
+
   double get scanProgress => coordinator.scanProgress;
   String get scanPhase => coordinator.scanPhase;
   List<DuplicateGroup> get groups => coordinator.groups;
@@ -164,6 +170,7 @@ class _HomeScreenState extends State<HomeScreen> {
         await _playFromStart(s);
       }
     } catch (e) {
+      AppLog.error('home preview failed', e);
       if (!mounted) return;
       qSnack(context, '无法试听');
     }
@@ -174,6 +181,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await _playFromStart(s);
     } catch (e) {
+      AppLog.error('home compare preview failed', e);
       if (!mounted) return;
       qSnack(context, '无法试听');
     }
@@ -301,7 +309,7 @@ class _HomeScreenState extends State<HomeScreen> {
           showUpdatePrompt(context, result.info!, automatic: true);
         }
       } catch (e) {
-        AppLog.warn('home_screen ignored error', e);
+        AppLog.info('home_screen ignored error', e);
       }
     });
   }
@@ -395,6 +403,25 @@ class _HomeScreenState extends State<HomeScreen> {
     };
   }
 
+  /// 删除确认说明（#26/#19）：有整组全勾时单独警告
+  /// 「一首不保留」，不再套保留规则；保留期按真实设置
+  /// 写，0 天是永不自动清理，不写成 0 天内。
+  String _deleteConfirmText(Map<DuplicateGroup, List<SongFile>> toDelete) {
+    final days = SettingsService.trashRetentionDaysNotifier.value;
+    final retention = days <= 0 ? '回收站永不自动清理，可撤销恢复' : '可在 $days 天内撤销恢复';
+    final zeroGroups = ScanCoordinator.zeroRetentionGroupCount(
+      toDelete.keys.toList(),
+      selections,
+    );
+    if (zeroGroups > 0) {
+      return '文件将移至回收站，$retention。'
+          '注意：有 $zeroGroups 组已勾选全部副本，删除后这些组一首不保留。';
+    }
+    return '文件将移至回收站，$retention。'
+        '每组保留规则：${_keepRuleLabel()}，每组保留 '
+        '${SettingsService.keepBestNotifier.value} 个。';
+  }
+
   Future<void> _confirmDelete() async {
     if (_deleting) return;
     _deleting = true;
@@ -451,7 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                '文件将移至回收站，可在 30 天内撤销恢复。每组保留规则：${_keepRuleLabel()}，每组保留 ${SettingsService.keepBestNotifier.value} 个。',
+                _deleteConfirmText(toDelete),
                 style: TextStyle(
                   fontSize: 12,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -505,16 +532,19 @@ class _HomeScreenState extends State<HomeScreen> {
         snapshot.values.toList(),
       );
     } catch (e) {
-      AppLog.warn('home pending delete list failed', e);
+      AppLog.error('home pending delete list failed', e);
       if (mounted) qSnack(context, '删除清单保存失败，未删除任何文件');
       return;
     }
+    var backupCount = 0;
+    int? deletedCount;
     try {
       // 安全删除：先备份到回收站再删除。只有成功备份的
       // 文件才删——没进回收站的绝不能动，否则就是丢数据。
       final trashRecords = await TrashService.moveToTrash(
         snapshot.keys.toList(),
       );
+      backupCount = trashRecords.length;
       final recordByPath = {for (final r in trashRecords) r.originalPath: r};
       final notBackedUp = snapshot.keys
           .where((path) => !recordByPath.containsKey(path))
@@ -529,6 +559,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ];
       final result = await DeleteService.deleteTargets(targets);
+      deletedCount = result.deleted.length;
       // 只回滚确认没删掉的；unknown 绝不回滚（D4），
       // 宁可留一份可恢复副本。
       await TrashService.discardRecords([
@@ -622,11 +653,7 @@ class _HomeScreenState extends State<HomeScreen> {
               label: '导出报告',
               secondary: true,
               onTap: () async {
-                final ok = await ShareService.shareText(
-                  _buildDeleteReport(deletedRecords),
-                  title: '分享清理报告',
-                );
-                if (!ok && c.mounted) qSnack(c, '分享未完成，可重试');
+                if (!ok) qSnackMessenger(messenger, '分享没打开，请重试');
               },
             ),
             QButton(label: '完成', onTap: () => Navigator.pop(c)),
@@ -634,9 +661,20 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     } catch (e) {
-      // 异常时状态未知：不回滚任何备份，pending 清单保留。
-      AppLog.warn('home delete failed', e);
-      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
+      // 按实际阶段报状态，不声称没确认的备份/删除结果：
+      // 备份前抛错原文件未动；已确认删掉的如实报数；
+      // 中间阶段结果无法确认，指到回收站核对。
+      AppLog.error('home delete failed', e);
+      if (mounted) {
+        qSnack(
+          context,
+          (deletedCount ?? 0) > 0
+              ? '已删 $deletedCount 个，后续处理没完成，请到回收站查看'
+              : backupCount > 0
+              ? '删除没完成，结果无法确认，请到回收站查看'
+              : '删除没完成，文件未动，请重试',
+        );
+      }
     }
   }
 
