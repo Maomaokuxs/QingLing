@@ -185,7 +185,7 @@ class DataOverviewService {
         bytes: thumbs.bytes,
         countLabel: '${thumbs.count} 个文件 · 上限 50 MB',
         cleanable: true,
-        cleanNote: '清除后封面会重新生成，刚打开曲库时可能短暂空白。',
+        cleanNote: '清除后封面会重新生成，刚打开曲库时短暂空白。',
       ),
     );
 
@@ -240,7 +240,7 @@ class DataOverviewService {
         bytes: logBytes,
         countLabel: '$logCount 个文件 · 上限 1 MB',
         cleanable: true,
-        cleanNote: '清除后不影响使用；反馈问题时可能需要日志，建议保留。',
+        cleanNote: '清除后不影响使用；反馈问题时需要日志，建议保留。',
       ),
     );
 

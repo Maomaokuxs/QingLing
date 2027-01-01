@@ -154,7 +154,7 @@ class _TrashScreenState extends State<TrashScreen> {
     final counts = _counts ?? await TrashService.fileCounts();
     if (!mounted || counts.total == 0) return;
     final orphanNote = !counts.logOk
-        ? '（记录读取失败，其中可能有无记录文件）'
+        ? '（记录读取失败）'
         : counts.orphan > 0
         ? '（含 ${counts.orphan} 个无记录文件）'
         : '';
@@ -231,7 +231,7 @@ class _TrashScreenState extends State<TrashScreen> {
         qSnack(context, saved.created ? '已分享，导出记录已保存' : '已分享，已有相同导出记录，未重复保存');
       }
     } catch (_) {
-      if (mounted) qSnack(context, '已分享，但导出记录保存失败（历史清单可能损坏）');
+      if (mounted) qSnack(context, '已分享，但导出记录保存失败');
     }
     if (mounted) _load();
   }
@@ -321,7 +321,7 @@ class _TrashScreenState extends State<TrashScreen> {
                     children: [
                       const QSection('回收站文件'),
                       if (_recordsFailed)
-                        _errorState('回收站记录读取失败，文件可能还在。\n点重试重新读取。')
+                        _errorState('回收站记录读取失败。\n点重试重新读取。')
                       else if (records.isEmpty && (_counts?.orphan ?? 0) > 0)
                         QRow(
                           leading: const QIconTile(QIcons.warning),
@@ -376,7 +376,7 @@ class _TrashScreenState extends State<TrashScreen> {
                     children: [
                       const QSection('删除记录'),
                       if (_listsFailed)
-                        _errorState('删除记录读取失败，记录可能还在。\n点重试重新读取。')
+                        _errorState('删除记录读取失败。\n点重试重新读取。')
                       else if (lists.isEmpty)
                         const QEmpty(
                           '暂无删除记录',

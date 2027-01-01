@@ -202,7 +202,7 @@ class _ExportListDetailScreenState extends State<ExportListDetailScreen> {
                     ? const QLoading()
                     : _loadFailed
                     ? QEmpty(
-                        '清单状态读取失败，歌曲可能还在回收站。\n点重试重新读取。',
+                        '清单状态读取失败。\n点重试重新读取。',
                         icon: QIcons.warning,
                         actionLabel: '重试',
                         onAction: _load,
