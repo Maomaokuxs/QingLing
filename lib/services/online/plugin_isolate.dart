@@ -403,14 +403,13 @@ class PluginIsolateRuntime {
 void _pluginIsolateMain(SendPort mainPort) {
   final port = ReceivePort();
   mainPort.send(port.sendPort);
-  // 堆上限 96MiB：wrapper 不传 memoryLimit，直接构造底层
-  // runtime。响应上限 16MiB、桥上多份拷贝，64MiB 可能误杀
-  // 大响应插件，先 96MiB 真机再校准。超限 QuickJS 抛
-  // out of memory，主 isolate 据此销毁重建（见 _request）。
-  final runtime = QuickJsRuntime2(
-    stackSize: 1024 * 1024,
-    memoryLimit: 96 * 1024 * 1024,
-  )..enableHandlePromises();
+  // 不传 memoryLimit：flutter_js_runtime 1.1.0 自带原生库
+  // 没有 jsSetMemoryLimit 符号（Android/Linux 实查均缺），
+  // 传了 isolate 构造即抛错死亡、所有音源报运行时已终止。
+  // 堆上限暂无原生支持，靠超时硬终止+响应/并发上限兜底；
+  // OOM 文案检测保留，待原生库补符号再启用上限。
+  final runtime = QuickJsRuntime2(stackSize: 1024 * 1024)
+    ..enableHandlePromises();
   PluginHost.installWithBridge(runtime, (channel, args) async {
     final replyPort = ReceivePort();
     mainPort.send({

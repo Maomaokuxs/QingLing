@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -62,5 +63,14 @@ void main() {
     expect(musicFreeShimJs, contains('secureRandomBytes(Math.max(0, n | 0))'));
     expect(lxShimJs, contains('internal.secureRandomBytes(n)'));
     expect(lxShimJs, isNot(contains('Math.random')));
+  });
+
+  test('运行时不传 memoryLimit（原生库缺 jsSetMemoryLimit 符号）', () {
+    // flutter_js_runtime 1.1.0 自带原生库无此符号，传了
+    // isolate 构造即死、所有音源报运行时已终止（实测）。
+    final src = File(
+      'lib/services/online/plugin_isolate.dart',
+    ).readAsStringSync();
+    expect(src, isNot(contains('memoryLimit:')));
   });
 }
