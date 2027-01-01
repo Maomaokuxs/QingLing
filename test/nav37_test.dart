@@ -223,4 +223,13 @@ void main() {
     expect(find.textContaining('可删除后换真无损文件'), findsOneWidget);
     await tester.pump(const Duration(seconds: 7));
   });
+
+  test('#16 返回键单一仲裁无500ms守卫', () {
+    final shell = File('lib/screens/prism_shell.dart').readAsStringSync();
+    final online = File('lib/screens/online_screen.dart').readAsStringSync();
+    expect(shell.contains('_drawerBackAt'), isFalse);
+    expect(shell, contains('online.handleBack()'));
+    expect(online, contains('bool handleBack()'));
+    expect(online.contains('return PopScope('), isFalse);
+  });
 }

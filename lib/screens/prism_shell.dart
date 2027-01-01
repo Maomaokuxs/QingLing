@@ -1954,7 +1954,12 @@ class _LibraryPageState extends State<_LibraryPage>
       _setDrawer(false);
       return true;
     }
-    if (_onlineOpen) return false;
+    if (_onlineOpen) {
+      final online = _onlineKey.currentState;
+      if (online != null) return online.handleBack();
+      _exitOnline();
+      return true;
+    }
     if (_searchOpen) {
       if (_searchDrillTitle != null) {
         setState(_clearSearchDrill);
@@ -2064,20 +2069,8 @@ class _LibraryPageState extends State<_LibraryPage>
     OnlineService.saveLastPageOnline(true);
   }
 
-  /// PopScope 路径下边栏刚被返回键收起的时刻：同一
-  /// 次返回若又触发在线页退出，忽略后者（#8 兜底，
-  /// 主仲裁在外壳 BackButtonListener）。
-  DateTime? _drawerBackAt;
-
   void _exitOnline() {
     if (!_onlineOpen) return;
-    final drawerBackAt = _drawerBackAt;
-    if (drawerBackAt != null &&
-        DateTime.now().difference(drawerBackAt) <
-            const Duration(milliseconds: 500)) {
-      _drawerBackAt = null;
-      return;
-    }
     setState(() {
       _onlineOpen = false;
       _onlineSearchOpen = false;
@@ -3588,7 +3581,6 @@ class _LibraryPageState extends State<_LibraryPage>
               !_drawerOpen),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || !widget.isCurrentPage) return;
-        if (_drawerOpen) _drawerBackAt = DateTime.now();
         handleBack();
       },
       child: Stack(

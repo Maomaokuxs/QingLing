@@ -180,6 +180,17 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     _loadBrowse();
   }
 
+  /// 外壳单一仲裁调用（#16）：搜索开着先退搜索，
+  /// 否则退在线。一次返回只走一层。
+  bool handleBack() {
+    if (_searchOpen) {
+      _closeSearch();
+    } else {
+      widget.onExitOnline?.call();
+    }
+    return true;
+  }
+
   String get _cacheKey => '$_platform:$_tab';
 
   Future<void> _loadBrowse({bool force = false}) async {
@@ -683,17 +694,9 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     // 点本地歌单同一去向），不设返回入口。整页不被
     // 键盘顶起由外壳 Scaffold 保证（与曲库一致），
     // 搜索框自己贴键盘升起。
-    return PopScope(
-      canPop: !widget.isCurrentPage,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop || !widget.isCurrentPage) return;
-        if (_searchOpen) {
-          _closeSearch();
-        } else {
-          widget.onExitOnline?.call();
-        }
-      },
-      child: ColoredBox(
+    // 返回键单一仲裁在外壳（#16）：本页不再挂 PopScope，
+    // 免得与曲库 PopScope 同一次返回双触发。
+    return ColoredBox(
         color: t.page,
         child: Stack(
           children: [
@@ -816,7 +819,6 @@ class OnlineHomePageState extends State<OnlineHomePage> {
             if (_searchOpen && hasEnabled) _searchPanel(t),
           ],
         ),
-      ),
     );
   }
 
