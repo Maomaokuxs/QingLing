@@ -10,6 +10,7 @@ import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/backup_service.dart';
 import 'package:song_dedup/services/data_dir.dart';
 import 'package:song_dedup/services/export_list_service.dart';
+import 'package:song_dedup/services/media_tags_service.dart';
 import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/online_service.dart';
 import 'package:song_dedup/services/online/plugin_host.dart';
@@ -56,9 +57,7 @@ void main() {
           (call) async => tmp.path,
         );
     addTearDown(
-      () => TestDefaultBinaryMessengerBinding
-          .instance
-          .defaultBinaryMessenger
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
             const MethodChannel('plugins.flutter.io/path_provider'),
             null,
@@ -127,9 +126,7 @@ void main() {
           (call) async => tmp.path,
         );
     addTearDown(
-      () => TestDefaultBinaryMessengerBinding
-          .instance
-          .defaultBinaryMessenger
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
             const MethodChannel('plugins.flutter.io/path_provider'),
             null,
@@ -182,9 +179,7 @@ void main() {
           (call) async => tmp.path,
         );
     addTearDown(
-      () => TestDefaultBinaryMessengerBinding
-          .instance
-          .defaultBinaryMessenger
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
             const MethodChannel('plugins.flutter.io/path_provider'),
             null,
@@ -315,14 +310,10 @@ void main() {
       isFalse,
     );
     expect(
-      PluginHost.exceedsHostResponseLimit(
-        PluginHost.hostResponseMaxBytes + 1,
-      ),
+      PluginHost.exceedsHostResponseLimit(PluginHost.hostResponseMaxBytes + 1),
       isTrue,
     );
-    final src = File(
-      'lib/services/online/plugin_host.dart',
-    ).readAsStringSync();
+    final src = File('lib/services/online/plugin_host.dart').readAsStringSync();
     expect(src, isNot(contains('bytes.removeRange(16 * 1024 * 1024')));
     expect(src, contains('音源响应过大'));
   });
@@ -420,5 +411,21 @@ void main() {
     raw['savedAt'] = '不是时间';
     await f.writeAsString(jsonEncode(raw));
     expect(await ScanCache.load('all'), isNull, reason: 'savedAt 不伪造新鲜');
+  });
+
+  test('#19 检测缺字段算未知不默认 false', () {
+    expect(MediaTagsService.parseTagsResult({'hasCover': true}), isNull);
+    expect(
+      MediaTagsService.parseTagsResult({'hasCover': 'yes', 'hasLyrics': true}),
+      isNull,
+    );
+    expect(
+      MediaTagsService.parseTagsResult({'hasCover': false, 'hasLyrics': true}),
+      {'hasCover': false, 'hasLyrics': true},
+    );
+    final cache = MediaTagsCache({
+      '/a/1.mp3': {'size': 10, 'mtime': 5, 'lrcSig': '0|0', 'hasCover': true},
+    });
+    expect(cache.get('/a/1.mp3', 10, mtime: 5, lrcSig: '0|0'), isNull);
   });
 }

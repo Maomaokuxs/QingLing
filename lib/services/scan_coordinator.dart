@@ -124,6 +124,7 @@ class ScanCoordinator extends ChangeNotifier {
 
   /// 封面/歌词批量检测是否正在后台跑（待完善页显示检测中）。
   bool mediaTagsChecking = false;
+  int mediaTagsCheckFailed = 0;
 
   /// 检测结果持久缓存的内存实例：批量检测与失效共用同一份，
   /// 避免各 load 一份互相覆盖落盘。
@@ -798,11 +799,10 @@ class ScanCoordinator extends ChangeNotifier {
             !setEq(ignoredDuring, _ignoredDuringScan) ||
             overrides.length != _selectionOverridesDuringScan.length ||
             overrides.entries.any(
-              (e) =>
-                  !setEq(
-                    e.value,
-                    _selectionOverridesDuringScan[e.key] ?? const {},
-                  ),
+              (e) => !setEq(
+                e.value,
+                _selectionOverridesDuringScan[e.key] ?? const {},
+              ),
             );
         mutationsSettled = !changedSinceSnapshot;
         if (changedSinceSnapshot && attempt < 2) continue;
@@ -848,8 +848,7 @@ class ScanCoordinator extends ChangeNotifier {
         ..clear()
         ..addAll(newSelections);
       // 扫描中改过设置：本轮按快照完成，标记待重扫（M10）。
-      needsRescan =
-          scanScopeKey() != settings.scopeKey || !mutationsSettled;
+      needsRescan = scanScopeKey() != settings.scopeKey || !mutationsSettled;
       status = g.isEmpty ? '未发现重复（共 $totalSongs 首）' : '发现 ${g.length} 组重复';
       notifyListeners();
       unawaited(CoverArtService.prebuild(allSongs));
@@ -962,15 +961,61 @@ class ScanCoordinator extends ChangeNotifier {
 
   Future<void> _runMediaTagsCheck(List<SongFile> targets) async {
     var filled = 0;
+    mediaTagsCheckFailed = 0;
     try {
       final cache = await _loadTagsCache();
       var sinceFlush = 0;
       for (final song in targets) {
+        // 逐首隔离（#19）：单首异常只记失败继续下一首，
+        // 不整轮卡死、其余歌的检测不被拖住。
+        try {
+          await _checkOneMediaTag(song, cache, () {
+            filled++;
+            sinceFlush++;
+          });
+        } catch (e) {
+          mediaTagsCheckFailed++;
+          AppLog.warn('media tags check one failed', e);
+          continue;
+        }
+        if (sinceFlush >= 25) {
+          sinceFlush = 0;
+          try {
+            await cache.flush();
+          } catch (e) {
+            AppLog.warn('media tags flush failed', e);
+          }
+          notifyListeners();
+        }
+      }
+      if (sinceFlush > 0) {
+        try {
+          await cache.flush();
+        } catch (e) {
+          AppLog.warn('media tags flush failed', e);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('scan_coordinator ignored error', e);
+    } finally {
+      mediaTagsChecking = false;
+      notifyListeners();
+      if (filled > 0 && !_disposed) ensureMediaTagsChecked();
+    }
+  }
+
+  Future<void> _checkOneMediaTag(
+    SongFile song,
+    MediaTagsCache cache,
+    void Function() onFilled,
+  ) async {
+    {
+      {
         if (_disposed) return;
         // 等待期间可能已被别的路径填上（如编辑后失效重查），跳过。
         if (hasCoverMap.containsKey(song.path) &&
             hasLyricsMap.containsKey(song.path)) {
-          continue;
+          return;
         }
         final lrcSig = await MediaTagsCache.lrcSignature(song.path);
         var r = cache.get(
@@ -995,27 +1040,15 @@ class ScanCoordinator extends ChangeNotifier {
           hasCoverMap[song.path] = r['hasCover']!;
           hasLyricsMap[song.path] = r['hasLyrics']!;
           _tagsVersion++;
-          filled++;
-          if (++sinceFlush >= 25) {
-            sinceFlush = 0;
-            await cache.flush();
-            notifyListeners();
-          }
+          onFilled();
+        } else {
+          mediaTagsCheckFailed++;
         }
         // 原生调用后稍歇，别和封面预建抢原生线程池；缓存命中不歇。
         if (!fromCache) {
           await Future.delayed(const Duration(milliseconds: 10));
         }
       }
-      if (sinceFlush > 0) await cache.flush();
-    } catch (e) {
-      AppLog.warn('scan_coordinator ignored error', e);
-    } finally {
-      mediaTagsChecking = false;
-      notifyListeners();
-      // 跑的过程中若新扫描换了曲库，新歌还没查：有进展就接着查一轮。
-      // 原生查不到的歌 filled 不涨，不会无限重试。
-      if (filled > 0 && !_disposed) ensureMediaTagsChecked();
     }
   }
 

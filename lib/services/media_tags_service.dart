@@ -12,17 +12,24 @@ import 'native_channels.dart';
 
 /// 封面/歌词检测服务：native 查内嵌封面 + 同名 .lrc，结果按 path+size+mtime 缓存。
 class MediaTagsService {
+  /// 解析原生检测结果（纯逻辑可测）：两字段必须是 bool，
+  /// 缺字段/类型不对返回 null 表示未知（#19），
+  /// 不默认 false 冒充「确认没有封面/歌词」。
+  static Map<String, bool>? parseTagsResult(Object? r) {
+    if (r is! Map) return null;
+    final cover = r['hasCover'];
+    final lyrics = r['hasLyrics'];
+    if (cover is! bool || lyrics is! bool) return null;
+    return {'hasCover': cover, 'hasLyrics': lyrics};
+  }
+
   /// 返回 {'hasCover': bool, 'hasLyrics': bool}，失败返回 null
   static Future<Map<String, bool>?> checkTags(int id, String path) async {
     try {
       final r = await ScanChannel.channel
           .invokeMethod('mediaTags', {'id': id, 'path': path})
           .timeout(const Duration(seconds: 15));
-      final m = Map<String, dynamic>.from(r as Map);
-      return {
-        'hasCover': m['hasCover'] == true,
-        'hasLyrics': m['hasLyrics'] == true,
-      };
+      return parseTagsResult(r);
     } catch (e) {
       AppLog.warn('media_tags_service error', e);
       return null;
@@ -120,10 +127,8 @@ class MediaTagsCache {
     if (e['size'] != size || e['mtime'] != mtime || e['lrcSig'] != lrcSig) {
       return null;
     }
-    return {
-      'hasCover': e['hasCover'] == true,
-      'hasLyrics': e['hasLyrics'] == true,
-    };
+    // 缓存条目缺字段同样算未知不命中（#19）。
+    return MediaTagsService.parseTagsResult(e);
   }
 
   Future<void> put(
