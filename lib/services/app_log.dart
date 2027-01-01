@@ -53,7 +53,17 @@ class AppLog {
       if (e.value == null) continue;
       var v = '${e.value}';
       final k = e.key.toLowerCase();
-      if (k.contains('token') || k.contains('cookie') || k.contains('sign')) {
+      if (k.contains('token') ||
+          k.contains('cookie') ||
+          k.contains('sign') ||
+          k == 'title' ||
+          k == 'name' ||
+          k == 'song' ||
+          k == 'artist' ||
+          k == 'album' ||
+          k == 'path' ||
+          k == 'file' ||
+          k == 'filename') {
         v = '<redacted>';
       } else if (v.startsWith('http://') || v.startsWith('https://')) {
         v = Uri.tryParse(v)?.host ?? '<url>';
@@ -101,6 +111,24 @@ class AppLog {
       'Bearer <redacted>',
     );
     s = s.replaceAll(RegExp(r'\b[0-9a-fA-F]{32,}\b'), '<redacted>');
+    // 歌曲名/歌手/专辑/文件名键值不落盘（#31/#32）：自由文本里
+    // title=… song:… 一类整段打码，到分隔符为止。
+    s = s.replaceAllMapped(
+      RegExp(
+        r'(title|song|artist|album|filename|file|path)(\s*[:=]\s*)[^\s,;\]]+',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}${m.group(2)}<redacted>',
+    );
+    // 带音频/歌词扩展名的文件名（含引号内）整段打码，歌名
+    // 常以文件名形态进异常文本。
+    s = s.replaceAll(
+      RegExp(
+        r'''[^\s"']+\.(mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|lrc)\b''',
+        caseSensitive: false,
+      ),
+      '<file>',
+    );
     return s;
   }
 

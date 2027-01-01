@@ -784,8 +784,8 @@ class SimilarityService {
         part++;
       }
       AppLog.info(
-        '[song_dedup] revalidate split "${g.displayTitle}" '
-        '${g.songs.length} -> $part groups',
+        '[song_dedup] revalidate split songs=${g.songs.length} '
+        '-> $part groups',
       );
     }
     return out;
@@ -1647,7 +1647,7 @@ class SimilarityService {
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
         AppLog.info(
-          '[song_dedup] metadata subdivided "${g.displayTitle}": '
+          '[song_dedup] metadata subdivided songs=${g.songs.length}: '
           'all singletons, group dropped',
         );
         continue;
@@ -1667,7 +1667,7 @@ class SimilarityService {
         );
       }
       AppLog.info(
-        '[song_dedup] metadata subdivided "${g.displayTitle}": '
+        '[song_dedup] metadata subdivided songs=${g.songs.length}: '
         '${clusters.map((c) => c.length).toList()}',
       );
     }
@@ -1745,7 +1745,7 @@ class SimilarityService {
       final valid = clusters.where((c) => c.length >= 2).toList();
       if (valid.isEmpty) {
         AppLog.info(
-          '[song_dedup] chroma subdivided "${g.displayTitle}": '
+          '[song_dedup] chroma subdivided songs=${g.songs.length}: '
           'all singletons, group dropped',
         );
         continue;
@@ -1765,7 +1765,7 @@ class SimilarityService {
         );
       }
       AppLog.info(
-        '[song_dedup] chroma subdivided "${g.displayTitle}": '
+        '[song_dedup] chroma subdivided songs=${g.songs.length}: '
         '${clusters.map((c) => c.length).toList()}',
       );
     }

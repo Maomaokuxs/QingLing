@@ -94,4 +94,18 @@ void main() {
     expect(trimmed.keys.toList(), ['k7', 'k8', 'k9']);
     expect(CacheService.trimMap(map, 20).length, 10);
   });
+
+  test('#31/#32 歌曲名不落盘', () {
+    AppLog.info('play title=SecretSong artist=SecretArtist file=SecretSong.flac');
+    AppLog.event('play', 'start', fields: {'title': 'SecretSong2', 'song': 'SecretSong3'});
+    final text = File('${dir.path}/app.log').readAsStringSync();
+    expect(text, isNot(contains('SecretSong')));
+    expect(text, isNot(contains('SecretArtist')));
+    final sim = File('lib/services/similarity_service.dart').readAsStringSync();
+    for (final line in sim.split('\n')) {
+      if (line.contains('[song_dedup]')) {
+        expect(line.contains('displayTitle'), isFalse, reason: line);
+      }
+    }
+  });
 }
