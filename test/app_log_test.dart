@@ -37,7 +37,7 @@ void main() {
   });
 
   test('单条限长与凭据清洗', () {
-    AppLog.warn('Bearer abcdefghij ${'x' * 5000}');
+    AppLog.warn('Authorization: Bearer SECRETBEARER0 ${'x' * 5000}');
     final text = File('${dir.path}/app.log').readAsStringSync();
     expect(text, isNot(contains('SECRETBEARER0')));
     expect(text, contains('<truncated>'));
