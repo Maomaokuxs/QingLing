@@ -4707,6 +4707,7 @@ class _QDockPlayRowState extends State<QDockPlayRow>
                   label: '上一首',
                   onTap: onPrevious,
                 ),
+                const SizedBox(width: 6),
                 _pressable(
                   onToggle != null,
                   GestureDetector(
@@ -4745,12 +4746,14 @@ class _QDockPlayRowState extends State<QDockPlayRow>
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
                 _iconButton(
                   context,
                   icon: QIcons.next,
                   label: '下一首',
                   onTap: onNext,
                 ),
+                const SizedBox(width: 6),
                 _iconButton(
                   context,
                   icon: QIcons.queue,
