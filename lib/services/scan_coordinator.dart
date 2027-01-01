@@ -513,6 +513,18 @@ class ScanCoordinator extends ChangeNotifier {
     final prevStatus = status;
     // 设置快照（M10）+ 本轮代次与待合并变更清零（M18）。
     final settings = _captureSettings();
+    // 空范围守卫：不调扫描、不盖章、不覆盖上次完整结果，只报错。
+    if (SettingsService.isEmptyScanScope(
+      settings.scanAllDirs,
+      settings.scanDirs,
+    )) {
+      const error = ServiceError(ServiceErrorCode.scanScopeEmpty);
+      lastScanError = error;
+      status = prevStatus;
+      notifyListeners();
+      onScanError?.call(error);
+      return ScanOutcome.failed;
+    }
     final generation = ++_scanGeneration;
     _deletedDuringScan.clear();
     _ignoredDuringScan.clear();

@@ -11,6 +11,8 @@ void main() {
             '未授予音频读取权限，请在系统设置中允许"音乐与音频"权限',
         const ServiceError(ServiceErrorCode.scanIncomplete):
             '扫描不完整（有目录读不了或文件批量失败），已保留上次完整结果',
+        const ServiceError(ServiceErrorCode.scanScopeEmpty):
+            '扫描范围为空，请先在设置里选择至少一个目录，已保留上次完整结果',
         const ServiceError(ServiceErrorCode.backupWriteFailed): '写入备份文件失败',
         const ServiceError(ServiceErrorCode.backupVerifyFailed):
             '备份文件写入后校验失败',

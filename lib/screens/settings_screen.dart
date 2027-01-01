@@ -613,6 +613,13 @@ Future<void> _showScanDirDialog(BuildContext context) async {
                     ),
                   ),
                 ),
+              if (onlyBelow && selected.isEmpty) ...[
+                const SizedBox(height: 12),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('请至少选择一个目录'),
+                ),
+              ],
               const SizedBox(height: 18),
               Align(
                 alignment: Alignment.centerLeft,
@@ -642,13 +649,16 @@ Future<void> _showScanDirDialog(BuildContext context) async {
           ),
           QButton(
             label: '确定',
-            onTap: () {
-              SettingsService.scanAllDirsNotifier.value = !onlyBelow;
-              SettingsService.scanDirsNotifier.value = onlyBelow
-                  ? selected.toList()
-                  : [];
-              Navigator.pop(ctx);
-            },
+            // 空选不许保存：限定目录却没选目录会把曲库扫成 0 首。
+            onTap: onlyBelow && selected.isEmpty
+                ? null
+                : () {
+                    SettingsService.scanAllDirsNotifier.value = !onlyBelow;
+                    SettingsService.scanDirsNotifier.value = onlyBelow
+                        ? selected.toList()
+                        : [];
+                    Navigator.pop(ctx);
+                  },
           ),
         ],
       ),

@@ -194,6 +194,13 @@ class AudioScanner {
     void Function(String stage, double fraction, int processed, int total)?
     onMediaProgress,
   }) async {
+    // 空范围守卫：限定目录但没选目录时直接失败，不扫成 0 首、不盖章。
+    final scopeAllDirs =
+        scanAllDirs ?? SettingsService.scanAllDirsNotifier.value;
+    final scopeDirs = scanDirs ?? SettingsService.scanDirsNotifier.value;
+    if (SettingsService.isEmptyScanScope(scopeAllDirs, scopeDirs)) {
+      throw const ServiceError(ServiceErrorCode.scanScopeEmpty);
+    }
     // 1. 请求权限 - 适配 Android 13+ READ_MEDIA_AUDIO 与旧版 READ_EXTERNAL_STORAGE
     Permission perm = Permission.audio;
     // permission_handler 的 Permission.audio 在 Android 13+ 对应 READ_MEDIA_AUDIO
