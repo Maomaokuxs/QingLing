@@ -305,4 +305,22 @@ void main() {
       isFalse,
     );
   });
+
+  test('#23 宿主响应超限抛错不截断', () {
+    expect(
+      PluginHost.exceedsHostResponseLimit(PluginHost.hostResponseMaxBytes),
+      isFalse,
+    );
+    expect(
+      PluginHost.exceedsHostResponseLimit(
+        PluginHost.hostResponseMaxBytes + 1,
+      ),
+      isTrue,
+    );
+    final src = File(
+      'lib/services/online/plugin_host.dart',
+    ).readAsStringSync();
+    expect(src, isNot(contains('bytes.removeRange(16 * 1024 * 1024')));
+    expect(src, contains('音源响应过大'));
+  });
 }

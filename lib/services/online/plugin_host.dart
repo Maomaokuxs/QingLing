@@ -99,6 +99,11 @@ class PluginHost {
   /// zlib 格式。未知操作抛错，不假成功。
   static const int zlibMaxBytes = 16 * 1024 * 1024;
 
+  /// 宿主代发响应体上限（#23）：超限抛错不截断。
+  static const int hostResponseMaxBytes = 16 * 1024 * 1024;
+  static bool exceedsHostResponseLimit(int bytes) =>
+      bytes > hostResponseMaxBytes;
+
   static Uint8List zlibTransform(
     String op,
     List<int> data, {
@@ -471,8 +476,11 @@ class PluginHost {
         continue;
       }
       final bytes = <int>[];
-      // 响应体总截止 + 16MiB 截断：慢滴流拖不过 deadline，
-      // 超限立即停读不整包进内存。
+      // 响应体总截止 + 16MiB 上限（#23）：慢滴流拖不过
+      // deadline，超限立即停读并抛错，绝不静默截断冒充完整。
+      if (response.contentLength > hostResponseMaxBytes) {
+        throw const OnlineException('音源响应过大，已拒绝');
+      }
       final bodyDone = Completer<void>();
       late StreamSubscription<List<int>> sub;
       final bodyTimer = Timer(deadline.difference(DateTime.now()), () {
@@ -491,9 +499,12 @@ class PluginHost {
             return;
           }
           bytes.addAll(chunk);
-          if (bytes.length > 16 * 1024 * 1024) {
-            bytes.removeRange(16 * 1024 * 1024, bytes.length);
-            if (!bodyDone.isCompleted) bodyDone.complete();
+          if (bytes.length > hostResponseMaxBytes) {
+            if (!bodyDone.isCompleted) {
+              bodyDone.completeError(
+                const OnlineException('音源响应过大，已拒绝'),
+              );
+            }
             unawaited(sub.cancel());
           }
         },
