@@ -13,6 +13,14 @@ void main() {
     );
   });
 
+  test('榜单歌词回退挑候选', () {
+    const song = OnlineSong(sourceId: 's', sourceName: 's', onlineId: 'r1', title: '歌', artist: '人', raw: {'copyrightId': 'r1'});
+    const exact = OnlineSong(sourceId: 's', sourceName: 's', onlineId: 'x', title: '歌', artist: '人');
+    const other = OnlineSong(sourceId: 's', sourceName: 's', onlineId: 'y', title: '歌', artist: '别');
+    expect(pickLyricCandidate(song, [other, exact])?.onlineId, 'x');
+    expect(pickLyricCandidate(song, [exact, exact]), isNull);
+  });
+
   group('内置平台标识', () {
     test('sourceId 往返与非法值', () {
       expect(builtinSourceId('wy'), 'builtin_wy');

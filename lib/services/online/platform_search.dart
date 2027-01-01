@@ -1472,6 +1472,22 @@ Future<List<OnlineSong>> _mgPlaylist(String id) async {
   return songs;
 }
 
+/// 榜单歌词回退挑候选：标识对上优先；标识对不上时
+/// 只认歌名与歌手都完全一致且唯一的那首，防错词。
+OnlineSong? pickLyricCandidate(OnlineSong song, List<OnlineSong> cands) {
+  for (final c in cands) {
+    final cid = _s(c.raw['copyrightId']);
+    if (c.onlineId == song.onlineId ||
+        (cid.isNotEmpty && cid == _s(song.raw['copyrightId']))) {
+      return c;
+    }
+  }
+  final exact = cands
+      .where((c) => c.title == song.title && c.artist == song.artist)
+      .toList();
+  return exact.length == 1 ? exact.single : null;
+}
+
 Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
   // 整行歌词走搜索结果自带 lrcUrl（逐字 mrc 需 TEA
   // 解密，暂不接）；译文 trcUrl 有则一并取。
@@ -1505,15 +1521,15 @@ Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
     // 榜单歌不带 lrcUrl：按歌名+歌手同平台搜索回退，
     // 只认 copyrightId/onlineId 对上的那首，防错词。
     try {
-      final page = await _searchMg('${song.title} ${song.artist}', 1, 20);
-      for (final cand in page.items) {
-        final cid = _s(cand.raw['copyrightId']);
-        if (cand.onlineId == song.onlineId ||
-            (cid.isNotEmpty && cid == _s(song.raw['copyrightId']))) {
-          lrcUrl = _s(cand.raw['lrcUrl']);
-          if (trcUrl.isEmpty) trcUrl = _s(cand.raw['trcUrl']);
-          break;
-        }
+      var page = await _searchMg('${song.title} ${song.artist}', 1, 20);
+      var cand = pickLyricCandidate(song, page.items);
+      if (cand == null) {
+        page = await _searchMg(song.title, 1, 20);
+        cand = pickLyricCandidate(song, page.items);
+      }
+      if (cand != null) {
+        lrcUrl = _s(cand.raw['lrcUrl']);
+        if (trcUrl.isEmpty) trcUrl = _s(cand.raw['trcUrl']);
       }
     } catch (_) {}
   }
