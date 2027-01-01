@@ -11,10 +11,14 @@ import 'trash_screen.dart';
 /// 样式参考目录统计。缓存可单独/一键清理（二次确认），
 /// 我的数据只展示、点进各自管理页，不给一键清。
 class DataOverviewScreen extends StatefulWidget {
-  const DataOverviewScreen({super.key, this.loader});
+  const DataOverviewScreen({super.key, this.loader, this.clearer});
 
   /// 测试注入统计结果；生产走 [DataOverviewService.collect]。
   final Future<List<DataOverviewItem>> Function()? loader;
+
+  /// 测试注入清理结果（入参 null 为全部缓存）；生产走
+  /// [DataOverviewService.clear] / clearAllCaches。
+  final Future<int> Function(DataItemKind? kind)? clearer;
 
   @override
   State<DataOverviewScreen> createState() => _DataOverviewScreenState();
@@ -24,15 +28,33 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
   List<DataOverviewItem>? _items;
   bool _busy = false;
 
+  // 首次统计失败标记：显示错误态+重试，不无限转圈。
+  // 已有数据时刷新失败保留旧数据，只弹提示。
+  bool _loadFailed = false;
+
   @override
   void initState() {
     super.initState();
     _reload();
   }
 
-  Future<void> _reload() async {
-    final items = await (widget.loader ?? DataOverviewService.collect)();
-    if (mounted) setState(() => _items = items);
+  Future<void> _reload({bool notifyFailure = true}) async {
+    try {
+      final items = await (widget.loader ?? DataOverviewService.collect)();
+      if (mounted) {
+        setState(() {
+          _items = items;
+          _loadFailed = false;
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      if (_items == null) {
+        setState(() => _loadFailed = true);
+      } else if (notifyFailure) {
+        qSnack(context, '数据概览刷新失败，显示的是上次统计');
+      }
+    }
   }
 
   static String fmt(int b) {
@@ -99,13 +121,28 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
     );
     if (ok != true || !mounted) return;
     setState(() => _busy = true);
-    final freed = item == null
-        ? await DataOverviewService.clearAllCaches()
-        : await DataOverviewService.clear(item.kind);
-    await _reload();
-    if (!mounted) return;
-    setState(() => _busy = false);
-    qSnack(context, '已清理，释放 ${fmt(freed)}');
+    try {
+      final freed = widget.clearer != null
+          ? await widget.clearer!(item?.kind)
+          : item == null
+          ? await DataOverviewService.clearAllCaches()
+          : await DataOverviewService.clear(item.kind);
+      // 清理后刷新统计；刷新失败保留旧数据，
+      // 不用第二条提示盖掉清理结果。
+      await _reload(notifyFailure: false);
+      if (!mounted) return;
+      qSnack(
+        context,
+        freed > 0 ? '已清理，释放 ${fmt(freed)}' : '没有释放空间，占用未变化',
+      );
+    } catch (_) {
+      // 清理中途失败可能已释放一部分：刷新统计如实反映，
+      // 提示只报失败，不虚报已清理。
+      await _reload(notifyFailure: false);
+      if (mounted) qSnack(context, '清理失败，请重试');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _openDataItem(DataOverviewItem item) {
@@ -132,9 +169,16 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
     final items = _items;
     return QPage(
       title: '数据概览',
-      child: items == null
-          ? const Center(child: CircularProgressIndicator())
-          : _body(t, items),
+      child: items != null
+          ? _body(t, items)
+          : _loadFailed
+          ? QEmpty(
+              '数据概览统计失败。\n点重试重新统计。',
+              icon: QIcons.warning,
+              actionLabel: '重试',
+              onAction: _reload,
+            )
+          : const Center(child: CircularProgressIndicator()),
     );
   }
 

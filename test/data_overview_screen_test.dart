@@ -3,6 +3,25 @@ import "package:flutter_test/flutter_test.dart";
 import "package:song_dedup/screens/data_overview_screen.dart";
 import "package:song_dedup/services/data_overview_service.dart";
 
+
+const _cacheItems = [
+  DataOverviewItem(
+    kind: DataItemKind.onlineCache,
+    name: "在线缓存",
+    subtitle: "临时文件",
+    bytes: 2048,
+    countLabel: "1 个文件",
+    cleanable: true,
+    cleanNote: "不影响已下载歌曲。",
+  ),
+];
+
+void _bigSurface(WidgetTester tester) {
+  tester.view.physicalSize = const Size(900, 1800);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
 void main() {
   testWidgets("数据概览页：环图、两组列表与一键清理入口", (tester) async {
     const items = [
@@ -36,5 +55,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text("下载歌曲"), findsWidgets);
     expect(find.textContaining("本地曲库歌曲不在应用占用内"), findsOneWidget);
+  });
+
+  testWidgets("数据概览统计失败：错误态+重试，不无限转圈", (tester) async {
+    _bigSurface(tester);
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DataOverviewScreen(
+          loader: () async {
+            calls++;
+            if (calls == 1) throw StateError("collect failed");
+            return _cacheItems;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining("数据概览统计失败"), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    await tester.tap(find.text("重试"));
+    await tester.pumpAndSettle();
+    expect(find.text("应用总占用"), findsOneWidget);
+    expect(find.textContaining("统计失败"), findsNothing);
+  });
+
+  testWidgets("清理抛错：提示失败且 busy 复位可再点", (tester) async {
+    _bigSurface(tester);
+    var clearCalls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DataOverviewScreen(
+          loader: () async => _cacheItems,
+          clearer: (kind) async {
+            clearCalls++;
+            throw StateError("clear failed");
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining("一键清理全部缓存"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("清除"));
+    await tester.pumpAndSettle();
+    expect(find.text("清理失败，请重试"), findsOneWidget);
+    expect(find.textContaining("已清理"), findsNothing);
+
+    // busy 已复位：按钮可再次触发清理确认
+    await tester.tap(find.textContaining("一键清理全部缓存"));
+    await tester.pumpAndSettle();
+    expect(find.text("清理全部缓存？"), findsOneWidget);
+    await tester.tap(find.text("取消"));
+    await tester.pumpAndSettle();
+    expect(clearCalls, 1);
+  });
+
+  testWidgets("清理释放为零：如实提示未释放，不报已清理", (tester) async {
+    _bigSurface(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DataOverviewScreen(
+          loader: () async => _cacheItems,
+          clearer: (kind) async => 0,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining("一键清理全部缓存"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("清除"));
+    await tester.pumpAndSettle();
+    expect(find.text("没有释放空间，占用未变化"), findsOneWidget);
+    expect(find.textContaining("已清理，释放"), findsNothing);
   });
 }
