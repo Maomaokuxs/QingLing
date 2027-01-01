@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/platform_search.dart';
@@ -52,6 +54,48 @@ void main() {
       );
       expect(pair.$1.single.onlineId, 'h');
       expect(pair.$2.single.onlineId, 'n');
+    });
+  });
+
+  group('酷狗排行响应解析', () {
+    test('dataText 全文超 8192 字不截断', () {
+      final items = [
+        for (var i = 0; i < 30; i++)
+          {'hash': 'H$i', 'filename': '歌手$i - 歌$i', 'pad': 'x' * 400},
+      ];
+      final text = jsonEncode({
+        'songs': {'list': items},
+      });
+      expect(text.length, greaterThan(8192));
+      final out = parseKgRankItems({'data': text, 'dataText': text});
+      expect(out.length, 30);
+    });
+
+    test('老接口 KG_TAG 包裹走 data.info', () {
+      final text =
+          '<!--KG_TAG_RES_START-->${jsonEncode({
+            'data': {
+              'info': [
+                {'hash': 'H1', 'filename': '甲 - 乙', 'pad': 'y' * 9000},
+              ],
+            },
+          })}<!--KG_TAG_RES_END-->';
+      final out = parseKgRankItems({'data': text, 'dataText': text});
+      expect(out.length, 1);
+    });
+
+    test('https 接口 data 已解析映射直接取', () {
+      final out = parseKgRankItems({
+        'data': {
+          'songs': {
+            'list': [
+              {'hash': 'H1'},
+            ],
+          },
+        },
+        'dataText': '',
+      });
+      expect(out.length, 1);
     });
   });
 }

@@ -1636,6 +1636,26 @@ const _mgHeaders = {
   'version': '6.8.8',
 };
 
+/// 酷狗排行响应取条目：https 新接口宿主已解析成
+/// data 映射，老 http 接口带 KG_TAG 包裹只能解析
+/// dataText 全文。全文约 86KB，绝不能过 _s 的
+/// 8192 字截断（截断后 jsonDecode 必炸、两榜全挂，
+/// 歌单/歌手走 _getJson 的 data 映射所以没事）。
+List<dynamic> parseKgRankItems(Map<String, dynamic> resp) {
+  var body = _map(resp['data']);
+  if (body.isEmpty) {
+    final raw = resp['dataText'];
+    final text = (raw is String ? raw : '')
+        .replaceAll('<!--KG_TAG_RES_START-->', '')
+        .replaceAll('<!--KG_TAG_RES_END-->', '')
+        .trim();
+    if (text.isEmpty) return const [];
+    body = _map(jsonDecode(text));
+  }
+  final items = _list(_map(body['songs'])['list']);
+  return items.isNotEmpty ? items : _list(_map(body['data'])['info']);
+}
+
 /// 热门歌曲（各平台热歌榜前 30）。
 Future<List<OnlineSong>> browseHotSongsOf(String platform) =>
     browseRankSongsOf(platform, hot: true);
@@ -1732,16 +1752,7 @@ Future<List<OnlineSong>> browseRankSongsOf(
             url: url,
             headers: _kgHeaders,
           );
-          var text = _s(resp['dataText']);
-          text = text
-              .replaceAll('<!--KG_TAG_RES_START-->', '')
-              .replaceAll('<!--KG_TAG_RES_END-->', '')
-              .trim();
-          final body = _map(jsonDecode(text));
-          rankItems = _list(_map(body['songs'])['list']);
-          if (rankItems.isEmpty) {
-            rankItems = _list(_map(body['data'])['info']);
-          }
+          rankItems = parseKgRankItems(resp);
           if (rankItems.isNotEmpty) break;
         } catch (e) {
           rankError = e;
