@@ -1776,11 +1776,30 @@ Future<List<OnlineSong>> browseRankSongsOf(
         if (hash.isEmpty) continue;
         final filename = decodePlatformName(_s(item['filename']));
         final at = filename.indexOf(' - ');
-        final types = _Types()..add('128k', hash: hash);
+        // 排行条目自带各档 hash/大小，全给上：只给
+        // 128k 时源只能解析低档，且与搜索页同歌的
+        // musicInfo 形状不一致。
+        final types = _Types();
+        void addRankType(String type, String sizeKey, String hashKey) {
+          final h = _s(item[hashKey]);
+          if (h.isEmpty) return;
+          final size = _i(item[sizeKey]);
+          types.add(
+            type,
+            size: size == 0 ? null : formatPlatformSize(size),
+            hash: h,
+          );
+        }
+
+        addRankType('128k', 'filesize', 'hash');
+        addRankType('320k', '320filesize', '320hash');
+        addRankType('flac', 'sqfilesize', 'sqhash');
+        if (types.list.isEmpty) types.add('128k', hash: hash);
         songs.add(
           _song(
             platform: 'kg',
             songmid: item['audio_id'] as Object? ?? hash,
+            albumId: item['album_id'],
             name: _s(item['songname']).isNotEmpty
                 ? decodePlatformName(_s(item['songname']))
                 : (at > 0 ? filename.substring(at + 3) : filename),
@@ -1793,7 +1812,11 @@ Future<List<OnlineSong>> browseRankSongsOf(
                     .replaceAll('{size}', '400'),
             durationSec: _i(item['duration']),
             types: types,
-            extra: {'hash': hash, 'albumAudioId': item['album_audio_id']},
+            extra: {
+              'hash': hash,
+              'albumAudioId': item['album_audio_id'],
+              '_interval': _i(item['duration']),
+            },
           ),
         );
       }

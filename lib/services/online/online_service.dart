@@ -1127,14 +1127,12 @@ class OnlineService {
             'lxPlatform=$lxPlatform',
             e,
           );
-          // 平台限制类失败换音质没用；超时是后端慢，
-          // 换低音质还是同一后端，同样直接认输本路，
-          // 让竞速的其它路接手。
+          // 超时是后端慢，换低音质还是同一后端，
+          // 直接认输本路让竞速其它路接手。平台限制
+          // 常是单档受限（如 320k 付费、128k 可播），
+          // 不能认输，要继续降档试。
           final kind = classifyResolveError(message);
-          if (kind == ResolveFailKind.restricted ||
-              kind == ResolveFailKind.timeout) {
-            break;
-          }
+          if (kind == ResolveFailKind.timeout) break;
         }
       }
       throw lastError ?? const OnlineException('解析失败');
