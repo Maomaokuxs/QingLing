@@ -2172,6 +2172,9 @@ class _QElasticTabsState extends State<QElasticTabs>
 /// 标签内容切换动画：新内容按标签顺序方向滑入并淡入
 /// （向右切从右侧来、向左切从左侧来），只动新内容，
 /// 不保留旧内容，避免双列表共用滚动控制器等问题。
+/// 整表动画压在底栏玻璃模糊上：时长 340 收至 240，
+/// 内容套 RepaintBoundary 栅格缓存，动画期只做透明与
+/// 平移合成、不逐帧重绘整表，底栏模糊负担随之减轻。
 class QTabContentTransition extends StatefulWidget {
   const QTabContentTransition({
     super.key,
@@ -2193,7 +2196,7 @@ class _QTabContentTransitionState extends State<QTabContentTransition>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 340),
+    duration: const Duration(milliseconds: 240),
     value: 1,
   );
 
@@ -2225,7 +2228,7 @@ class _QTabContentTransitionState extends State<QTabContentTransition>
           ),
         );
       },
-      child: widget.child,
+      child: RepaintBoundary(child: widget.child),
     );
   }
 }
