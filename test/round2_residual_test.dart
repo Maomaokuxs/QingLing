@@ -478,4 +478,17 @@ void main() {
     expect(src, contains('analysisIncomplete'));
     expect(src, contains('部分分析失败，待重扫'));
   });
+
+  test('#17 浏览缓存 TTL 过期不新鲜', () {
+    final now = DateTime(2027, 1, 1, 21);
+    expect(browseCacheFresh(null, now), isFalse);
+    expect(
+      browseCacheFresh(now.subtract(const Duration(minutes: 9)), now),
+      isTrue,
+    );
+    expect(
+      browseCacheFresh(now.subtract(const Duration(minutes: 11)), now),
+      isFalse,
+    );
+  });
 }

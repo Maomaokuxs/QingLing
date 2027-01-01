@@ -167,6 +167,12 @@ Future<({List<OnlineSong> items, bool complete})> collectPagedSongs(
   return (items: items, complete: false);
 }
 
+/// 浏览缓存 TTL（#17）：10 分钟内算新鲜，过期重拉；
+/// 无时间戳（旧缓存/未记录）算过期。纯函数可测。
+const browseCacheTtl = Duration(minutes: 10);
+bool browseCacheFresh(DateTime? cachedAt, DateTime now) =>
+    cachedAt != null && now.difference(cachedAt) < browseCacheTtl;
+
 class OnlineService {
   OnlineService._();
 

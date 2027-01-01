@@ -62,6 +62,9 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   static final _artistCache = <String, List<OnlineArtist>>{};
   static final _rankCache = <String, List<OnlineSong>>{};
   static final _browseError = <String, String>{};
+
+  /// 浏览缓存写入时间（#17 TTL）：key 与各缓存同键。
+  static final _browseCacheAt = <String, DateTime>{};
   bool _browseLoading = false;
   int _browseSeq = 0;
 
@@ -170,6 +173,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       _sheetCache.clear();
       _artistCache.clear();
       _rankCache.clear();
+      _browseCacheAt.clear();
       _browseError.clear();
       _searchOpen = false;
       _query = '';
@@ -207,13 +211,20 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     final platform = _platform;
     final tab = _tab;
     final key = '$platform:$tab';
+    bool fresh(String k) => browseCacheFresh(_browseCacheAt[k], DateTime.now());
     if (!force &&
-        ((tab == 0 && _hotCache.containsKey(platform)) ||
-            (tab == 1 && _sheetCache.containsKey(platform)) ||
-            (tab == 2 && _artistCache.containsKey(platform)) ||
+        ((tab == 0 && _hotCache.containsKey(platform) && fresh('$platform:$tab')) ||
+            (tab == 1 &&
+                _sheetCache.containsKey(platform) &&
+                fresh('$platform:$tab')) ||
+            (tab == 2 &&
+                _artistCache.containsKey(platform) &&
+                fresh('$platform:$tab')) ||
             (tab == 3 &&
                 _rankCache.containsKey('$platform:hot') &&
-                _rankCache.containsKey('$platform:new')))) {
+                _rankCache.containsKey('$platform:new') &&
+                fresh('$platform:hot') &&
+                fresh('$platform:new')))) {
       return;
     }
     final seq = ++_browseSeq;
@@ -230,6 +241,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
           final songs = await OnlineService.browseHotSongs(platform);
           if (generation == _browseGeneration && songs.isNotEmpty) {
             _hotCache[platform] = songs;
+            _browseCacheAt['$platform:0'] = DateTime.now();
           } else if (songs.isEmpty) {
             _hotCache.remove(platform);
           }
@@ -237,6 +249,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
           final sheets = await OnlineService.browseRecommendPlaylists(platform);
           if (generation == _browseGeneration && sheets.isNotEmpty) {
             _sheetCache[platform] = sheets;
+            _browseCacheAt['$platform:1'] = DateTime.now();
           } else if (sheets.isEmpty) {
             _sheetCache.remove(platform);
           }
@@ -244,6 +257,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
           final artists = await OnlineService.browseHotArtists(platform);
           if (generation == _browseGeneration && artists.isNotEmpty) {
             _artistCache[platform] = artists;
+            _browseCacheAt['$platform:2'] = DateTime.now();
           } else if (artists.isEmpty) {
             _artistCache.remove(platform);
           }
@@ -252,8 +266,14 @@ class OnlineHomePageState extends State<OnlineHomePage> {
           // 降级的空榜不进缓存，下次进排行页自动重试。
           final pair = await OnlineService.browseRankPair(platform);
           if (generation == _browseGeneration) {
-            if (pair.$1.isNotEmpty) _rankCache['$platform:hot'] = pair.$1;
-            if (pair.$2.isNotEmpty) _rankCache['$platform:new'] = pair.$2;
+            if (pair.$1.isNotEmpty) {
+              _rankCache['$platform:hot'] = pair.$1;
+              _browseCacheAt['$platform:hot'] = DateTime.now();
+            }
+            if (pair.$2.isNotEmpty) {
+              _rankCache['$platform:new'] = pair.$2;
+              _browseCacheAt['$platform:new'] = DateTime.now();
+            }
           }
       }
     } catch (e) {
