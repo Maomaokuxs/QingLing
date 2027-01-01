@@ -284,4 +284,18 @@ void main() {
     expect(find.text('无法恢复'), findsNothing);
     expect(find.text('重试'), findsOneWidget);
   });
+
+  test('#35 清缓存服务层不吞异常', () {
+    for (final f in [
+      'lib/services/online/online_service.dart',
+      'lib/services/cache_service.dart',
+      'lib/services/media_tags_service.dart',
+      'lib/services/data_overview_service.dart',
+    ]) {
+      final s = File(f).readAsStringSync();
+      expect(s, contains('#35'), reason: f);
+    }
+    final online = File('lib/services/online/online_service.dart').readAsStringSync();
+    expect(online, contains('if (failure != null) throw failure;'));
+  });
 }

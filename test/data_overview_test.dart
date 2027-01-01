@@ -26,6 +26,7 @@ void main() {
     temp = await Directory.systemTemp.createTemp('ql_temp');
     dataRoot = await Directory.systemTemp.createTemp('ql_data');
     DataOverviewService.debugDocumentsDir = docs;
+    CacheService.debugDocumentsDir = docs;
     DataOverviewService.debugTempDir = temp;
     DataDir.testRoot = dataRoot;
     // 缓存
@@ -51,6 +52,7 @@ void main() {
 
   tearDown(() async {
     DataOverviewService.debugDocumentsDir = null;
+    CacheService.debugDocumentsDir = null;
     DataOverviewService.debugTempDir = null;
     DataDir.testRoot = null;
     for (final d in [docs, temp, dataRoot]) {

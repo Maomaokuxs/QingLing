@@ -1322,13 +1322,18 @@ class OnlineService {
     }
   }
 
+  /// 清在线缓存（#35）：任一删除失败都抛错，不吞成假成功；
+  /// 调用方据此提示清理失败。内存封面无论成败都同步清。
   static Future<void> clearCache() async {
+    Object? failure;
     try {
       final dir = await _cacheDir();
       await for (final e in dir.list()) {
         await e.delete(recursive: true);
       }
-    } catch (_) {}
+    } catch (e) {
+      failure = e;
+    }
     // 封面磁盘目录与内存/失败记录同步清（M24）
     _coverCache.clear();
     _coverCacheBytes = 0;
@@ -1342,7 +1347,9 @@ class OnlineService {
       }
     } catch (e) {
       AppLog.error('cover cache clear failed', e);
+      failure ??= e;
     }
+    if (failure != null) throw failure;
   }
 
   static Future<void> _trimCache() async {

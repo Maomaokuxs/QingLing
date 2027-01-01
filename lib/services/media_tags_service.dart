@@ -435,21 +435,30 @@ class CoverArtService {
     final dir = dirOverride ?? await _diskDir();
     if (dir == null) return 0;
     var freed = 0;
+    Object? failure;
     try {
       if (!await dir.exists()) return 0;
       final type = await FileSystemEntity.type(dir.path, followLinks: false);
-      if (type == FileSystemEntityType.link) return 0;
+      if (type == FileSystemEntityType.link) {
+        throw StateError('cover thumb dir is a link, refused');
+      }
       await for (final e in dir.list(followLinks: false)) {
         if (e is File) {
           try {
-            freed += await e.length();
+            final len = await e.length();
             await e.delete();
-          } catch (_) {}
+            freed += len;
+          } catch (err) {
+            failure ??= err;
+          }
         }
       }
     } catch (e) {
       AppLog.warn('cover thumb clear failed', e);
+      failure ??= e;
     }
+    // 清缓存失败不吞（#35）：已释放的照实计，失败抛给调用方。
+    if (failure != null) throw failure;
     return freed;
   }
 

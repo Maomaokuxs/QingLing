@@ -108,22 +108,30 @@ class DataOverviewService {
     var freed = 0;
     if (!await dir.exists()) return 0;
     final type = await FileSystemEntity.type(dir.path, followLinks: false);
-    if (type == FileSystemEntityType.link) return 0;
+    if (type == FileSystemEntityType.link) {
+      throw StateError('cache dir is a link, refused');
+    }
     final entities = await dir
         .list(recursive: true, followLinks: false)
         .toList();
     // 先删文件（深的先），再删空目录；链接一律跳过。
     entities.sort((a, b) => b.path.length.compareTo(a.path.length));
+    Object? failure;
     for (final e in entities) {
       try {
         if (e is File) {
-          freed += await e.length();
+          final len = await e.length();
           await e.delete();
+          freed += len;
         } else if (e is Directory) {
           await e.delete();
         }
-      } catch (_) {}
+      } catch (err) {
+        failure ??= err;
+      }
     }
+    // 清缓存失败不吞（#35）。
+    if (failure != null) throw failure;
     return freed;
   }
 
@@ -380,11 +388,13 @@ class DataOverviewService {
           final freed = await apk.length();
           await apk.delete();
           return freed;
-        } catch (_) {
-          return 0;
+        } catch (e) {
+          // 清缓存失败不吞（#35）。
+          rethrow;
         }
       case DataItemKind.logs:
         var freed = 0;
+        Object? failure;
         for (final name in ['app.log', 'crash.log']) {
           final f = File('${docs.path}/logs/$name');
           try {
@@ -393,10 +403,14 @@ class DataOverviewService {
               followLinks: false,
             );
             if (type != FileSystemEntityType.file) continue;
-            freed += await f.length();
+            final len = await f.length();
             await f.delete();
-          } catch (_) {}
+            freed += len;
+          } catch (e) {
+            failure ??= e;
+          }
         }
+        if (failure != null) throw failure;
         return freed;
       case DataItemKind.downloads:
       case DataItemKind.trash:

@@ -30,8 +30,11 @@ class CacheService {
 
   /// 五个扫描缓存统一存放目录：内部文档目录 cache/ 子目录。
   /// 旧位置（文档目录根）的缓存不迁移，启动时清理、重扫重建。
+  /// 测试注入文档目录；生产走 path_provider。
+  static Directory? debugDocumentsDir;
+
   static Future<Directory> cacheDir() async {
-    final base = await getApplicationDocumentsDirectory();
+    final base = debugDocumentsDir ?? await getApplicationDocumentsDirectory();
     final dir = Directory('${base.path}/cache');
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
@@ -133,7 +136,9 @@ class CacheService {
         }
       }
     } catch (e) {
-      AppLog.warn('cache_service ignored error', e);
+      // 清缓存失败不吞（#35）：抛给调用方如实提示。
+      AppLog.warn('cache_service clear failed', e);
+      rethrow;
     }
     return freed;
   }
