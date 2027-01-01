@@ -228,6 +228,7 @@ Future<Map<String, dynamic>> _request(
   required String url,
   Map<String, String>? headers,
   String? body,
+  int timeoutMs = 15000,
 }) async {
   final Map<String, dynamic> resp;
   try {
@@ -236,7 +237,7 @@ Future<Map<String, dynamic>> _request(
       'url': url,
       'headers': ?headers,
       'body': ?body,
-      'timeout': 15000,
+      'timeout': timeoutMs,
     });
   } on OnlineException {
     rethrow;
@@ -768,39 +769,65 @@ String _kwCoverOf(Map<String, dynamic> item) {
 
 /// 给没有封面的歌曲补封面：逐首问图片服务要专辑图地址
 /// （返回纯文本链接），并发限流、失败只记日志不拖列表。
-Future<List<OnlineSong>> fillKwCovers(List<OnlineSong> songs) async {
+/// 每档尺寸返回的链接当场过直链校验，不合规继续降档，
+/// 不等三档试完才发现全不可用；整批有总时限，超时
+/// 返回已补到的部分，剩余行灰占位兜底。
+/// [fetchCoverText] 仅供测试注入（rid、尺寸、单次时限）。
+Future<List<OnlineSong>> fillKwCovers(
+  List<OnlineSong> songs, {
+  Duration deadline = const Duration(seconds: 20),
+  Future<String> Function(String rid, int size, Duration timeout)?
+  fetchCoverText,
+}) async {
   final missing = [
     for (var i = 0; i < songs.length; i++)
       if (songs[i].artworkUrl == null || songs[i].artworkUrl!.isEmpty) i,
   ];
   if (missing.isEmpty) return songs;
   final out = List<OnlineSong>.of(songs);
+  final watch = Stopwatch()..start();
+  Duration remaining() => deadline - watch.elapsed;
   var filled = 0;
   for (var start = 0; start < missing.length; start += 8) {
+    if (remaining() <= Duration.zero) break;
     final batch = missing.skip(start).take(8);
     await Future.wait([
       for (final i in batch)
         () async {
           try {
-            // 部分 rid 的 500 图不存在/接口返空：依次降
-            // 300、120 再放弃，小图也比灰占位强。
+            // 部分 rid 的 500 图不存在/接口返空/链接不合规：
+            // 依次降 300、120 再放弃，小图也比灰占位强。
             var url = '';
             for (final size in [500, 300, 120]) {
-              final resp = await _request(
-                'kw',
-                '封面获取',
-                method: 'GET',
-                url:
-                    'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
-                    '&type=rid_pic&pictype=$size&size=$size'
-                    '&rid=${out[i].onlineId}',
-              );
-              url = _s(resp['dataText']).trim();
-              if (url.startsWith('http')) break;
-              url = '';
+              final left = remaining();
+              if (left <= Duration.zero) break;
+              final timeout = left < const Duration(seconds: 15)
+                  ? left
+                  : const Duration(seconds: 15);
+              final String text;
+              if (fetchCoverText != null) {
+                text = await fetchCoverText(out[i].onlineId, size, timeout);
+              } else {
+                final resp = await _request(
+                  'kw',
+                  '封面获取',
+                  method: 'GET',
+                  url:
+                      'https://artistpicserver.kuwo.cn/pic.web?corp=kuwo'
+                      '&type=rid_pic&pictype=$size&size=$size'
+                      '&rid=${out[i].onlineId}',
+                  timeoutMs: timeout.inMilliseconds,
+                );
+                text = _s(resp['dataText']);
+              }
+              // 接口返回只当数据：每档当场过直链校验，
+              // 不合规不放弃整首，继续降档再试。
+              final candidate = PluginHost.validateDirectUrl(text.trim());
+              if (candidate != null) {
+                url = candidate;
+                break;
+              }
             }
-            // 接口返回只当数据：过直链校验才用，不合规丢弃。
-            url = PluginHost.validateDirectUrl(url) ?? '';
             if (url.startsWith('http')) {
               final o = out[i];
               out[i] = OnlineSong(
