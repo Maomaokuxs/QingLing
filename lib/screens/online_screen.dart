@@ -1306,9 +1306,14 @@ class OnlineLazyCardSliver extends StatelessWidget {
     super.key,
     required this.itemCount,
     required this.itemBuilder,
+    this.footer,
   });
   final int itemCount;
   final Widget Function(BuildContext context, int index) itemBuilder;
+
+  /// 卡片内尾部（如加载更多按钮）：作为最后一行懒构建，
+  /// 滚到底才出现，不随整表提前构建。
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -1330,8 +1335,9 @@ class OnlineLazyCardSliver extends StatelessWidget {
         sliver: SliverPadding(
           padding: const EdgeInsets.all(11),
           sliver: SliverList.builder(
-            itemCount: itemCount,
-            itemBuilder: itemBuilder,
+            itemCount: itemCount + (footer == null ? 0 : 1),
+            itemBuilder: (context, i) =>
+                i < itemCount ? itemBuilder(context, i) : footer!,
           ),
         ),
       ),
@@ -1608,62 +1614,69 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
               actionLabel: '重试',
               onAction: () => _load(page: 1),
             )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-              children: [
-                Row(
-                  children: [
-                    OnlineCover(artworkUrl: sheet.artworkUrl, size: 84),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            [
-                              sheet.sourceName,
-                              if (sheet.playCount != null)
-                                '${formatPlayCount(sheet.playCount!)}次播放',
-                              '${_songs.length}首',
-                            ].join(' · '),
-                            style: t.caption,
-                          ),
-                          if (sheet.description.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              sheet.description,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: t.rowSub,
-                            ),
-                          ],
-                          const SizedBox(height: 10),
-                          QButton(
-                            label: '播放全部',
-                            icon: QIcons.play,
-                            compact: true,
-                            onTap: _songs.isEmpty ? null : () => _play(0),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                if (_songs.isEmpty)
-                  const QEmpty('这个歌单暂时没有歌曲', icon: QIcons.music)
-                else
-                  QCard(
-                    child: Column(
+          : CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
                       children: [
-                        for (var i = 0; i < _songs.length; i++)
-                          OnlineSongRow(
-                            song: _songs[i],
-                            rank: widget.isTopList ? i + 1 : null,
-                            onTap: () => _play(i),
+                        OnlineCover(artworkUrl: sheet.artworkUrl, size: 84),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                [
+                                  sheet.sourceName,
+                                  if (sheet.playCount != null)
+                                    '${formatPlayCount(sheet.playCount!)}次播放',
+                                  '${_songs.length}首',
+                                ].join(' · '),
+                                style: t.caption,
+                              ),
+                              if (sheet.description.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  sheet.description,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: t.rowSub,
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              QButton(
+                                label: '播放全部',
+                                icon: QIcons.play,
+                                compact: true,
+                                onTap: _songs.isEmpty ? null : () => _play(0),
+                              ),
+                            ],
                           ),
-                        if (_loadMoreError != null)
-                          Padding(
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 14)),
+                if (_songs.isEmpty)
+                  const SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverToBoxAdapter(
+                      child: QEmpty('这个歌单暂时没有歌曲', icon: QIcons.music),
+                    ),
+                  )
+                else
+                  OnlineLazyCardSliver(
+                    itemCount: _songs.length,
+                    itemBuilder: (context, i) => OnlineSongRow(
+                      song: _songs[i],
+                      rank: widget.isTopList ? i + 1 : null,
+                      onTap: () => _play(i),
+                    ),
+                    footer: _loadMoreError != null
+                        ? Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: QButton(
                               label: '$_loadMoreError，点此重试',
@@ -1673,8 +1686,8 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
                                   : () => _load(page: _page + 1),
                             ),
                           )
-                        else if (!_isEnd)
-                          Padding(
+                        : !_isEnd
+                        ? Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: QButton(
                               label: _loadingMore ? '加载中…' : '加载更多',
@@ -1683,10 +1696,10 @@ class _OnlineSongListPageState extends State<OnlineSongListPage> {
                                   ? null
                                   : () => _load(page: _page + 1),
                             ),
-                          ),
-                      ],
-                    ),
+                          )
+                        : null,
                   ),
+                const SliverToBoxAdapter(child: SizedBox(height: 16)),
               ],
             ),
     );
