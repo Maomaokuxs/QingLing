@@ -2,6 +2,7 @@ import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:song_dedup/screens/data_overview_screen.dart";
 import "package:song_dedup/services/data_overview_service.dart";
+import "package:song_dedup/ui/qingling_ui.dart";
 
 
 const _cacheItems = [
@@ -129,5 +130,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text("没有释放空间，占用未变化"), findsOneWidget);
     expect(find.textContaining("已清理，释放"), findsNothing);
+  });
+
+  testWidgets("无对应清理页的行不给跳转：备份与诊断无箭头、回收站有", (tester) async {
+    _bigSurface(tester);
+    const items = [
+      DataOverviewItem(
+        kind: DataItemKind.backup,
+        name: "备份与诊断",
+        subtitle: "备份文件",
+        bytes: 4096,
+        countLabel: "1 个文件",
+        cleanable: false,
+      ),
+      DataOverviewItem(
+        kind: DataItemKind.trash,
+        name: "回收站",
+        subtitle: "待清理",
+        bytes: 2048,
+        countLabel: "1 个文件",
+        cleanable: false,
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(home: DataOverviewScreen(loader: () async => items)),
+    );
+    await tester.pumpAndSettle();
+    // 只有回收站一行带跳转箭头，备份与诊断不设计跳转。
+    expect(find.byType(QChevron), findsOneWidget);
+    await tester.tap(find.text("备份与诊断").last);
+    await tester.pumpAndSettle();
+    // 点无跳转行不退页、不跳页，还在数据概览。
+    expect(find.text("数据概览"), findsOneWidget);
+    expect(find.text("备份与诊断"), findsWidgets);
   });
 }

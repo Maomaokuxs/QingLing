@@ -145,6 +145,12 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
     }
   }
 
+  /// 只有真有对应管理页的才给跳转：回收站、音源插件。
+  /// 下载歌曲/备份与诊断/清单/设置与歌单没有单独的清理页，
+  /// 不设计跳转（真机反馈：点了只是退回上一级，像坏了）。
+  bool _hasPage(DataItemKind kind) =>
+      kind == DataItemKind.trash || kind == DataItemKind.plugins;
+
   void _openDataItem(DataOverviewItem item) {
     switch (item.kind) {
       case DataItemKind.trash:
@@ -158,8 +164,7 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
           QSlidePageRoute(builder: (_) => const SourceSettingsPage()),
         ).then((_) => _reload());
       default:
-        // 下载/备份/清单/设置的管理入口就在上一级数据页。
-        Navigator.pop(context);
+        break;
     }
   }
 
@@ -317,8 +322,10 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
                   icon: _icon(i.kind),
                   barColor: t.muted.withValues(alpha: 0.55),
                   fmt: fmt,
-                  trailing: const QChevron(),
-                  onTap: () => _openDataItem(i),
+                  trailing: _hasPage(i.kind)
+                      ? const QChevron()
+                      : const SizedBox(width: 8),
+                  onTap: _hasPage(i.kind) ? () => _openDataItem(i) : null,
                 ),
             ],
           ),
@@ -327,7 +334,8 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
           padding: const EdgeInsets.fromLTRB(4, 14, 4, 0),
           child: Text(
             '「我的数据」是下载的歌曲、回收站、备份等，不会随清理缓存被删除；'
-            '要释放空间请进各自页面处理。本地曲库歌曲不在应用占用内。',
+            '回收站与音源插件点行可进页面处理，其余只展示占用。'
+            '本地曲库歌曲不在应用占用内。',
             style: t.caption.copyWith(height: 1.7),
           ),
         ),
