@@ -86,6 +86,10 @@ class OnlineHomePageState extends State<OnlineHomePage> {
   /// 三类搜索各自的失败文案（0 歌曲/1 歌手/2 歌单）：
   /// 全失败与没有结果分开显示，不互相冒充。
   static List<String?> _searchErrors = [null, null, null];
+
+  /// 三类搜索的部分失败平台（#13）：非空时明示，
+  /// 空结果不冒充「没有找到」。
+  static List<List<String>> _searchPartials = [[], [], []];
   static List<AggregatedSong> _aggSongs = const [];
   static List<OnlinePlaylist> _aggSheets = const [];
   static List<OnlineArtist> _aggArtists = const [];
@@ -331,6 +335,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         _aggSheets = const [];
         _aggArtists = const [];
         _searchErrors = [null, null, null];
+        _searchPartials = [[], [], []];
         _resultQuery = '';
       });
     });
@@ -351,6 +356,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
         _aggSheets = const [];
         _aggArtists = const [];
         _searchErrors = [null, null, null];
+        _searchPartials = [[], [], []];
         _resultQuery = '';
       });
       return;
@@ -374,21 +380,37 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     // 三类各自记成败：全失败显示失败+重试，至少一
     // 平台成功返回空才显示没有结果，不互相冒充。
     final errors = <String?>[null, null, null];
+    final partials = <List<String>>[[], [], []];
     String errorText(Object e, String fallback) =>
         e is OnlineException ? e.message : fallback;
     final results = await Future.wait<Object>([
-      OnlineService.searchAggregated(query).catchError((Object e) {
-        errors[0] = errorText(e, '歌曲搜索没完成，请稍后再试');
-        return <AggregatedSong>[];
-      }),
-      OnlineService.searchAggregatedArtists(query).catchError((Object e) {
-        errors[1] = errorText(e, '歌手搜索没完成，请稍后再试');
-        return <OnlineArtist>[];
-      }),
-      OnlineService.searchAggregatedPlaylists(query).catchError((Object e) {
-        errors[2] = errorText(e, '歌单搜索没完成，请稍后再试');
-        return <OnlinePlaylist>[];
-      }),
+      OnlineService.searchAggregatedResult(query)
+          .then((r) {
+            partials[0] = r.failedPlatforms;
+            return r.items;
+          })
+          .catchError((Object e) {
+            errors[0] = errorText(e, '歌曲搜索没完成，请稍后再试');
+            return <AggregatedSong>[];
+          }),
+      OnlineService.searchAggregatedArtistsResult(query)
+          .then((r) {
+            partials[1] = r.failedPlatforms;
+            return r.items;
+          })
+          .catchError((Object e) {
+            errors[1] = errorText(e, '歌手搜索没完成，请稍后再试');
+            return <OnlineArtist>[];
+          }),
+      OnlineService.searchAggregatedPlaylistsResult(query)
+          .then((r) {
+            partials[2] = r.failedPlatforms;
+            return r.items;
+          })
+          .catchError((Object e) {
+            errors[2] = errorText(e, '歌单搜索没完成，请稍后再试');
+            return <OnlinePlaylist>[];
+          }),
     ]);
     if (!mounted || seq != _searchSeq || _query != query) return;
     setState(() {
@@ -396,6 +418,7 @@ class OnlineHomePageState extends State<OnlineHomePage> {
       _aggArtists = results[1] as List<OnlineArtist>;
       _aggSheets = results[2] as List<OnlinePlaylist>;
       _searchErrors = errors;
+      _searchPartials = partials;
       _resultQuery = query;
       _searching = false;
     });
@@ -697,128 +720,126 @@ class OnlineHomePageState extends State<OnlineHomePage> {
     // 返回键单一仲裁在外壳（#16）：本页不再挂 PopScope，
     // 免得与曲库 PopScope 同一次返回双触发。
     return ColoredBox(
-        color: t.page,
-        child: Stack(
-          children: [
-            SafeArea(
-              bottom: false,
-              child: Stack(
-                children: [
-                  Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
-                        child: SizedBox(
-                          height: 44,
-                          child: Row(
-                            children: [
-                              Text('在线', style: t.pageTitle),
-                              const SizedBox(width: 12),
-                              if (_tab < 4)
-                                QDropdown<String>(
-                                  value: _platform,
-                                  options: {
-                                    for (final p in builtinPlatformKeys)
-                                      p: builtinPlatformLabel(p),
-                                  },
-                                  onChanged: _setPlatform,
-                                ),
-                            ],
-                          ),
+      color: t.page,
+      child: Stack(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
+                      child: SizedBox(
+                        height: 44,
+                        child: Row(
+                          children: [
+                            Text('在线', style: t.pageTitle),
+                            const SizedBox(width: 12),
+                            if (_tab < 4)
+                              QDropdown<String>(
+                                value: _platform,
+                                options: {
+                                  for (final p in builtinPlatformKeys)
+                                    p: builtinPlatformLabel(p),
+                                },
+                                onChanged: _setPlatform,
+                              ),
+                          ],
                         ),
                       ),
-                      // 标签栏背景框与曲库完全同款：外边距
-                      // 12/0/12/10、内衬 4、accentSofter 底、
-                      // 全圆角，胶囊 card 色高 38 同一组件。
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                        child: Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: t.accentSofter,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: QElasticTabs(
-                            labels: _tabs,
-                            index: _tab,
-                            capsuleColor: t.card,
-                            height: 38,
-                            onChanged: _setTab,
-                          ),
+                    ),
+                    // 标签栏背景框与曲库完全同款：外边距
+                    // 12/0/12/10、内衬 4、accentSofter 底、
+                    // 全圆角，胶囊 card 色高 38 同一组件。
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: t.accentSofter,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: QElasticTabs(
+                          labels: _tabs,
+                          index: _tab,
+                          capsuleColor: t.card,
+                          height: 38,
+                          onChanged: _setTab,
                         ),
                       ),
-                      Expanded(
-                        // 结果就在当前标签页列表里出现，动画套曲库同款：
-                        // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
-                        child: QTabContentTransition(
-                          switchKey: '$_tab',
-                          direction: 1,
-                          child: !hasEnabled && _tab != 4
-                              ? QEmpty(
-                                  '还没有启用的音源插件\n到「音源」标签启用或导入后，这里会出现内容',
-                                  icon: QIcons.online,
-                                  actionLabel: '去启用',
-                                  onAction: () => _setTab(4),
-                                )
-                              : _tabBody(t),
-                        ),
+                    ),
+                    Expanded(
+                      // 结果就在当前标签页列表里出现，动画套曲库同款：
+                      // 内容滑入过渡 + 搜索面板 260ms 淡入淡出。
+                      child: QTabContentTransition(
+                        switchKey: '$_tab',
+                        direction: 1,
+                        child: !hasEnabled && _tab != 4
+                            ? QEmpty(
+                                '还没有启用的音源插件\n到「音源」标签启用或导入后，这里会出现内容',
+                                icon: QIcons.online,
+                                actionLabel: '去启用',
+                                onAction: () => _setTab(4),
+                              )
+                            : _tabBody(t),
                       ),
-                    ],
-                  ),
-                  if (_tab < 3 && hasEnabled)
-                    Positioned(
-                      right: 48,
-                      bottom: _dockInset + 12,
-                      child: AnimatedOpacity(
-                        opacity: _searchOpen ? 0 : 1,
-                        duration: const Duration(milliseconds: 260),
-                        curve: Curves.easeOutCubic,
-                        child: IgnorePointer(
-                          ignoring: _searchOpen,
-                          child: Semantics(
-                            button: true,
-                            label: '搜索',
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: _openSearch,
-                              child: Container(
-                                width: 52,
-                                height: 52,
-                                decoration: BoxDecoration(
-                                  color: t.card,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: t.divider),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.12,
-                                      ),
-                                      blurRadius: 18,
-                                      offset: const Offset(0, 6),
-                                    ),
-                                  ],
-                                ),
-                                child: Icon(
-                                  QIcons.search,
-                                  size: 26,
-                                  color: t.muted,
-                                ),
+                    ),
+                  ],
+                ),
+                if (_tab < 3 && hasEnabled)
+                  Positioned(
+                    right: 48,
+                    bottom: _dockInset + 12,
+                    child: AnimatedOpacity(
+                      opacity: _searchOpen ? 0 : 1,
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      child: IgnorePointer(
+                        ignoring: _searchOpen,
+                        child: Semantics(
+                          button: true,
+                          label: '搜索',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _openSearch,
+                            child: Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                color: t.card,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: t.divider),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.12),
+                                    blurRadius: 18,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: Icon(
+                                QIcons.search,
+                                size: 26,
+                                color: t.muted,
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
-            // 搜索面板与曲库同款：整页覆盖含状态栏区域，
-            // 顶部悬浮玻璃标签（歌曲/歌手/歌单），列表只在
-            // 标签下方滚动裁切，底部搜索框同组件同公式，
-            // 外壳底栏同步下沉只露播放行。
-            if (_searchOpen && hasEnabled) _searchPanel(t),
-          ],
-        ),
+          ),
+          // 搜索面板与曲库同款：整页覆盖含状态栏区域，
+          // 顶部悬浮玻璃标签（歌曲/歌手/歌单），列表只在
+          // 标签下方滚动裁切，底部搜索框同组件同公式，
+          // 外壳底栏同步下沉只露播放行。
+          if (_searchOpen && hasEnabled) _searchPanel(t),
+        ],
+      ),
     );
   }
 
@@ -1335,7 +1356,18 @@ class OnlineHomePageState extends State<OnlineHomePage> {
             return [
               SizedBox(
                 height: MediaQuery.sizeOf(context).height * 0.35,
-                child: const QEmpty('没有找到相关歌手', icon: QIcons.search),
+                child: QEmpty(
+                  _searchPartials[_searchTab].isEmpty
+                      ? '没有找到相关歌手'
+                      : '部分平台搜索失败，暂时没有找到相关歌手',
+                  icon: QIcons.search,
+                  actionLabel: _searchPartials[_searchTab].isEmpty
+                      ? null
+                      : '重试',
+                  onAction: _searchPartials[_searchTab].isEmpty
+                      ? null
+                      : () => _runSearch(query),
+                ),
               ),
             ];
           }
@@ -1370,7 +1402,18 @@ class OnlineHomePageState extends State<OnlineHomePage> {
             return [
               SizedBox(
                 height: MediaQuery.sizeOf(context).height * 0.35,
-                child: const QEmpty('没有找到相关歌单', icon: QIcons.search),
+                child: QEmpty(
+                  _searchPartials[_searchTab].isEmpty
+                      ? '没有找到相关歌单'
+                      : '部分平台搜索失败，暂时没有找到相关歌单',
+                  icon: QIcons.search,
+                  actionLabel: _searchPartials[_searchTab].isEmpty
+                      ? null
+                      : '重试',
+                  onAction: _searchPartials[_searchTab].isEmpty
+                      ? null
+                      : () => _runSearch(query),
+                ),
               ),
             ];
           }
@@ -1389,7 +1432,18 @@ class OnlineHomePageState extends State<OnlineHomePage> {
             return [
               SizedBox(
                 height: MediaQuery.sizeOf(context).height * 0.35,
-                child: const QEmpty('没有找到相关歌曲', icon: QIcons.search),
+                child: QEmpty(
+                  _searchPartials[_searchTab].isEmpty
+                      ? '没有找到相关歌曲'
+                      : '部分平台搜索失败，暂时没有找到相关歌曲',
+                  icon: QIcons.search,
+                  actionLabel: _searchPartials[_searchTab].isEmpty
+                      ? null
+                      : '重试',
+                  onAction: _searchPartials[_searchTab].isEmpty
+                      ? null
+                      : () => _runSearch(query),
+                ),
               ),
             ];
           }
@@ -1598,14 +1652,11 @@ class OnlineSongRow extends StatelessWidget {
       case 'fav':
         final result = await PlaylistService.toggleFavorite(songFile);
         if (context.mounted) {
-          qSnack(
-            context,
-            switch (result) {
-              PlaylistToggleResult.added => '已收藏到「我喜欢」',
-              PlaylistToggleResult.removed => '已取消收藏',
-              PlaylistToggleResult.failed => '收藏操作失败，未保存，请重试',
-            },
-          );
+          qSnack(context, switch (result) {
+            PlaylistToggleResult.added => '已收藏到「我喜欢」',
+            PlaylistToggleResult.removed => '已取消收藏',
+            PlaylistToggleResult.failed => '收藏操作失败，未保存，请重试',
+          });
         }
       case 'download':
         qSnack(context, '开始下载「${song.title}」');
@@ -2748,9 +2799,7 @@ class _QualityCacheCardState extends State<_QualityCacheCard> {
                   if (!context.mounted) return;
                   qSnack(
                     context,
-                    before > _cacheBytes
-                        ? '在线缓存已清理'
-                        : '没有释放空间，占用未变化',
+                    before > _cacheBytes ? '在线缓存已清理' : '没有释放空间，占用未变化',
                   );
                 } catch (_) {
                   if (context.mounted) qSnack(context, '清理失败，请重试');

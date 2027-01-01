@@ -454,4 +454,15 @@ void main() {
     expect(downloads.statFailed, isTrue);
     expect(downloads.countLabel, '统计失败');
   });
+
+  test('#13 聚合部分失败信息不被吞', () {
+    final src = File(
+      'lib/services/online/online_service.dart',
+    ).readAsStringSync();
+    expect(src, contains('searchAggregatedResult'));
+    expect(src, contains('failedPlatforms'));
+    final ui = File('lib/screens/online_screen.dart').readAsStringSync();
+    expect(ui, contains('部分平台搜索失败'));
+    expect(ui, contains('_searchPartials'));
+  });
 }

@@ -670,8 +670,16 @@ class OnlineService {
   /// 聚合搜索：五平台并行查、交错合并、去重，
   /// 单平台失败不拖垮整次搜索；至少一平台成功返回
   /// 空才算没有结果，五平台全失败才报错。
-  static Future<List<AggregatedSong>> searchAggregated(String query) async {
+  static Future<List<AggregatedSong>> searchAggregated(String query) async =>
+      (await searchAggregatedResult(query)).items;
+
+  /// 聚合搜索带部分失败信息（#13）：部分平台失败时
+  /// failedPlatforms 非空，界面明示，不把部分失败吞成
+  /// 「没有找到」；全失败仍抛错。
+  static Future<({List<AggregatedSong> items, List<String> failedPlatforms})>
+  searchAggregatedResult(String query) async {
     var succeeded = 0;
+    final failed = <String>[];
     final results = await Future.wait([
       for (final platform in builtinPlatformKeys)
         searchPlatform(platform, query)
@@ -679,10 +687,16 @@ class OnlineService {
               succeeded++;
               return page.items;
             })
-            .catchError((_) => <OnlineSong>[]),
+            .catchError((_) {
+              failed.add(builtinPlatformLabel(platform));
+              return <OnlineSong>[];
+            }),
     ]);
     throwIfAggregateAllFailed(succeeded, '歌曲搜索没完成，请稍后再试');
-    return aggregateSongs(interleaveSongs(results));
+    return (
+      items: aggregateSongs(interleaveSongs(results)),
+      failedPlatforms: failed,
+    );
   }
 
   /// 浏览（分平台）：热门/推荐/歌手/排行走内置平台接口；
@@ -712,8 +726,12 @@ class OnlineService {
   /// 失败吞成空列表冒充无结果。
   static Future<List<OnlinePlaylist>> searchAggregatedPlaylists(
     String query,
-  ) async {
+  ) async => (await searchAggregatedPlaylistsResult(query)).items;
+
+  static Future<({List<OnlinePlaylist> items, List<String> failedPlatforms})>
+  searchAggregatedPlaylistsResult(String query) async {
     var succeeded = 0;
+    final failed = <String>[];
     final results = await Future.wait([
       for (final platform in const ['wy', 'kg'])
         searchPlatformPlaylists(platform, query)
@@ -721,16 +739,23 @@ class OnlineService {
               succeeded++;
               return items;
             })
-            .catchError((_) => <OnlinePlaylist>[]),
+            .catchError((_) {
+              failed.add(builtinPlatformLabel(platform));
+              return <OnlinePlaylist>[];
+            }),
     ]);
     throwIfAggregateAllFailed(succeeded, '歌单搜索没完成，请稍后再试');
-    return [for (final r in results) ...r];
+    return (items: [for (final r in results) ...r], failedPlatforms: failed);
   }
 
   static Future<List<OnlineArtist>> searchAggregatedArtists(
     String query,
-  ) async {
+  ) async => (await searchAggregatedArtistsResult(query)).items;
+
+  static Future<({List<OnlineArtist> items, List<String> failedPlatforms})>
+  searchAggregatedArtistsResult(String query) async {
     var succeeded = 0;
+    final failed = <String>[];
     final results = await Future.wait([
       for (final platform in const ['wy', 'kg'])
         searchPlatformArtists(platform, query)
@@ -738,15 +763,21 @@ class OnlineService {
               succeeded++;
               return items;
             })
-            .catchError((_) => <OnlineArtist>[]),
+            .catchError((_) {
+              failed.add(builtinPlatformLabel(platform));
+              return <OnlineArtist>[];
+            }),
     ]);
     throwIfAggregateAllFailed(succeeded, '歌手搜索没完成，请稍后再试');
     final seen = <String>{};
-    return [
-      for (final r in results)
-        for (final a in r)
-          if (seen.add(a.name)) a,
-    ];
+    return (
+      items: [
+        for (final r in results)
+          for (final a in r)
+            if (seen.add(a.name)) a,
+      ],
+      failedPlatforms: failed,
+    );
   }
 
   /// 某平台当前有没有可用的播放解析源（已启用落雪源
@@ -1435,9 +1466,7 @@ class OnlineService {
       );
       if (redirect == null) return resp;
       try {
-        await resp.drain<void>().timeout(
-          deadline.difference(DateTime.now()),
-        );
+        await resp.drain<void>().timeout(deadline.difference(DateTime.now()));
       } catch (_) {}
       if (hop >= 5) {
         throw const OnlineException('直链重定向次数过多');
@@ -1488,9 +1517,7 @@ class OnlineService {
       try {
         // 空闲超时 60 秒 + 总时限 + 体积上限（#21）：慢滴流
         // 与无限流都拖不住、撑不爆。
-        await for (final chunk in resp.timeout(
-          const Duration(seconds: 60),
-        )) {
+        await for (final chunk in resp.timeout(const Duration(seconds: 60))) {
           if (DateTime.now().isAfter(deadline)) {
             throw const OnlineException('下载超时');
           }
