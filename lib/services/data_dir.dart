@@ -259,8 +259,18 @@ class DataDir {
             )
             .toList();
       }
+      // 回收站日志/pending 最后处理（#6）：音频冲突改名先定，
+      // 日志记录再按改名 remap，不让记录指向旧名丢记录。
+      final trashRemap = <String, String>{};
       for (final sub in subs) {
-        for (final entry in plan[sub]!) {
+        final entries = [...plan[sub]!]..sort((a, b) {
+          int rank(DataEntry e) =>
+              (e.name == 'trash_log.json' || e.name == 'trash_pending.json')
+              ? 1
+              : 0;
+          return rank(a).compareTo(rank(b));
+        });
+        for (final entry in entries) {
           final name = entry.name;
           final srcTmp = File('${tempDir.path}/src-$sub-$name');
           await srcTmp.parent.create(recursive: true);
@@ -290,12 +300,14 @@ class DataDir {
             }
             if (sub == trashSub &&
                 (name == 'trash_log.json' || name == 'trash_pending.json')) {
-              // 日志冲突合并记录，不改名（改名等于丢记录）。
+              // 日志冲突合并记录，不改名（改名等于丢记录）；
+              // 记录按音频冲突改名 remap（#6）。
               final mergedOk = await _mergeTrashJson(
                 to,
                 sub,
                 name,
                 await srcTmp.readAsString(),
+                remap: trashRemap,
               );
               if (!mergedOk) throw StateError('log merge failed $name');
               moved.add({
@@ -312,6 +324,33 @@ class DataDir {
               (c) => to.exists(sub, c),
               tag: '搬移冲突',
             );
+            if (sub == trashSub) trashRemap[name] = destName;
+          }
+          if (sub == trashSub &&
+              (name == 'trash_log.json' || name == 'trash_pending.json') &&
+              trashRemap.isNotEmpty) {
+            // 目标无日志但音频改了名：记录 remap 后写入，
+            // 不原样拷入指向旧名（#6）。
+            final records = tryParseTrashLog(await srcTmp.readAsString());
+            if (records == null) {
+              throw StateError('log parse failed $name');
+            }
+            _applyTrashRemap(records, trashRemap);
+            if (!await to.writeTextVerified(
+              sub,
+              name,
+              encodeTrashLog(records),
+            )) {
+              throw StateError('log remap write failed $name');
+            }
+            moved.add({
+              'sub': sub,
+              'name': name,
+              'dest': name,
+              'hash': srcHash,
+              'action': 'remapped',
+            });
+            continue;
           }
           if (!await to.copyIn(sub, destName, srcTmp.path)) {
             throw StateError('copyIn failed $sub/$destName');
@@ -359,13 +398,30 @@ class DataDir {
 
   /// 回收站日志/pending 合并：按 trashPath+time 并集，
   /// 校验写回。任一侧损坏判失败（不覆盖、不丢记录）。
+  static void _applyTrashRemap(
+    List<Map<String, dynamic>> records,
+    Map<String, String> remap,
+  ) {
+    if (remap.isEmpty) return;
+    for (final r in records) {
+      final tp = r['trashPath'];
+      if (tp is String) {
+        final base = tp.split('/').last;
+        final renamed = remap[base];
+        if (renamed != null) r['trashPath'] = renamed;
+      }
+    }
+  }
+
   static Future<bool> _mergeTrashJson(
     DataStore to,
     String sub,
     String name,
-    String incomingRaw,
-  ) async {
+    String incomingRaw, {
+    Map<String, String> remap = const {},
+  }) async {
     final incoming = tryParseTrashLog(incomingRaw);
+    if (incoming != null) _applyTrashRemap(incoming, remap);
     final existingRaw = await to.readText(sub, name);
     final existing = existingRaw == null
         ? <Map<String, dynamic>>[]

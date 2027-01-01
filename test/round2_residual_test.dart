@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -322,5 +323,52 @@ void main() {
     ).readAsStringSync();
     expect(src, isNot(contains('bytes.removeRange(16 * 1024 * 1024')));
     expect(src, contains('音源响应过大'));
+  });
+
+  test('#6 搬移冲突改名后回收站记录指向新名', () async {
+    final base = await Directory.systemTemp.createTemp('move_r2_');
+    addTearDown(() => base.delete(recursive: true));
+    final from = Directory('${base.path}/from');
+    final to = Directory('${base.path}/to');
+    Future<void> plant(Directory root, String name, String content) async {
+      final f = File('${root.path}/回收站/$name');
+      await f.create(recursive: true);
+      await f.writeAsString(content);
+    }
+
+    await plant(from, '1_a.mp3', 'AAAA');
+    await plant(to, '1_a.mp3', 'BBBB');
+    await plant(
+      from,
+      'trash_log.json',
+      jsonEncode({
+        'version': 1,
+        'records': [
+          {
+            'originalPath': '/m/a.mp3',
+            'trashPath': '1_a.mp3',
+            'size': 4,
+            'name': 'a.mp3',
+            'time': '2026-12-25T00:00:00.000',
+            'batchId': 'b',
+          },
+        ],
+      }),
+    );
+    final ok = await DataDir.moveBetweenStores(
+      LocalDataStore(from),
+      LocalDataStore(to),
+    );
+    expect(ok, isTrue);
+    final log = File('${to.path}/回收站/trash_log.json').readAsStringSync();
+    final records = parseTrashLog(log);
+    expect(records.length, 1);
+    final pointed = records.first['trashPath'] as String;
+    expect(pointed, isNot('1_a.mp3'), reason: '记录不得指向目标原有文件');
+    expect(
+      File('${to.path}/回收站/$pointed').readAsStringSync(),
+      'AAAA',
+      reason: '记录指向的必须是搬来的那份',
+    );
   });
 }
