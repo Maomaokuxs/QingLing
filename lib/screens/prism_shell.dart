@@ -3916,6 +3916,31 @@ class _LibraryPageState extends State<_LibraryPage>
 
 // ---------------- 整理（仪表盘） ----------------
 
+/// 整理页回收站行：副标题监听保留期设置，改完回整理页即刷新；
+/// 保留期 0 是永不自动清理，不显示「0 天」。
+class TrashRetentionRow extends StatelessWidget {
+  const TrashRetentionRow({super.key, required this.onTap});
+  final VoidCallback onTap;
+
+  static String subtitleFor(int days) => days == 0
+      ? '可恢复 · 删除记录 · 永不自动清理'
+      : '可恢复 · 删除记录 · $days 天自动清理';
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: SettingsService.trashRetentionDaysNotifier,
+      builder: (context, days, _) => QRow(
+        leading: const QIconTile(QIcons.recycle),
+        title: '回收站',
+        subtitle: subtitleFor(days),
+        trailing: const QChevron(),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
 class _OrganizePage extends StatelessWidget {
   const _OrganizePage({
     required this.coordinator,
@@ -4229,12 +4254,7 @@ class _OrganizePage extends StatelessWidget {
                   ),
                 ),
               ),
-              QRow(
-                leading: const QIconTile(QIcons.recycle),
-                title: '回收站',
-                subtitle:
-                    '可恢复 · 删除记录 · ${SettingsService.trashRetentionDaysNotifier.value} 天自动清理',
-                trailing: const QChevron(),
+              TrashRetentionRow(
                 onTap: () =>
                     _push(context, TrashScreen(groups: coordinator.groups)),
               ),
