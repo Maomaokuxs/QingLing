@@ -31,7 +31,7 @@ typedef ScanAllFn =
 
 /// 一轮扫描的结局：完整跑完 / 清单零变化直接复用上次完整结果 /
 /// 用户取消（半成品不生效）/ 失败（同上）。
-enum ScanOutcome { completed, reused, cancelled, failed }
+enum ScanOutcome { completed, reused, cancelled, failed, busy }
 
 /// 扫描方式三路：复用上次完整结果 / 局部扫描 / 全局扫描。
 enum ScanMode { reuse, local, global }
@@ -55,6 +55,10 @@ class ScanCoordinator extends ChangeNotifier {
   bool needsRescan = false;
 
   bool _cancelRequested = false;
+
+  /// 扫描忙时收到的重扫请求（#16）：本轮结束自动再扫一轮，
+  /// 不与用户取消混同、不丢弃。
+  bool _rescanQueued = false;
 
   /// 扫描代次（M18）：每轮扫描递增；扫描期间的删除/忽略/
   /// 勾选变更记入本轮待合并集，完成时合并进新结果并落盘，
@@ -537,7 +541,10 @@ class ScanCoordinator extends ChangeNotifier {
   /// 只有完整跑完才替换当前结果并盖章；取消/失败是半成品，
   /// 不覆盖上次完整结果，状态行恢复扫描前，不卡「正在扫描」。
   Future<ScanOutcome> scan() async {
-    if (scanning) return ScanOutcome.cancelled;
+    if (scanning) {
+      _rescanQueued = true;
+      return ScanOutcome.busy;
+    }
     // 空范围守卫（#13）：没选目录不启动扫描、不覆盖上次
     // 完整结果、不盖章；明确报错让用户去设置选目录。
     if (AudioScanner.hasEmptyScope(
@@ -870,6 +877,10 @@ class ScanCoordinator extends ChangeNotifier {
       _ignoredDuringScan.clear();
       _selectionOverridesDuringScan.clear();
       notifyListeners();
+      if (_rescanQueued && !_disposed) {
+        _rescanQueued = false;
+        unawaited(scan());
+      }
     }
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -106,5 +107,60 @@ void main() {
     c.debugOnBeforeStamp = null;
     await c.scan();
     expect(c.allSongs.map((s) => s.path), isNot(contains('/a/2.mp3')));
+  });
+
+  test('#16 扫描忙返回 busy 且排队重扫不丢弃', () async {
+    final tmp = await Directory.systemTemp.createTemp('coord_r2b_');
+    addTearDown(() => tmp.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => tmp.path,
+        );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding
+          .instance
+          .defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          ),
+    );
+    SharedPreferences.setMockInitialValues({});
+    await SettingsService.load();
+    var calls = 0;
+    final gate = Completer<void>();
+    final c = ScanCoordinator(
+      scanAll:
+          ({
+            bool includeShort = false,
+            scanAllDirs,
+            scanDirs,
+            cachedSongs,
+            onMediaProgress,
+          }) async {
+            calls++;
+            await gate.future;
+            return ScanAllResult(const []);
+          },
+    );
+    addTearDown(c.dispose);
+    final first = c.scan();
+    // 等第一轮真正进扫描
+    while (calls == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(await c.scan(), ScanOutcome.busy);
+    gate.complete();
+    await first;
+    // 排队的重扫应自动跑第二轮
+    final sw = Stopwatch()..start();
+    while (calls < 2 && sw.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(calls, 2, reason: '忙时重扫请求不得丢弃');
+    while (c.scanning) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
   });
 }
