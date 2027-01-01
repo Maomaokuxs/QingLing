@@ -27,6 +27,14 @@ if [ "${QINGLING_BUILD_GUARDED:-}" != "1" ] &&
   QINGLING_BUILD_GUARDED=1 exec "$GUARD" qingling -- "$PWD/tools/build_apk.sh" "$@"
 fi
 
+# 装机前闸门：analyze+全量+探针全过才构建，失败拦装机。
+# gate.sh --build 调用时已过闸门（QINGLING_GATE_PASSED=1）不重复跑；
+# 确需绕过显式 QINGLING_SKIP_GATE=1（仅限排查构建本身）。
+if [ "${QINGLING_GATE_PASSED:-}" != "1" ] &&
+   [ "${QINGLING_SKIP_GATE:-}" != "1" ]; then
+  tools/gate.sh || { echo "闸门未过，拒绝构建装机" >&2; exit 1; }
+fi
+
 BUILD_ID="${1:-$(git rev-parse --short HEAD)}"
 APK="build/app/outputs/flutter-apk/app-release.apk"
 LOG="/tmp/qingling-build.log"
