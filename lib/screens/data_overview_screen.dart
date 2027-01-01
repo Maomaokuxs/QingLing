@@ -242,7 +242,12 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
                             color: t.text,
                           ),
                         ),
-                        Text('应用总占用', style: t.caption),
+                        Text(
+                          items.any((i) => i.statFailed)
+                              ? '已统计占用（部分统计失败）'
+                              : '已统计占用',
+                          style: t.caption,
+                        ),
                       ],
                     ),
                   ],

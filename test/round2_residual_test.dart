@@ -10,6 +10,7 @@ import 'package:song_dedup/services/audio_scanner.dart';
 import 'package:song_dedup/services/backup_service.dart';
 import 'package:song_dedup/services/data_dir.dart';
 import 'package:song_dedup/services/export_list_service.dart';
+import 'package:song_dedup/services/data_overview_service.dart';
 import 'package:song_dedup/services/media_tags_service.dart';
 import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/online_service.dart';
@@ -427,5 +428,30 @@ void main() {
       '/a/1.mp3': {'size': 10, 'mtime': 5, 'lrcSig': '0|0', 'hasCover': true},
     });
     expect(cache.get('/a/1.mp3', 10, mtime: 5, lrcSig: '0|0'), isNull);
+  });
+
+  test('#14 数据概览统计失败明示不冒充 0', () async {
+    final tmp = await Directory.systemTemp.createTemp('overview_r2_');
+    addTearDown(() => tmp.delete(recursive: true));
+    DataOverviewService.debugDocumentsDir = tmp;
+    DataOverviewService.debugTempDir = tmp;
+    CacheService.debugDocumentsDir = tmp;
+    // 数据目录根指向一个文件：store list 必失败
+    final fileRoot = File('${tmp.path}/not-a-dir');
+    await fileRoot.writeAsString('x');
+    DataDir.testRoot = Directory(fileRoot.path);
+    addTearDown(() {
+      DataOverviewService.debugDocumentsDir = null;
+      DataOverviewService.debugTempDir = null;
+      CacheService.debugDocumentsDir = null;
+      DataDir.testRoot = null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final items = await DataOverviewService.collect();
+    final downloads = items.firstWhere(
+      (i) => i.kind == DataItemKind.downloads,
+    );
+    expect(downloads.statFailed, isTrue);
+    expect(downloads.countLabel, '统计失败');
   });
 }

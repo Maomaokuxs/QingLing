@@ -36,6 +36,7 @@ class DataOverviewItem {
     required this.countLabel,
     required this.cleanable,
     this.cleanNote = '',
+    this.statFailed = false,
   });
 
   final DataItemKind kind;
@@ -47,6 +48,10 @@ class DataOverviewItem {
 
   /// 清理确认框里写明的影响（可清理项）。
   final String cleanNote;
+
+  /// 统计失败（#14）：bytes 只是已统计到的部分，
+  /// 界面必须明示失败，不得冒充 0 占用/完整占用。
+  final bool statFailed;
 }
 
 /// 应用整体数据概览：统计各分类占用，清理只碰缓存。
@@ -83,23 +88,29 @@ class DataOverviewService {
   }
 
   /// 递归统计目录内普通文件（不跟随符号链接）。
-  static Future<({int bytes, int count})> _dirStat(Directory dir) async {
+  static Future<({int bytes, int count, bool failed})> _dirStat(
+    Directory dir,
+  ) async {
     var bytes = 0;
     var count = 0;
+    var failed = false;
     try {
-      if (!await dir.exists()) return (bytes: 0, count: 0);
+      if (!await dir.exists()) return (bytes: 0, count: 0, failed: false);
       await for (final e in dir.list(recursive: true, followLinks: false)) {
         if (e is File) {
           try {
             bytes += await e.length();
             count++;
-          } catch (_) {}
+          } catch (_) {
+            failed = true;
+          }
         }
       }
     } catch (e) {
+      failed = true;
       AppLog.warn('data overview stat failed', e);
     }
-    return (bytes: bytes, count: count);
+    return (bytes: bytes, count: count, failed: failed);
   }
 
   /// 只删目录内的普通文件与空子目录，不跟随符号链接、
@@ -135,7 +146,7 @@ class DataOverviewService {
     return freed;
   }
 
-  static Future<({int bytes, int count})> _storeStat(
+  static Future<({int bytes, int count, bool failed})> _storeStat(
     String sub, {
     Set<String> excludeFromCount = const {},
   }) async {
@@ -147,10 +158,10 @@ class DataOverviewService {
         bytes += e.size;
         if (!excludeFromCount.contains(e.name)) count++;
       }
-      return (bytes: bytes, count: count);
+      return (bytes: bytes, count: count, failed: false);
     } catch (e) {
       AppLog.warn('data overview store stat failed', e);
-      return (bytes: 0, count: 0);
+      return (bytes: 0, count: 0, failed: true);
     }
   }
 
@@ -170,7 +181,10 @@ class DataOverviewService {
         name: '在线缓存',
         subtitle: '在线播放与封面的临时文件',
         bytes: onlineA.bytes + onlineB.bytes,
-        countLabel: '${onlineA.count + onlineB.count} 个文件 · 上限 500 MB',
+        countLabel: onlineA.failed || onlineB.failed
+            ? '统计失败'
+            : '${onlineA.count + onlineB.count} 个文件 · 上限 500 MB',
+        statFailed: onlineA.failed || onlineB.failed,
         cleanable: true,
         cleanNote: '清除后不影响已下载的歌曲，再次播放会重新加载。',
       ),
@@ -183,7 +197,8 @@ class DataOverviewService {
         name: '封面缩略图',
         subtitle: '曲库列表的封面小图',
         bytes: thumbs.bytes,
-        countLabel: '${thumbs.count} 个文件 · 上限 50 MB',
+        countLabel: thumbs.failed ? '统计失败' : '${thumbs.count} 个文件 · 上限 50 MB',
+        statFailed: thumbs.failed,
         cleanable: true,
         cleanNote: '清除后封面会重新生成，刚打开曲库时短暂空白。',
       ),
@@ -252,7 +267,8 @@ class DataOverviewService {
         name: '下载歌曲',
         subtitle: '${DataDir.displayPath}/下载，已进本地曲库',
         bytes: downloads.bytes,
-        countLabel: '${downloads.count} 个文件',
+        countLabel: downloads.failed ? '统计失败' : '${downloads.count} 个文件',
+        statFailed: downloads.failed,
         cleanable: false,
       ),
     );
@@ -266,7 +282,8 @@ class DataOverviewService {
         name: '回收站',
         subtitle: '${DataDir.displayPath}/回收站，可恢复',
         bytes: trash.bytes,
-        countLabel: '${trash.count} 首',
+        countLabel: trash.failed ? '统计失败' : '${trash.count} 首',
+        statFailed: trash.failed,
         cleanable: false,
       ),
     );
@@ -277,7 +294,8 @@ class DataOverviewService {
         name: '备份与诊断',
         subtitle: '${DataDir.displayPath}/备份',
         bytes: backup.bytes,
-        countLabel: '${backup.count} 个文件',
+        countLabel: backup.failed ? '统计失败' : '${backup.count} 个文件',
+        statFailed: backup.failed,
         cleanable: false,
       ),
     );
@@ -288,13 +306,15 @@ class DataOverviewService {
         name: '清单',
         subtitle: '${DataDir.displayPath}/清单，删除/导出记录',
         bytes: lists.bytes,
-        countLabel: '${lists.count} 个文件',
+        countLabel: lists.failed ? '统计失败' : '${lists.count} 个文件',
+        statFailed: lists.failed,
         cleanable: false,
       ),
     );
 
     // 插件本体：plugins/ 直属文件（不含 online_cache 子目录）。
     var pluginBytes = 0;
+    var pluginFailed = false;
     try {
       final dir = Directory('${docs.path}/plugins');
       if (await dir.exists()) {
@@ -302,14 +322,19 @@ class DataOverviewService {
           if (e is File) pluginBytes += await e.length();
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      pluginFailed = true;
+    }
     items.add(
       DataOverviewItem(
         kind: DataItemKind.plugins,
         name: '音源插件',
         subtitle: '应用私有目录，导入的插件副本',
         bytes: pluginBytes,
-        countLabel: '${PluginStore.instance.sources.value.length} 个插件',
+        countLabel: pluginFailed
+            ? '统计失败'
+            : '${PluginStore.instance.sources.value.length} 个插件',
+        statFailed: pluginFailed,
         cleanable: false,
       ),
     );
@@ -317,20 +342,24 @@ class DataOverviewService {
     // 设置与歌单在 SharedPreferences：按内容估算占用。
     var prefsBytes = 0;
     var prefsCount = 0;
+    var prefsFailed = false;
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys()) {
         prefsCount++;
         prefsBytes += key.length + jsonEncode(prefs.get(key)).length;
       }
-    } catch (_) {}
+    } catch (_) {
+      prefsFailed = true;
+    }
     items.add(
       DataOverviewItem(
         kind: DataItemKind.prefs,
         name: '设置与歌单',
         subtitle: '收藏、歌单、忽略分组等（估算）',
         bytes: prefsBytes,
-        countLabel: '$prefsCount 项',
+        countLabel: prefsFailed ? '统计失败' : '$prefsCount 项',
+        statFailed: prefsFailed,
         cleanable: false,
       ),
     );
