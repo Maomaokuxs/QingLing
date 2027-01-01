@@ -13,6 +13,8 @@ import 'package:song_dedup/services/export_list_service.dart';
 import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/online_service.dart';
 import 'package:song_dedup/services/online/plugin_host.dart';
+import 'package:song_dedup/models/duplicate_group.dart';
+import 'package:song_dedup/services/cache_service.dart';
 import 'package:song_dedup/services/scan_cache.dart';
 import 'package:song_dedup/services/scan_coordinator.dart';
 import 'package:song_dedup/services/settings_service.dart';
@@ -370,5 +372,53 @@ void main() {
       'AAAA',
       reason: '记录指向的必须是搬来的那份',
     );
+  });
+
+  test('#18 扫描缓存单组损坏或 savedAt 坏整章失效', () async {
+    final tmp = await Directory.systemTemp.createTemp('cache_r2_');
+    addTearDown(() => tmp.delete(recursive: true));
+    CacheService.debugDocumentsDir = tmp;
+    addTearDown(() => CacheService.debugDocumentsDir = null);
+    SongFile mk(String path) => SongFile(
+      id: 0,
+      path: path,
+      displayName: path.split('/').last,
+      title: '夜曲',
+      artist: '周杰伦',
+      album: '',
+      durationMs: 210000,
+      sizeBytes: 8000000,
+      extension: 'mp3',
+      dateModified: 100,
+    );
+    final songs = [mk('/a/1.mp3'), mk('/a/2.mp3')];
+    final group = DuplicateGroup(
+      key: 'k1',
+      songs: songs,
+      displayTitle: '夜曲',
+      reason: '标题/歌手一致',
+    );
+    expect(
+      await ScanCache.save(
+        groups: [group],
+        selections: const {},
+        scopeKey: 'all',
+        totalSongs: 2,
+        allSongs: songs,
+      ),
+      isTrue,
+    );
+    expect(await ScanCache.load('all'), isNotNull);
+    final f = File('${tmp.path}/cache/scan_cache.json');
+    final raw = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    raw['groups'] = [
+      {'key': 'k1', 'songs': '坏了'},
+    ];
+    await f.writeAsString(jsonEncode(raw));
+    expect(await ScanCache.load('all'), isNull, reason: '单组损坏不得当完整章');
+    raw['groups'] = [group.toJson()];
+    raw['savedAt'] = '不是时间';
+    await f.writeAsString(jsonEncode(raw));
+    expect(await ScanCache.load('all'), isNull, reason: 'savedAt 不伪造新鲜');
   });
 }
