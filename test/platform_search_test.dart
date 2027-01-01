@@ -6,6 +6,13 @@ import 'package:song_dedup/services/online/online_models.dart';
 import 'package:song_dedup/services/online/platform_search.dart';
 
 void main() {
+  test('歌词字面换行还原', () {
+    expect(
+      normalizeLyricNewlines(r'[00:01]a\n[00:02]b<br>[00:03]c'),
+      '[00:01]a\n[00:02]b\n[00:03]c',
+    );
+  });
+
   group('内置平台标识', () {
     test('sourceId 往返与非法值', () {
       expect(builtinSourceId('wy'), 'builtin_wy');

@@ -664,6 +664,16 @@ Future<List<OnlineSong>> _txPlaylist(String id) async {
   return parseTxPlaylist(body);
 }
 
+/// 歌词换行归一：字面转义与网页换行标签还原成真换行，
+/// 免得整首挤成一行、逐行解析只剩首行。
+String normalizeLyricNewlines(String raw) => raw
+    .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+    .replaceAll(r'\r\n', '\n')
+    .replaceAll(r'\n', '\n')
+    .replaceAll(r'\r', '\n')
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n');
+
 Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
   // 整行歌词走旧版明文接口（落雪注释里的备选）；
   // 逐字 QRC 需 3DES 解密，暂不接，见汇报缺口。
@@ -679,9 +689,11 @@ Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
     final raw = platformLongText(body[key]);
     if (raw.isEmpty) return '';
     try {
-      return decodePlatformName(
-        utf8.decode(base64Decode(raw)),
-        keepNewlines: true,
+      return normalizeLyricNewlines(
+        decodePlatformName(
+          utf8.decode(base64Decode(raw)),
+          keepNewlines: true,
+        ),
       );
     } catch (_) {
       return '';
