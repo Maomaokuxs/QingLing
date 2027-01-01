@@ -50,6 +50,16 @@ String _s(Object? v) {
   return t.length > 8192 ? t.substring(0, 8192) : t;
 }
 
+/// 长文本取值：歌词全文/歌词 base64/响应全文这类
+/// 本来就可能远超 8192 字，绝不能过 [_s] 截断
+/// （截断后歌词断尾、base64 解码必炸）。上限只
+/// 防异常巨包，宿主响应本身已有 16MiB 截断。
+String platformLongText(Object? v) {
+  if (v == null) return '';
+  final t = '$v'.trim();
+  return t.length > 1024 * 1024 ? t.substring(0, 1024 * 1024) : t;
+}
+
 int _i(Object? v) {
   if (v is num) return v.toInt();
   return int.tryParse(_s(v)) ?? 0;
@@ -464,8 +474,8 @@ Future<({String rawLrc, String translation})> _wyLyric(String songmid) async {
     headers: const {'Referer': 'https://music.163.com/'},
   );
   return (
-    rawLrc: _s(_map(body['lrc'])['lyric']),
-    translation: _s(_map(body['tlyric'])['lyric']),
+    rawLrc: platformLongText(_map(body['lrc'])['lyric']),
+    translation: platformLongText(_map(body['tlyric'])['lyric']),
   );
 }
 
@@ -664,7 +674,7 @@ Future<({String rawLrc, String translation})> _txLyric(String songmid) async {
     headers: const {'Referer': 'https://y.qq.com/portal/player.html'},
   );
   String decode(String key) {
-    final raw = _s(body[key]);
+    final raw = platformLongText(body[key]);
     if (raw.isEmpty) return '';
     try {
       return decodePlatformName(utf8.decode(base64Decode(raw)));
@@ -982,7 +992,7 @@ Future<({String rawLrc, String translation})> _kwLyric(String songmid) async {
         'http://mlyric.kuwo.cn/mobi.s?f=web&type=lyric'
         '&lrcx=1&rid=$songmid&encode=utf8',
   );
-  final base64 = _s(resp['dataBase64']);
+  final base64 = platformLongText(resp['dataBase64']);
   if (base64.isEmpty) return (rawLrc: '', translation: '');
   try {
     final text = decodeKwLyricx(base64Decode(base64));
@@ -1258,7 +1268,7 @@ Future<({String rawLrc, String translation})> _kgLyric(OnlineSong song) async {
         '&fmt=$fmt&charset=utf8',
     headers: headers,
   );
-  final content = _s(download['content']);
+  final content = platformLongText(download['content']);
   if (content.isEmpty) return (rawLrc: '', translation: '');
   try {
     if (_s(download['fmt']) == 'krc') {
@@ -1466,7 +1476,7 @@ Future<({String rawLrc, String translation})> _mgLyric(OnlineSong song) async {
         url: url,
         headers: headers,
       );
-      return _s(resp['dataText']);
+      return platformLongText(resp['dataText']);
     } catch (_) {
       return '';
     }
