@@ -2467,9 +2467,20 @@ class _QualityCacheCardState extends State<_QualityCacheCard> {
               secondary: true,
               compact: true,
               onTap: () async {
-                await OnlineService.clearCache();
-                await _load();
-                if (context.mounted) qSnack(context, '在线缓存已清理');
+                final before = _cacheBytes;
+                try {
+                  await OnlineService.clearCache();
+                  await _load();
+                  if (!context.mounted) return;
+                  qSnack(
+                    context,
+                    before > _cacheBytes
+                        ? '在线缓存已清理'
+                        : '没有释放空间，占用未变化',
+                  );
+                } catch (_) {
+                  if (context.mounted) qSnack(context, '清理失败，请重试');
+                }
               },
             ),
           ),
