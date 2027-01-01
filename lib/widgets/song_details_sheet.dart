@@ -110,7 +110,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
       );
       if (mounted && seq == _loadSeq) setState(() => _details = d);
     } catch (e) {
-      AppLog.warn('details load failed', e);
+      AppLog.error('details load failed', e);
       // 失败进终态，不永远显示读取中。
       if (mounted && seq == _loadSeq) {
         setState(() => _detailsFailed = true);
@@ -962,10 +962,12 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     try {
       pending = await ExportListService.savePendingDelete([widget.song]);
     } catch (e) {
-      AppLog.warn('details pending delete list failed', e);
+      AppLog.error('details pending delete list failed', e);
       if (mounted) qSnack(context, '删除清单保存失败，文件未动');
       return;
     }
+    var backupMade = false;
+    var deleted = false;
     try {
       final records = await TrashService.moveToTrash([widget.song.path]);
       if (records.isEmpty) {
@@ -973,6 +975,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         if (mounted) qSnack(context, '移入回收站失败，文件未动');
         return;
       }
+      backupMade = true;
       final record = records.first;
       final result = await DeleteService.deleteTargets([
         DeleteTarget(
@@ -983,6 +986,7 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         ),
       ]);
       if (result.deleted.contains(widget.song.path)) {
+        deleted = true;
         await ExportListService.finalizePendingDelete(pending.id, {
           widget.song.path,
         });
@@ -1008,8 +1012,17 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
         qSnack(context, result.cancelled.isNotEmpty ? '已取消，文件未动' : '删除失败，文件未动');
       }
     } catch (e) {
-      AppLog.warn('details trash failed', e);
-      if (mounted) qSnack(context, '删除失败，回收站备份已保留');
+      AppLog.error('details trash failed', e);
+      if (mounted) {
+        qSnack(
+          context,
+          deleted
+              ? '已移入回收站，后续处理没完成，请到回收站查看'
+              : backupMade
+              ? '删除没完成，结果无法确认，请到回收站查看'
+              : '移入回收站失败，文件未动',
+        );
+      }
     }
   }
 
@@ -1028,8 +1041,9 @@ class _SongDetailsSheetState extends State<_SongDetailsSheet> {
     try {
       result = await LyricoService.editSong(widget.song);
     } catch (e) {
+      AppLog.error('details open lyrico failed', e);
       if (!mounted) return;
-      qSnack(context, '打开 Lyrico 失败：$e');
+      qSnack(context, '打开 Lyrico 失败，原因不明，详情见诊断导出');
       return;
     }
     if (!mounted) return;

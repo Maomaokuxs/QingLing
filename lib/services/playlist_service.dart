@@ -292,12 +292,12 @@ class PlaylistService {
       } catch (e) {
         // 损坏隔离（M23）：原文存隔离键，后续保存覆盖正键
         // 也不丢损坏数据，可人工/后续版本修复。
-        AppLog.warn('playlist_service corrupt, quarantined', e);
+        AppLog.error('playlist_service corrupt, quarantined', e);
         await _quarantine(prefs, rawValue);
         playlists.value = [_emptyFavorites()];
       }
     } catch (e) {
-      AppLog.warn('playlist_service load error', e);
+      AppLog.error('playlist_service load error', e);
       playlists.value = [_emptyFavorites()];
     }
   }
@@ -316,7 +316,7 @@ class PlaylistService {
           '$_prefsKey.corrupt-${h.toRadixString(16).padLeft(8, '0')}';
       if (!prefs.containsKey(key)) await prefs.setString(key, raw);
     } catch (e) {
-      AppLog.warn('playlist_service quarantine failed', e);
+      AppLog.error('playlist_service quarantine failed', e);
     }
   }
 
@@ -384,7 +384,7 @@ class PlaylistService {
       if (!await prefs.setString(_prefsKey, encoded)) return false;
       return prefs.getString(_prefsKey) == encoded;
     } catch (e) {
-      AppLog.warn('playlist_service save error', e);
+      AppLog.error('playlist_service save error', e);
       return false;
     }
   }
@@ -529,6 +529,24 @@ class PlaylistService {
   /// 点心收藏切换。三态返回，失败不报成已取消收藏。
   static Future<PlaylistToggleResult> toggleFavorite(SongFile song) =>
       toggleSong(favoritesId, song);
+
+  /// [toggleSong] 的记录形适配：[ok] 为是否切换成功，
+  /// [inPlaylist] 为切换后实际是否在歌单里，界面提示先看 ok。
+  static Future<({bool ok, bool inPlaylist})> toggleSongResult(
+    String playlistId,
+    SongFile song,
+  ) async {
+    final result = await toggleSong(playlistId, song);
+    return (
+      ok: result != PlaylistToggleResult.failed,
+      inPlaylist: byId(playlistId)?.contains(song.path) ?? false,
+    );
+  }
+
+  /// 点心收藏切换的记录形适配，见 [toggleSongResult]。
+  static Future<({bool ok, bool inPlaylist})> toggleFavoriteResult(
+    SongFile song,
+  ) => toggleSongResult(favoritesId, song);
 
   /// 拖动排序：[newIndex] 是移动后的最终索引
   /// （ReorderableListView.onReorderItem 口径）。

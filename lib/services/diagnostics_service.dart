@@ -23,6 +23,11 @@ class DiagnosticsService {
     required String scanSummary,
     required Map<String, int> cacheSizes,
   }) {
+    // 导出前统一清洗（#31）：日志/崩溃/扫描摘要可能含旧版本
+    // 落盘的完整路径、链接与令牌，承诺不含歌曲路径就必须过这道。
+    logTail = AppLog.sanitize(logTail);
+    crashText = AppLog.sanitize(crashText);
+    scanSummary = AppLog.sanitize(scanSummary);
     final buf = StringBuffer()
       ..writeln('清聆诊断报告')
       ..writeln('导出时间：${DateTime.now().toIso8601String()}')
@@ -85,7 +90,8 @@ class DiagnosticsService {
 
   static Future<String> _scanSummary() async {
     try {
-      final base = await getExternalStorageDirectory() ??
+      final base =
+          await getExternalStorageDirectory() ??
           await getApplicationDocumentsDirectory();
       final f = File('${base.path}/scan_history/latest.txt');
       if (!await f.exists()) return '（无扫描记录）';
@@ -96,8 +102,9 @@ class DiagnosticsService {
     }
   }
 
-  /// 导出：写入数据目录/备份/ 并走系统分享。返回落盘路径，失败返回 null。
-  static Future<String?> exportAndShare() async {
+  /// 导出：先写入数据目录/备份/ 并校验落盘，成功后才走系统分享。
+  /// 返回落盘路径与是否成功调起分享；落盘失败 path 为 null 且不分享。
+  static Future<({String? path, bool shared})> exportAndShare() async {
     try {
       final text = buildText(
         version: await AppVersion.get(),
@@ -120,16 +127,26 @@ class DiagnosticsService {
           baseName,
           (c) => DataDir.store.exists(DataDir.backupSub, c),
         );
-        final written = await DataDir.store
-            .writeTextVerified(DataDir.backupSub, unique, text);
+        final written = await DataDir.store.writeTextVerified(
+          DataDir.backupSub,
+          unique,
+          text,
+        );
         return (unique, written);
       });
-      await ShareService.shareText(text, title: '清聆诊断报告');
-      AppLog.info('diagnostics exported: $name saved=$ok');
-      return ok ? '${DataDir.displayPath}/${DataDir.backupSub}/$name' : null;
+      if (!ok) {
+        AppLog.error('diagnostics export write unverified: $name');
+        return (path: null, shared: false);
+      }
+      final shared = await ShareService.shareText(text, title: '清聆诊断报告');
+      AppLog.info('diagnostics exported: $name shared=$shared');
+      return (
+        path: '${DataDir.displayPath}/${DataDir.backupSub}/$name',
+        shared: shared,
+      );
     } catch (e, s) {
       AppLog.error('diagnostics export failed', e, s);
-      return null;
+      return (path: null, shared: false);
     }
   }
 }

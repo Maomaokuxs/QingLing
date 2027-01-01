@@ -37,6 +37,9 @@ class _TrashScreenState extends State<TrashScreen> {
   bool _recordsFailed = false;
   bool _listsFailed = false;
 
+  /// 清空范围实际文件计数（含无记录孤儿），与清空口径一致。
+  ({int total, int orphan, bool logOk})? _counts;
+
   @override
   void initState() {
     super.initState();
@@ -60,6 +63,11 @@ class _TrashScreenState extends State<TrashScreen> {
     } catch (_) {
       lists = [];
       _listsFailed = true;
+    }
+    try {
+      _counts = await TrashService.fileCounts();
+    } catch (_) {
+      _counts = null;
     }
     if (mounted) setState(() => loading = false);
   }
@@ -142,12 +150,19 @@ class _TrashScreenState extends State<TrashScreen> {
   Future<void> _clearAll() => _guarded(() => _clearAllInner());
 
   Future<void> _clearAllInner() async {
-    if (records.isEmpty) return;
+    // 按实际文件计数确认（含无记录孤儿），不按记录数。
+    final counts = _counts ?? await TrashService.fileCounts();
+    if (!mounted || counts.total == 0) return;
+    final orphanNote = !counts.logOk
+        ? '（记录读取失败，其中可能有无记录文件）'
+        : counts.orphan > 0
+        ? '（含 ${counts.orphan} 个无记录文件）'
+        : '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => QDialog(
         title: const Text('清空回收站'),
-        content: Text('将永久删除回收站内 ${records.length} 个文件，不可恢复'),
+        content: Text('将永久删除回收站内 ${counts.total} 个文件$orphanNote，不可恢复'),
         actions: [
           QButton(
             label: '取消',
@@ -213,10 +228,7 @@ class _TrashScreenState extends State<TrashScreen> {
     try {
       final saved = await ExportListService.saveManualOnce(widget.groups);
       if (mounted) {
-        qSnack(
-          context,
-          saved.created ? '已分享，导出记录已保存' : '已分享，已有相同导出记录，未重复保存',
-        );
+        qSnack(context, saved.created ? '已分享，导出记录已保存' : '已分享，已有相同导出记录，未重复保存');
       }
     } catch (_) {
       if (mounted) qSnack(context, '已分享，但导出记录保存失败（历史清单可能损坏）');
@@ -253,7 +265,7 @@ class _TrashScreenState extends State<TrashScreen> {
     try {
       await ExportListService.delete(list.id);
     } catch (_) {
-      if (mounted) qSnack(context, '删除记录失败（清单可能损坏）');
+      if (mounted) qSnack(context, '删除记录失败，详情见诊断导出');
       return;
     }
     if (mounted) _load();
@@ -277,7 +289,7 @@ class _TrashScreenState extends State<TrashScreen> {
     return QPage(
       title: '回收站',
       actions: [
-        if (records.isNotEmpty)
+        if ((_counts?.total ?? records.length) > 0)
           QIconButton(
             icon: QIcons.deleteSweep,
             tooltip: '清空回收站',
@@ -310,6 +322,18 @@ class _TrashScreenState extends State<TrashScreen> {
                       const QSection('回收站文件'),
                       if (_recordsFailed)
                         _errorState('回收站记录读取失败，文件可能还在。\n点重试重新读取。')
+                      else if (records.isEmpty && (_counts?.orphan ?? 0) > 0)
+                        QRow(
+                          leading: const QIconTile(QIcons.warning),
+                          title: '有 ${_counts!.orphan} 个无记录文件',
+                          subtitle: '没有恢复记录，无法逐个恢复，可清空回收站一并删除',
+                          trailing: QButton(
+                            label: '清空',
+                            compact: true,
+                            secondary: true,
+                            onTap: _clearAll,
+                          ),
+                        )
                       else if (records.isEmpty)
                         const QEmpty(
                           '回收站为空',

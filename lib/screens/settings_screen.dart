@@ -5,6 +5,7 @@ import '../models/duplicate_group.dart';
 import '../services/backup_service.dart';
 import '../services/data_dir.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../services/player_service.dart';
@@ -728,21 +729,28 @@ class _DataDirTileState extends State<DataDirTile> {
         : (path ?? '自定义目录');
     final move = await _askMove(targetDesc);
     if (move == null || !mounted) return;
-    setState(() => _busy = true);
     var ok = false;
     try {
       ok = await DataDir.switchTo(uri: uri, path: path, moveExisting: move);
     } catch (_) {
       ok = false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
     await _reload();
     _snack(ok ? '数据目录已切换到 ${DataDir.displayPath}' : '切换失败，数据仍在原位置');
   }
 
   Future<void> _onTap() async {
+    // 入口即置 busy：弹窗/选目录期间连点不叠弹层。
     if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await _onTapInner();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _onTapInner() async {
     final action = await showDialog<String>(
       context: context,
       builder: (c) => QDialog(
@@ -781,8 +789,8 @@ class _DataDirTileState extends State<DataDirTile> {
   Widget build(BuildContext context) {
     return _Row(
       title: '数据目录',
-      subtitle: _busy ? '正在搬移…' : '回收站、备份、清单存放位置：${_path ?? '…'}，卸载不丢',
-      onTap: _onTap,
+      subtitle: _busy ? '正在处理…' : '回收站、备份、清单存放位置：${_path ?? '…'}，卸载不丢',
+      onTap: _busy ? null : _onTap,
     );
   }
 }
@@ -797,7 +805,25 @@ class DataTile extends StatefulWidget {
 }
 
 class _DataTileState extends State<DataTile> {
-  bool _busy = false;
+  /// busy 从入口（文件选择/确认弹窗前）就置位，并透传数据页
+  /// 禁用各行，避免连点叠选择器/弹层。
+  final _busy = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _busy.dispose();
+    super.dispose();
+  }
+
+  Future<void> _guarded(Future<void> Function() op) async {
+    if (_busy.value) return;
+    _busy.value = true;
+    try {
+      await op();
+    } finally {
+      _busy.value = false;
+    }
+  }
 
   void _snack(String msg) {
     if (mounted) {
@@ -805,21 +831,17 @@ class _DataTileState extends State<DataTile> {
     }
   }
 
-  Future<void> _export() async {
-    if (_busy) return;
-    setState(() => _busy = true);
+  Future<void> _export() => _guarded(() async {
     try {
       final path = await BackupService.exportBackup();
       _snack('备份已保存到 $path（不含回收站音频）');
     } on BackupException catch (e) {
       _snack(serviceErrorText(e));
     } catch (e) {
-      AppLog.warn('settings_screen error', e);
-      _snack('备份失败');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      AppLog.error('settings backup export failed', e);
+      _snack('备份失败，详情见诊断导出');
     }
-  }
+  });
 
   Future<void> _confirmImport(String raw, String sourceName) async {
     final Map<String, dynamic> data;
@@ -852,7 +874,6 @@ class _DataTileState extends State<DataTile> {
       ),
     );
     if (ok != true || !mounted) return;
-    setState(() => _busy = true);
     try {
       final r = await BackupService.importBackup(data);
       await SettingsService.reload();
@@ -863,17 +884,20 @@ class _DataTileState extends State<DataTile> {
         '${r.dataDirNote == null ? '' : '。备份中的数据目录为 ${r.dataDirNote!.backupPath}，当前保持 ${r.dataDirNote!.currentPath} 不变'}',
       );
     } on BackupException catch (e) {
-      _snack(serviceErrorText(e));
+      _snack(switch (e.rollbackComplete) {
+        true => '恢复失败，已还原到恢复前状态',
+        false => '恢复失败，且有部分未能还原，请导出诊断反馈',
+        null => serviceErrorText(e),
+      });
     } catch (e) {
-      AppLog.warn('settings_screen error', e);
-      _snack('恢复失败，已还原到恢复前状态');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      AppLog.error('settings backup import failed', e);
+      _snack('恢复失败，详情见诊断导出');
     }
   }
 
-  Future<void> _importFromList() async {
-    if (_busy) return;
+  Future<void> _importFromList() => _guarded(_importFromListInner);
+
+  Future<void> _importFromListInner() async {
     final List<String> names;
     try {
       names = await BackupService.listBackups();
@@ -919,8 +943,9 @@ class _DataTileState extends State<DataTile> {
     }
   }
 
-  Future<void> _importFromFile() async {
-    if (_busy) return;
+  Future<void> _importFromFile() => _guarded(_importFromFileInner);
+
+  Future<void> _importFromFileInner() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -955,21 +980,21 @@ class _DataTileState extends State<DataTile> {
     }
   }
 
-  Future<void> _exportAllPlaylists() async {
-    if (_busy) return;
+  Future<void> _exportAllPlaylists() => _guarded(() async {
     try {
       await _saveTextFile(
         '清聆歌单.json',
         PlaylistTransferService.exportJson(PlaylistService.playlists.value),
       );
     } catch (e) {
-      AppLog.warn('playlist export all failed', e);
-      _snack('导出失败');
+      AppLog.error('playlist export all failed', e);
+      _snack('导出失败，详情见诊断导出');
     }
-  }
+  });
 
-  Future<void> _exportOnePlaylist() async {
-    if (_busy) return;
+  Future<void> _exportOnePlaylist() => _guarded(_exportOnePlaylistInner);
+
+  Future<void> _exportOnePlaylistInner() async {
     final playlists = PlaylistService.playlists.value;
     final picked = await showDialog<Playlist>(
       context: context,
@@ -1006,20 +1031,20 @@ class _DataTileState extends State<DataTile> {
         note: result.skipped > 0 ? '${result.skipped} 首无法写入 M3U8 已跳过' : null,
       );
     } catch (e) {
-      AppLog.warn('playlist export one failed', e);
-      _snack('导出失败');
+      AppLog.error('playlist export one failed', e);
+      _snack('导出失败，详情见诊断导出');
     }
   }
 
-  Future<void> _importPlaylist() async {
-    if (_busy) return;
+  Future<void> _importPlaylist() => _guarded(_importPlaylistInner);
+
+  Future<void> _importPlaylistInner() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['m3u8', 'm3u', 'json', 'txt'],
     );
     final path = result?.files.single.path;
     if (path == null || !mounted) return;
-    setState(() => _busy = true);
     try {
       final parsed = await PlaylistTransferService.parseFile(
         path,
@@ -1054,51 +1079,55 @@ class _DataTileState extends State<DataTile> {
         '${parsed.skipped > 0 ? '，跳过 ${parsed.skipped} 首' : ''}',
       );
     } on FormatException catch (e) {
-      _snack(e.message);
+      AppLog.warn('playlist import format rejected', e);
+      _snack(playlistImportErrorText(e));
     } catch (e) {
-      AppLog.warn('playlist import failed', e);
-      _snack('导入失败，文件可能已损坏');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      AppLog.error('playlist import failed', e);
+      _snack('导入失败，详情见诊断导出');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return _Row(
-      title: '数据',
-      subtitle: _busy ? '正在处理…' : '备份、歌单导入导出、存放位置与缓存',
-      trailing: const QChevron(),
-      onTap: _busy
-          ? null
-          : () => Navigator.push(
-              context,
-              QSlidePageRoute(
-                builder: (_) => DataScreen(
-                  onExport: _export,
-                  onImportList: _importFromList,
-                  onImportFile: _importFromFile,
-                  onImportPlaylist: _importPlaylist,
-                  onLinkImportPlaylist: () => Navigator.push(
-                    context,
-                    QSlidePageRoute(
-                      builder: (_) =>
-                          LinkImportPage(coordinator: widget.coordinator),
-                    ),
-                  ),
-                  onExportAllPlaylists: _exportAllPlaylists,
-                  onExportOnePlaylist: _exportOnePlaylist,
+    return ValueListenableBuilder<bool>(
+      valueListenable: _busy,
+      builder: (context, busy, _) => _Row(
+        title: '数据',
+        subtitle: busy ? '正在处理…' : '备份、歌单导入导出、存放位置与缓存',
+        trailing: const QChevron(),
+        onTap: () => Navigator.push(
+          context,
+          QSlidePageRoute(
+            builder: (_) => DataScreen(
+              busy: _busy,
+              onExport: _export,
+              onImportList: _importFromList,
+              onImportFile: _importFromFile,
+              onImportPlaylist: _importPlaylist,
+              onLinkImportPlaylist: () => Navigator.push(
+                context,
+                QSlidePageRoute(
+                  builder: (_) =>
+                      LinkImportPage(coordinator: widget.coordinator),
                 ),
               ),
+              onExportAllPlaylists: _exportAllPlaylists,
+              onExportOnePlaylist: _exportOnePlaylist,
             ),
+          ),
+        ),
+      ),
     );
   }
 }
 
 /// 数据二级页：备份与恢复、歌单、存放位置、缓存，小标题分组。
-class DataScreen extends StatelessWidget {
+/// [busy] 由数据入口持有：任一操作（含文件选择/确认弹窗期间）
+/// 进行中时各行禁用并显示处理中，连点不叠弹层。
+class DataScreen extends StatefulWidget {
   const DataScreen({
     super.key,
+    required this.busy,
     required this.onExport,
     required this.onImportList,
     required this.onImportFile,
@@ -1107,6 +1136,7 @@ class DataScreen extends StatelessWidget {
     required this.onExportAllPlaylists,
     required this.onExportOnePlaylist,
   });
+  final ValueListenable<bool> busy;
   final Future<void> Function() onExport;
   final Future<void> Function() onImportList;
   final Future<void> Function() onImportFile;
@@ -1114,90 +1144,110 @@ class DataScreen extends StatelessWidget {
   final VoidCallback onLinkImportPlaylist;
   final Future<void> Function() onExportAllPlaylists;
   final Future<void> Function() onExportOnePlaylist;
+
+  @override
+  State<DataScreen> createState() => _DataScreenState();
+}
+
+class _DataScreenState extends State<DataScreen> {
+  /// 链接导入连点防叠页（页面打开后本页不可点，只挡双击间隔）。
+  bool _linkOpen = false;
+
+  void _openLinkImport() {
+    if (_linkOpen) return;
+    _linkOpen = true;
+    widget.onLinkImportPlaylist();
+    // 只挡双击间隔，过期自动复位。
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      if (mounted) setState(() => _linkOpen = false);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return QPage(
       title: '数据',
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-        children: [
-          QCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const QSection('备份与恢复'),
-                _Row(
-                  title: '导出备份',
-                  subtitle: '全部设置、忽略分组、导出清单与回收站记录（不含回收站音频）',
-                  onTap: onExport,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: widget.busy,
+        builder: (context, busy, _) {
+          // busy 时行禁用且副标题明示处理中，不静默吞点击。
+          _Row row(String title, String subtitle, VoidCallback? onTap) => _Row(
+            title: title,
+            subtitle: busy ? '正在处理…' : subtitle,
+            onTap: busy ? null : onTap,
+          );
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            children: [
+              QCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const QSection('备份与恢复'),
+                    row(
+                      '导出备份',
+                      '全部设置、忽略分组、导出清单与回收站记录（不含回收站音频）',
+                      widget.onExport,
+                    ),
+                    row('从备份恢复', '从数据目录的备份子目录选择', widget.onImportList),
+                    row('选择文件恢复', '从其他位置选择备份 JSON', widget.onImportFile),
+                  ],
                 ),
-                _Row(
-                  title: '从备份恢复',
-                  subtitle: '从数据目录的备份子目录选择',
-                  onTap: onImportList,
+              ),
+              const SizedBox(height: 14),
+              QCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const QSection('歌单'),
+                    row(
+                      '导入歌单',
+                      'M3U8 / M3U / 清聆 JSON，按曲库自动对齐',
+                      widget.onImportPlaylist,
+                    ),
+                    row(
+                      '链接导入歌单',
+                      '粘贴歌单链接，由已导入的音源插件解析',
+                      _linkOpen ? null : _openLinkImport,
+                    ),
+                    row(
+                      '导出全部歌单',
+                      '清聆 JSON，含「我喜欢」，可完整导入回来',
+                      widget.onExportAllPlaylists,
+                    ),
+                    row('导出单个歌单', 'M3U8，其他播放器也能打开', widget.onExportOnePlaylist),
+                  ],
                 ),
-                _Row(
-                  title: '选择文件恢复',
-                  subtitle: '从其他位置选择备份 JSON',
-                  onTap: onImportFile,
+              ),
+              const SizedBox(height: 14),
+              QCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [const QSection('存放位置'), const DataDirTile()],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          QCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const QSection('歌单'),
-                _Row(
-                  title: '导入歌单',
-                  subtitle: 'M3U8 / M3U / 清聆 JSON，按曲库自动对齐',
-                  onTap: onImportPlaylist,
+              ),
+              const SizedBox(height: 14),
+              QCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const QSection('缓存'),
+                    _Row(
+                      title: '数据概览',
+                      subtitle: '应用整体占用与缓存清理',
+                      onTap: () => Navigator.push(
+                        context,
+                        QSlidePageRoute(
+                          builder: (_) => const DataOverviewScreen(),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                _Row(
-                  title: '链接导入歌单',
-                  subtitle: '粘贴歌单链接，由已导入的音源插件解析',
-                  onTap: onLinkImportPlaylist,
-                ),
-                _Row(
-                  title: '导出全部歌单',
-                  subtitle: '清聆 JSON，含「我喜欢」，可完整导入回来',
-                  onTap: onExportAllPlaylists,
-                ),
-                _Row(
-                  title: '导出单个歌单',
-                  subtitle: 'M3U8，其他播放器也能打开',
-                  onTap: onExportOnePlaylist,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          QCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [const QSection('存放位置'), const DataDirTile()],
-            ),
-          ),
-          const SizedBox(height: 14),
-          QCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const QSection('缓存'),
-                _Row(
-                  title: '数据概览',
-                  subtitle: '应用整体占用与缓存清理',
-                  onTap: () => Navigator.push(
-                    context,
-                    QSlidePageRoute(builder: (_) => const DataOverviewScreen()),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }

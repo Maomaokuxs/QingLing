@@ -17,7 +17,12 @@ import 'service_error.dart';
 /// 不含回收站音频、扫描缓存、扫描历史。
 /// 备份错误：只带错误码，文案由界面层映射。
 class BackupException extends ServiceError {
-  const BackupException(super.code);
+  const BackupException(super.code, {this.rollbackComplete});
+
+  /// 恢复失败时回滚是否完整：true=已还原到恢复前（或尚未做任何
+  /// 更改），false=有部分未能还原，null=与恢复回滚无关。
+  /// 界面据此如实提示，不得无条件声称已还原。
+  final bool? rollbackComplete;
 }
 
 class BackupImportResult {
@@ -65,7 +70,9 @@ class BackupService {
     String version = '';
     try {
       version = await AppVersion.get();
-    } catch (e) { AppLog.warn('backup_service ignored error', e); }
+    } catch (e) {
+      AppLog.warn('backup_service ignored error', e);
+    }
     return {
       'app': 'qingling',
       'formatVersion': formatVersion,
@@ -105,8 +112,11 @@ class BackupService {
           fileNameFor(DateTime.now()),
           (c) => DataDir.store.exists(DataDir.backupSub, c),
         );
-        final ok = await DataDir.store
-            .writeTextVerified(DataDir.backupSub, name, content);
+        final ok = await DataDir.store.writeTextVerified(
+          DataDir.backupSub,
+          name,
+          content,
+        );
         if (!ok) {
           throw const BackupException(ServiceErrorCode.backupWriteFailed);
         }
@@ -130,14 +140,16 @@ class BackupService {
 
   static Future<String> readBackup(String name) async {
     final raw = await DataDir.store.readText(DataDir.backupSub, name);
-    if (raw == null) throw const BackupException(ServiceErrorCode.backupReadFailed);
+    if (raw == null)
+      throw const BackupException(ServiceErrorCode.backupReadFailed);
     return raw;
   }
 
   static Future<String> readBackupFile(String path) async {
     try {
       return await File(path).readAsString();
-    } catch (e) { AppLog.warn('backup_service error', e);
+    } catch (e) {
+      AppLog.error('backup_service read failed', e);
       throw const BackupException(ServiceErrorCode.backupReadFailed);
     }
   }
@@ -147,14 +159,18 @@ class BackupService {
     final Object? decoded;
     try {
       decoded = jsonDecode(raw);
-    } catch (e) { AppLog.warn('backup_service error', e);
+    } catch (e) {
+      AppLog.warn('backup_service error', e);
       throw const BackupException(ServiceErrorCode.backupInvalid);
     }
-    if (decoded is! Map) throw const BackupException(ServiceErrorCode.backupInvalid);
+    if (decoded is! Map)
+      throw const BackupException(ServiceErrorCode.backupInvalid);
     final map = Map<String, dynamic>.from(decoded);
-    if (map['app'] != 'qingling') throw const BackupException(ServiceErrorCode.backupNotQingLing);
+    if (map['app'] != 'qingling')
+      throw const BackupException(ServiceErrorCode.backupNotQingLing);
     final v = map['formatVersion'];
-    if (v is! int) throw const BackupException(ServiceErrorCode.backupMissingFormatVersion);
+    if (v is! int)
+      throw const BackupException(ServiceErrorCode.backupMissingFormatVersion);
     if (v > formatVersion) {
       throw const BackupException(ServiceErrorCode.backupVersionTooHigh);
     }
@@ -313,9 +329,7 @@ class BackupService {
   /// 原子性（D8）：导入前先给五处状态拍快照，逐步应用并
   /// 验证，任一步失败用快照整体回滚再抛错，绝不虚报成功、
   /// 不留半导入状态。全局串行，与回收站/搬移互斥。
-  static Future<BackupImportResult> importBackup(
-    Map<String, dynamic> map,
-  ) =>
+  static Future<BackupImportResult> importBackup(Map<String, dynamic> map) =>
       DataOpQueue.run('backup.import', () => _importBackup(map));
 
   static Future<BackupImportResult> _importBackup(
@@ -330,38 +344,52 @@ class BackupService {
     final listsSnapshot = await ExportListService.loadAll();
     final trashSnapshot = await TrashService.snapshotLogRaw();
     if (trashSnapshot == null) {
-      throw const BackupException(ServiceErrorCode.backupImportFailed);
+      // 快照阶段失败、尚未做任何更改。
+      throw const BackupException(
+        ServiceErrorCode.backupImportFailed,
+        rollbackComplete: true,
+      );
     }
     final playlistsSnapshot = [...PlaylistService.playlists.value];
 
-    Future<void> rollback() async {
-      // 回滚尽力而为、逐项独立，单项失败不挡其余项。
+    Future<bool> rollback() async {
+      // 回滚尽力而为、逐项独立，单项失败不挡其余项；
+      // 返回是否全部回滚成功，界面据此如实提示。
+      var complete = true;
       try {
         await SettingsService.applySettings(settingsSnapshot);
       } catch (e) {
-        AppLog.warn('backup rollback settings failed', e);
+        complete = false;
+        AppLog.error('backup rollback settings failed', e);
       }
       try {
-        await IgnoreService.replaceAll(ignoredSnapshot,
-            nextLabels: labelsSnapshot);
+        await IgnoreService.replaceAll(
+          ignoredSnapshot,
+          nextLabels: labelsSnapshot,
+        );
       } catch (e) {
-        AppLog.warn('backup rollback ignore failed', e);
+        complete = false;
+        AppLog.error('backup rollback ignore failed', e);
       }
       try {
         await ExportListService.writeAll(listsSnapshot, force: true);
       } catch (e) {
-        AppLog.warn('backup rollback lists failed', e);
+        complete = false;
+        AppLog.error('backup rollback lists failed', e);
       }
       try {
         await TrashService.restoreLogRaw(trashSnapshot);
       } catch (e) {
-        AppLog.warn('backup rollback trash failed', e);
+        complete = false;
+        AppLog.error('backup rollback trash failed', e);
       }
       try {
         await PlaylistService.replaceAllForBackup(playlistsSnapshot);
       } catch (e) {
-        AppLog.warn('backup rollback playlists failed', e);
+        complete = false;
+        AppLog.error('backup rollback playlists failed', e);
       }
+      return complete;
     }
 
     try {
@@ -398,8 +426,9 @@ class BackupService {
         final merged = [...listsSnapshot, ...newLists]
           ..sort((a, b) => b.savedAt.compareTo(a.savedAt));
         await ExportListService.writeAll(merged);
-        final backIds =
-            (await ExportListService.loadAll()).map((e) => e.id).toSet();
+        final backIds = (await ExportListService.loadAll())
+            .map((e) => e.id)
+            .toSet();
         if (!newLists.every((e) => backIds.contains(e.id))) {
           throw StateError('export lists verify failed');
         }
@@ -416,8 +445,10 @@ class BackupService {
         final validIncoming = incomingTrash
             .where((r) => isValidTrashRecordMap(r.toJson()))
             .toList();
-        if (!validIncoming.every((r) =>
-            backKeys.contains('${r.trashName}|${r.time.toIso8601String()}'))) {
+        if (!validIncoming.every(
+          (r) =>
+              backKeys.contains('${r.trashName}|${r.time.toIso8601String()}'),
+        )) {
           throw StateError('trash records verify failed');
         }
       }
@@ -429,8 +460,9 @@ class BackupService {
       final playlistMerge = await PlaylistService.mergeImported(
         incomingPlaylists,
       );
-      final backPlaylistIds =
-          PlaylistService.playlists.value.map((e) => e.id).toSet();
+      final backPlaylistIds = PlaylistService.playlists.value
+          .map((e) => e.id)
+          .toSet();
       if (!incomingPlaylists
           .where((e) => !e.isFavorites)
           .every((e) => backPlaylistIds.contains(e.id))) {
@@ -457,10 +489,12 @@ class BackupService {
         dataDirNote: dataDirNote,
       );
     } catch (e) {
-      AppLog.warn('backup import failed, rolling back', e);
-      await rollback();
-      if (e is BackupException) rethrow;
-      throw const BackupException(ServiceErrorCode.backupImportFailed);
+      AppLog.error('backup import failed, rolling back', e);
+      final complete = await rollback();
+      throw BackupException(
+        ServiceErrorCode.backupImportFailed,
+        rollbackComplete: complete,
+      );
     }
   }
 }

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../services/app_log.dart';
 import '../services/data_overview_service.dart';
 import '../ui/qingling_ui.dart';
 import 'online_screen.dart';
@@ -47,7 +48,8 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
           _loadFailed = false;
         });
       }
-    } catch (_) {
+    } catch (e) {
+      AppLog.error('data overview collect failed', e);
       if (!mounted) return;
       if (_items == null) {
         setState(() => _loadFailed = true);
@@ -131,11 +133,9 @@ class _DataOverviewScreenState extends State<DataOverviewScreen> {
       // 不用第二条提示盖掉清理结果。
       await _reload(notifyFailure: false);
       if (!mounted) return;
-      qSnack(
-        context,
-        freed > 0 ? '已清理，释放 ${fmt(freed)}' : '没有释放空间，占用未变化',
-      );
-    } catch (_) {
+      qSnack(context, freed > 0 ? '已清理，释放 ${fmt(freed)}' : '没有释放空间，占用未变化');
+    } catch (e) {
+      AppLog.error('data overview clear failed', e);
       // 清理中途失败可能已释放一部分：刷新统计如实反映，
       // 提示只报失败，不虚报已清理。
       await _reload(notifyFailure: false);

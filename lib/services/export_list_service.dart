@@ -230,6 +230,11 @@ class ExportListService {
   static Future<List<ExportList>> loadAllStrict() =>
       DataOpQueue.run('exportList.loadAllStrict', _readStrict);
 
+  /// [loadAllStrict] 的同义名：损坏/读取失败抛错，界面据此
+  /// 显示错误态，不把失败装成「暂无记录」。
+  static Future<List<ExportList>> loadAllOrThrow() =>
+      DataOpQueue.run('exportList.loadAllOrThrow', _readStrict);
+
   /// 严格读：损坏抛 [ExportListCorruptException] 并隔离副本，
   /// 调用方（删除流程）据此中止，绝不覆盖历史清单。
   static Future<List<ExportList>> _readStrict() async {
@@ -239,14 +244,14 @@ class ExportListService {
     try {
       raw = await f.readAsString();
     } catch (e) {
-      AppLog.warn('export_list_service read failed', e);
+      AppLog.error('export_list_service read failed', e);
       throw const ExportListCorruptException();
     }
     final Object? decoded;
     try {
       decoded = jsonDecode(raw);
     } catch (e) {
-      AppLog.warn('export_list_service corrupt', e);
+      AppLog.error('export_list_service corrupt', e);
       await _quarantine(f, raw);
       throw const ExportListCorruptException();
     }
@@ -282,10 +287,10 @@ class ExportListService {
       final dest = File('${f.parent.path}/$name');
       if (!await dest.exists()) {
         await dest.writeAsString(raw, flush: true);
-        AppLog.warn('export lists corrupt, quarantined as $name');
+        AppLog.error('export lists corrupt, quarantined as $name');
       }
     } catch (e) {
-      AppLog.warn('export_list_service quarantine failed', e);
+      AppLog.error('export_list_service quarantine failed', e);
     }
   }
 
@@ -367,7 +372,7 @@ class ExportListService {
         if (!ok) return null;
         return '${DataDir.displayPath}/${DataDir.listSub}/$name';
       } catch (e) {
-        AppLog.warn('export_list_service export text failed', e);
+        AppLog.error('export_list_service export text failed', e);
         return null;
       }
     });
