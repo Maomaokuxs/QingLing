@@ -623,10 +623,10 @@ String pluginFailureText(String raw, String fallback) {
     'signature',
     '签名',
   ])) {
-    return '音源拒绝了请求，可能需要更新音源或填写插件设置';
+    return '音源拒绝了请求，请更新音源或填写插件设置后重试';
   }
   if (has(['404', 'not found', '不存在', '下架', '无版权', '版权'])) {
-    return '音源没有找到相关内容，可能已下架';
+    return '音源没有找到相关内容';
   }
   if (RegExp(r'\b5\d\d\b').hasMatch(s) ||
       has(['server error', '服务器错误', '服务不可用', '后端'])) {
@@ -663,7 +663,7 @@ String pluginFailureText(String raw, String fallback) {
     '格式',
     '脚本',
   ])) {
-    return '音源脚本出错，可能已失效，请更新或换一个音源';
+    return '音源脚本出错，请更新或换一个音源';
   }
   return fallback;
 }

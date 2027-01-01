@@ -229,7 +229,7 @@ OnlineSong _song({
 }
 
 OnlineException _fail(String platform, String what) =>
-    OnlineException('${builtinPlatformLabel(platform)}$what失败，平台接口可能已失效或网络不通');
+    OnlineException('${builtinPlatformLabel(platform)}$what失败，请稍后再试');
 
 /// 分页歌单是否拉到末页：本页不满一页，或 total
 /// 已知且已拉够。total 缺失（0）时满页绝不算拉完，
@@ -1700,7 +1700,7 @@ Future<({List<OnlineSong> items, bool complete})> platformPlaylistSongs(
   if (result.items.isEmpty) {
     throw OnlineException(
       '${builtinPlatformLabel(platform)}歌单没有解析出歌曲，'
-      '链接可能已失效或歌单为空',
+      '链接解析失败或歌单为空',
     );
   }
   return result;

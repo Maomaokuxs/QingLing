@@ -509,7 +509,7 @@ void main() {
       expect(pluginFailureText('HTTP 503 backend', '兜底'), '音源服务暂时不可用，请稍后再试');
       expect(
         pluginFailureText('TypeError: x is not a function', '兜底'),
-        '音源脚本出错，可能已失效，请更新或换一个音源',
+        '音源脚本出错，请更新或换一个音源',
       );
       expect(pluginFailureText('某种没见过的说法', '兜底文案'), '兜底文案');
     });

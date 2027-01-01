@@ -188,4 +188,17 @@ void main() {
     expect(s.contains("throw OnlineException(last == null"), isFalse);
     expect(s, contains('cleanPluginErrorForDisplay'));
   });
+
+  test('#36 用户文案无猜因可能', () {
+    for (final f in [
+      'lib/services/online/online_models.dart',
+      'lib/services/online/platform_search.dart',
+    ]) {
+      final s = File(f).readAsStringSync();
+      for (final line in s.split('\n')) {
+        if (line.trimLeft().startsWith('//')) continue;
+        expect(line.contains('可能'), isFalse, reason: '\$f: \$line');
+      }
+    }
+  });
 }
